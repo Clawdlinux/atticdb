@@ -19,6 +19,7 @@ pub enum Op<'a> {
     Len(&'a Path),
     SetLen(&'a Path, u64),
     Allocate(&'a Path, FileId, u64),
+    Allocated(&'a Path),
     Available(&'a Path),
     Total(&'a Path),
     SyncData(&'a Path),
@@ -43,6 +44,7 @@ impl<'a> Op<'a> {
             | Len(p)
             | SetLen(p, _)
             | Allocate(p, ..)
+            | Allocated(p)
             | Available(p)
             | Total(p)
             | SyncData(p)
@@ -323,6 +325,9 @@ impl<I: Io> Io for HookIo<I> {
     }
     fn allocate(&self, f: FileId, n: u64) -> Result<()> {
         self.run_unit(Op::Allocate(&self.path(f), f, n), || self.inner.allocate(f, n))
+    }
+    fn allocated_bytes(&self, f: FileId) -> Result<Option<u64>> {
+        self.run(Op::Allocated(&self.path(f)), || self.inner.allocated_bytes(f))
     }
     fn available_bytes(&self, p: &Path) -> Result<u64> {
         self.run(Op::Available(p), || self.inner.available_bytes(p))

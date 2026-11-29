@@ -11,6 +11,17 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Barrier};
 
 #[test]
+fn sparse_spare_fill_is_counted() {
+    let io = Arc::new(HookIo::sim(8));
+    sparse_allocations(&io);
+    let (mut core, _) = open(io.clone(), opts(4096));
+    assert_eq!(core.spare_fills_skipped(), 1, "first-segment fill is counted");
+    core.maintain().unwrap();
+    assert_eq!(core.spare_fills_skipped(), 2, "maintenance fill is counted");
+    assert!(!io.exists(Path::new("db/spare.zdb")).unwrap());
+}
+
+#[test]
 fn byte_threshold_and_segment_roll_install_the_superblock() {
     for (case, size, budget, count) in
         [("byte threshold", 4096, 300, 3), ("segment roll", 200, 256 * 1024 * 1024, 2)]

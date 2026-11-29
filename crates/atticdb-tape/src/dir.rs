@@ -45,6 +45,7 @@ pub fn atomic_install(io: Arc<dyn Io>, dir: &Path, name: &str, bytes: &[u8]) -> 
 /// Keeps one zero-filled `spare.zdb` for the next roll, built as `spare.tmp`.
 ///
 /// Zeroed blocks make each later segment sync a data flush only. Failures retry at the next call.
+#[cfg(any(test, feature = "sim"))]
 pub fn make_spare(
     io: Arc<dyn Io>,
     dir: &Path,
@@ -52,12 +53,33 @@ pub fn make_spare(
     floor: u64,
     space: &Mutex<()>,
 ) -> Result<()> {
+    make_spare_status(io, dir, size, floor, space).map(|_| ())
+}
+
+/// Why a spare fill was skipped after allocation succeeded.
+pub(crate) enum SpareStatus {
+    Ready,
+    SkippedFill,
+}
+
+pub(crate) fn make_spare_status(
+    io: Arc<dyn Io>,
+    dir: &Path,
+    size: u64,
+    floor: u64,
+    space: &Mutex<()>,
+) -> Result<SpareStatus> {
+    enum Reservation {
+        File(Handle),
+        Skipped(Option<u64>),
+    }
+
     let (tmp, spare) = (dir.join("spare.tmp"), dir.join("spare.zdb"));
-    let file = {
+    let reservation = {
         // The writer checks and reserves under the same lock, so both never pass on the same bytes.
         let _space = lock(space)?;
         if io.exists(&spare)? {
-            return Ok(());
+            return Ok(SpareStatus::Ready);
         }
         if io.exists(&tmp)? {
             io.remove(&tmp)?;
@@ -65,17 +87,37 @@ pub fn make_spare(
         // Leave the active segment and a concurrent roll their room above the floor.
         let free = io.available_bytes(dir)?;
         if free < size.saturating_mul(2).saturating_add(floor) {
-            return Ok(());
+            return Ok(SpareStatus::Ready);
         }
         let file = Handle::create(io.clone(), &tmp)?;
-        // A sparse fallback reserves nothing, so the fill could later cut into the floor.
-        match io.allocate(file.id, size).and_then(|()| io.available_bytes(dir)) {
-            Ok(left) if left <= free.saturating_sub(size) => file,
-            reserved => {
+        // Judge the reservation by this file. Other processes can change volume free space
+        // while allocate runs, making a valid reservation look too small by that measure.
+        match io.allocate(file.id, size).and_then(|()| io.allocated_bytes(file.id)) {
+            Ok(Some(allocated)) if allocated >= size => Reservation::File(file),
+            Ok(allocated) => {
                 drop(file);
                 io.remove(&tmp)?;
-                return reserved.map(|_| ());
+                Reservation::Skipped(allocated)
             }
+            Err(error) => {
+                drop(file);
+                io.remove(&tmp)?;
+                return Err(error);
+            }
+        }
+    };
+    let file = match reservation {
+        Reservation::File(file) => file,
+        Reservation::Skipped(allocated) => {
+            match allocated {
+                Some(bytes) => eprintln!(
+                    "atticdb: spare segment fill skipped: only {bytes} of {size} bytes allocated"
+                ),
+                None => {
+                    eprintln!("atticdb: spare segment fill skipped: allocated size unavailable")
+                }
+            }
+            return Ok(SpareStatus::SkippedFill);
         }
     };
     let filled = fill_zeros(io.as_ref(), file.id, size);
@@ -85,7 +127,8 @@ pub fn make_spare(
         io.remove(&tmp)?;
         return Err(error);
     }
-    io.sync_dir(dir).map_err(|e| Error::SyncFailed(e.to_string()))
+    io.sync_dir(dir).map_err(|e| Error::SyncFailed(e.to_string()))?;
+    Ok(SpareStatus::Ready)
 }
 
 /// Small synced chunks keep ext4 tape syncs from queuing behind the fill.
@@ -225,6 +268,7 @@ pub struct DataDir {
     superblock: u64,
     manifest_version: u32,
     lock: LockGuard,
+    first_spare_fill_skipped: bool,
 }
 
 /// MANIFEST versions this build reads. Version 3 has version 2's layout. It marks a store whose
@@ -322,6 +366,7 @@ impl DataDir {
             superblock: 0,
             manifest_version: manifest_new,
             lock: guard,
+            first_spare_fill_skipped: false,
         };
         if dir.io.exists(&dir.path.join("MANIFEST"))? {
             let manifest = read_manifest(dir.io.clone(), &dir.path)?;
@@ -400,6 +445,10 @@ impl DataDir {
     /// has none, as on Windows and on `SimDisk`.
     pub fn lock_identity(&self) -> Option<(u64, u64)> {
         self.lock.identity()
+    }
+
+    pub(crate) fn first_spare_fill_skipped(&self) -> bool {
+        self.first_spare_fill_skipped
     }
 
     /// Raises the MANIFEST version to at least `version`, through an atomic install. Never
@@ -485,7 +534,11 @@ impl DataDir {
         if self.segments.is_empty() {
             // The first segment is made at open, off the write path, so zero-fill it too.
             // A failed or skipped fill falls back to preallocation below.
-            let _ = make_spare(self.io.clone(), &self.path, size, 0, &Mutex::new(()));
+            if let Ok(SpareStatus::SkippedFill) =
+                make_spare_status(self.io.clone(), &self.path, size, 0, &Mutex::new(()))
+            {
+                self.first_spare_fill_skipped = true;
+            }
         }
         if self.io.exists(&spare)? {
             self.io.rename(&spare, &path).map_err(SegmentPrepareError::before_manifest)?;

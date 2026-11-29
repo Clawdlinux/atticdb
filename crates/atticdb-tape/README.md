@@ -129,6 +129,8 @@ Zeroed blocks make each segment sync a data flush only.
 Open fills the first spare before the writer starts. The maintenance thread refills it after each roll.
 The fill preallocates, then writes zeros in 256 KiB chunks with a sync after each, so tape syncs never queue behind a large flush.
 It skips the fill unless two segments of room stay above the floor. The space check counts a ready spare as one prepared segment.
+After preallocation, it checks the spare file's allocated blocks, not the volume's changing free-space total.
+If the file is still sparse, it skips the fill and retries on the next maintenance call.
 Open deletes leftover `spare.tmp` and `spare.zdb` files.
 Copy-on-write filesystems such as btrfs, ZFS and APFS gain nothing from zero-fill and pay one extra segment write.
 Recovery accepts fully zero, full-sized trailing reservations as unused, regardless of their size or count.

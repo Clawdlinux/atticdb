@@ -206,10 +206,11 @@ pub fn stats(engine: &Engine, instance: &str) -> Response {
 }
 
 /// `/v1/stats` counters. Its other numbers are gauges, and other `_ns` maxima become seconds.
-const COUNTERS: [&str; 21] = [
+const COUNTERS: [&str; 22] = [
     "writer_groups",
     "writer_group_requests",
     "superblock_installs",
+    "spare_fills_skipped",
     "replayed_records",
     "window_reads",
     "fact_reads",
@@ -335,6 +336,7 @@ pub fn stats_fields(engine: &Engine) -> Option<Value> {
         "busy_replies": BUSY.load(Ordering::Relaxed),
         "turn_repeats": REPEATS.load(Ordering::Relaxed),
         "superblock_installs": m.superblock_installs,
+        "spare_fills_skipped": m.spare_fills_skipped,
         "replayed_records": m.replayed_records,
         "window_reads": m.window_reads,
         "fact_reads": m.fact_reads,

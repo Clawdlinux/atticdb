@@ -14,8 +14,9 @@ use windows_sys::Win32::Security::Cryptography::{
     BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, LockFileEx, MoveFileExW, UnlockFileEx, LOCKFILE_EXCLUSIVE_LOCK,
-    LOCKFILE_FAIL_IMMEDIATELY, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    FileStandardInfo, GetDiskFreeSpaceExW, GetFileInformationByHandleEx, LockFileEx, MoveFileExW,
+    UnlockFileEx, FILE_STANDARD_INFO, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
+    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
 };
 use windows_sys::Win32::System::SystemServices::PROCESS_MITIGATION_STRICT_HANDLE_CHECK_POLICY;
 use windows_sys::Win32::System::Threading::{
@@ -95,6 +96,26 @@ pub fn free_space(path: &Path) -> io::Result<(u64, u64)> {
         return Err(io::Error::last_os_error());
     }
     Ok((available, total))
+}
+
+/// Returns the bytes allocated to `file`, read from its held handle.
+pub fn allocated_bytes(file: &File) -> io::Result<u64> {
+    let mut info = FILE_STANDARD_INFO::default();
+    // SAFETY: `file` remains open for the call. `info` is a writable buffer of the exact
+    // structure size required by FileStandardInfo.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStandardInfo,
+            (&raw mut info).cast(),
+            size_of_val(&info) as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    u64::try_from(info.AllocationSize)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "negative file allocation size"))
 }
 
 /// Renames `from` to `to`, replacing `to` if it exists.

@@ -95,6 +95,10 @@ impl Io for FaultIo {
         self.inner.allocate(file, len)
     }
 
+    fn allocated_bytes(&self, file: FileId) -> Result<Option<u64>> {
+        self.inner.allocated_bytes(file)
+    }
+
     fn available_bytes(&self, dir: &Path) -> Result<u64> {
         self.inner.available_bytes(dir)
     }

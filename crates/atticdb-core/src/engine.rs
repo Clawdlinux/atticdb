@@ -447,6 +447,8 @@ pub struct Metrics {
     pub writer_stages: atticdb_tape::StageTimes,
     /// Successful runtime superblock installs during this open.
     pub superblock_installs: u64,
+    /// Spare fills skipped because the file was not fully allocated.
+    pub spare_fills_skipped: u64,
     /// Application records replayed during this open.
     pub replayed_records: u64,
     /// Checkpoints rejected during this open.
@@ -2194,6 +2196,7 @@ impl Engine {
             writer_group_requests: self.tape.group_stats().1,
             writer_stages: self.tape.stage_times(),
             superblock_installs: self.tape.superblock_installs(),
+            spare_fills_skipped: self.tape.spare_fills_skipped(),
             replayed_records: state.replayed,
             checkpoint_warnings: state.warnings,
             checkpoint_snapshot_lock_ns: state.snapshot_lock_ns,

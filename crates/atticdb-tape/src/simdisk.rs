@@ -575,6 +575,10 @@ impl Io for SimDisk {
         Ok(())
     }
 
+    fn allocated_bytes(&self, file: FileId) -> Result<Option<u64>> {
+        Ok(Some(lock(&self.state)?.file(file)?.visible_blocks.bytes()))
+    }
+
     fn available_bytes(&self, _dir: &Path) -> Result<u64> {
         Ok(lock(&self.state)?.available())
     }

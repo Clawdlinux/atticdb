@@ -290,6 +290,7 @@ struct ReadState {
     groups: AtomicU64,
     grouped_requests: AtomicU64,
     superblock_installs: AtomicU64,
+    spare_fills_skipped: AtomicU64,
     /// Writer time per stage, summed over committed groups. See [`StageTimes`].
     stage_ns: [AtomicU64; 4],
     /// The longest single group in each writer stage.
@@ -581,6 +582,7 @@ impl<S: StateMachine> WriterCore<S> {
             groups: AtomicU64::new(0),
             grouped_requests: AtomicU64::new(0),
             superblock_installs: AtomicU64::new(0),
+            spare_fills_skipped: AtomicU64::new(0),
             stage_ns: Default::default(),
             stage_max_ns: Default::default(),
             space: Mutex::new(()),
@@ -596,6 +598,9 @@ impl<S: StateMachine> WriterCore<S> {
         dir.raise_manifest_version(opts.manifest_min)?;
         recovered.report.manifest_version = dir.manifest_version();
         let segments = SegmentWriter::new(dir, segment_size, recovered.offset)?;
+        if segments.dir.first_spare_fill_skipped() {
+            reads.spare_fills_skipped.fetch_add(1, Ordering::Relaxed);
+        }
         // Finish recovery before optional reservations consume any remaining headroom.
         let highest_lsn = recovered.report.durable_lsn.max(1);
         let needed = lock(&reads.index)?.reservation_bytes(highest_lsn)?;
@@ -1025,16 +1030,24 @@ impl<S: StateMachine> WriterCore<S> {
         }
         Ok(())
     }
+
+    /// Spare fills skipped because the file did not reserve its full size.
+    #[cfg(any(test, feature = "sim"))]
+    pub fn spare_fills_skipped(&self) -> u64 {
+        self.reads.spare_fills_skipped.load(Ordering::Relaxed)
+    }
     fn make_spare(&self) -> Result<()> {
         let reads = &self.reads;
         let floor = reads.floor.load(Ordering::Acquire);
-        crate::dir::make_spare(
+        let status = crate::dir::make_spare_status(
             reads.io.clone(),
             &reads.path,
             self.segments.capacity(),
             floor,
             &reads.space,
-        )
+        )?;
+        note_spare_status(reads, status);
+        Ok(())
     }
     fn superblock_due(&self) -> bool {
         !self.is_poisoned()
@@ -1079,6 +1092,12 @@ impl<S: StateMachine> WriterCore<S> {
     }
 }
 
+fn note_spare_status(reads: &ReadState, status: crate::dir::SpareStatus) {
+    if let crate::dir::SpareStatus::SkippedFill = status {
+        reads.spare_fills_skipped.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// Installs due superblocks, then keeps one spare segment ready.
 struct MaintenanceWorker {
     sender: Option<mpsc::SyncSender<()>>,
@@ -1111,10 +1130,15 @@ impl MaintenanceWorker {
                         reads.superblock_installs.fetch_add(1, Ordering::Relaxed);
                     }
                     let floor = reads.floor.load(Ordering::Acquire);
-                    let spare =
-                        crate::dir::make_spare(io.clone(), &path, size, floor, &reads.space);
-                    if let Err(error) = spare {
-                        eprintln!("atticdb: spare segment fill failed: {error}");
+                    match crate::dir::make_spare_status(
+                        io.clone(),
+                        &path,
+                        size,
+                        floor,
+                        &reads.space,
+                    ) {
+                        Ok(status) => note_spare_status(&reads, status),
+                        Err(error) => eprintln!("atticdb: spare segment fill failed: {error}"),
                     }
                 }
             })?;
@@ -1362,6 +1386,11 @@ impl<S: StateMachine> Tape<S> {
     /// Successful runtime superblock installs, excluding initialization and recovery before open returns.
     pub fn superblock_installs(&self) -> u64 {
         self.reads.superblock_installs.load(Ordering::Relaxed)
+    }
+
+    /// Spare fills skipped because the file did not reserve its full size.
+    pub fn spare_fills_skipped(&self) -> u64 {
+        self.reads.spare_fills_skipped.load(Ordering::Relaxed)
     }
 
     /// Returns charged LSN-index memory and backing-page reads.
