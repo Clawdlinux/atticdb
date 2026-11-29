@@ -406,6 +406,19 @@ The reference server kept both edits as observations.
 This tests native tools, not a workflow with a separate graph archive or client-managed locking.
 See the [correction eval](research/locomo_retrieval/README.md#correction-handoff).
 
+**Measured agent handoff:** Agent A makes a decision and gives the reason. A fresh agent B, in another app, answers a question that needs it. Without AtticDB, B has only the repo. The writer app's own memory doesn't reach another app. Replies were hand-audited.
+
+| Writer to reader | Cases | Without AtticDB | With AtticDB |
+|---|---:|---:|---:|
+| Claude Code to Copilot CLI | 6 | 4/6 | 6/6 |
+| Copilot CLI to Claude Code | 5 | 2/5 | 5/5 |
+| Codex to Claude Code | 3 | 0/3 | 3/3 |
+| Claude Code to Codex | 3 | 0/3 | 0/3 |
+
+Codex as the reader used the memory for its yes or no, but didn't cite the reason or ticket. So those runs fail ([#259](https://github.com/Clawdlinux/atticdb/issues/259)).
+This is 1 run per case, not a statistical result. The Codex rows use only the 3 cases a reader can't pass from the repo alone.
+See the [Copilot results](research/handoff_eval/results/2026-11-04-pilot.md) and the [Codex results](research/handoff_eval/results/2026-11-29-codex.md).
+
 **Measured retrieval:** On LoCoMo, each retriever got the same 1 KiB text limit.
 
 | Evidence recall | AtticDB ranked search | SQLite FTS5 BM25 |
