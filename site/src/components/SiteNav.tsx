@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { DOCS_URL, siteHref } from "@/lib/site";
+import { DISCORD_URL, DOCS_URL, siteHref } from "@/lib/site";
 import SiteMark from "./SiteMark";
 import styles from "./SiteNav.module.css";
 
@@ -16,6 +16,9 @@ export default function SiteNav() {
         <Link href={siteHref("/benchmarks")}>Benchmarks</Link>
         <Link href={siteHref("/blog")}>Blog</Link>
         <a href={DOCS_URL}>Docs</a>
+        <a className={styles.optional} href={DISCORD_URL}>
+          Discord
+        </a>
       </nav>
       <Link className="button button--ink" href={siteHref("/#install")}>
         Install

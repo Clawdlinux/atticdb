@@ -1,5 +1,6 @@
 export const SITE_URL = "https://atticdb.com";
 export const GITHUB_URL = "https://github.com/Clawdlinux/atticdb";
+export const DISCORD_URL = "https://discord.gg/nhDEvApTxq";
 export const DOCS_ORIGIN = "https://docs.atticdb.com";
 export const DOCS_URL = DOCS_ORIGIN;
 export const INSTALL_CMD =

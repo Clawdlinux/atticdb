@@ -1,9 +1,10 @@
 import Link from "next/link";
-import { DOCS_URL, GITHUB_URL, SITE_URL, siteHref } from "@/lib/site";
+import { DISCORD_URL, DOCS_URL, GITHUB_URL, SITE_URL, siteHref } from "@/lib/site";
 import styles from "./SiteFooter.module.css";
 
 const LINKS = [
   { label: "GitHub", href: GITHUB_URL },
+  { label: "Discord", href: DISCORD_URL },
   { label: "Docs", href: DOCS_URL },
   { label: "Pricing", href: "/pricing" },
   { label: "Compare", href: "/compare" },

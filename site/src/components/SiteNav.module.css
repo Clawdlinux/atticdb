@@ -62,3 +62,10 @@
     font-size: 0.9375rem;
   }
 }
+
+/* 6 links overflow below about 368px. The footer still links Discord there. */
+@media (max-width: 23rem) {
+  .links .optional {
+    display: none;
+  }
+}
