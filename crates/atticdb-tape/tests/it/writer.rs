@@ -15,9 +15,9 @@ fn sparse_spare_fill_is_counted() {
     let io = Arc::new(HookIo::sim(8));
     sparse_allocations(&io);
     let (mut core, _) = open(io.clone(), opts(4096));
-    assert_eq!(core.spare_fills_skipped(), 0);
+    assert_eq!(core.spare_fills_skipped(), 1, "first-segment fill is counted");
     core.maintain().unwrap();
-    assert_eq!(core.spare_fills_skipped(), 1);
+    assert_eq!(core.spare_fills_skipped(), 2, "maintenance fill is counted");
     assert!(!io.exists(Path::new("db/spare.zdb")).unwrap());
 }
 

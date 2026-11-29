@@ -423,6 +423,7 @@ fn spare_survives_other_file_being_freed_during_allocation() {
     let file = io.inner.create(&filler).unwrap();
     io.inner.allocate(file, 4096).unwrap();
     io.inner.close(file).unwrap();
+    let free_before = io.available_bytes(db).unwrap();
 
     let disk = io.inner.clone();
     let spare_tmp = db.join("spare.tmp");
@@ -430,11 +431,13 @@ fn spare_survives_other_file_being_freed_during_allocation() {
         let result = next();
         if matches!(op, Op::Allocate(path, ..) if path == spare_tmp) && result.is_ok() {
             disk.remove(&filler).unwrap();
+            disk.sync_dir(Path::new("db")).unwrap();
         }
         result
     });
 
     make_spare(io.clone(), db, 1024, 0, &Mutex::new(())).unwrap();
+    assert!(io.available_bytes(db).unwrap() > free_before);
     assert!(io.exists(&db.join("spare.zdb")).unwrap());
     assert!(!io.exists(&db.join("spare.tmp")).unwrap());
 }

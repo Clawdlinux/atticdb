@@ -598,6 +598,9 @@ impl<S: StateMachine> WriterCore<S> {
         dir.raise_manifest_version(opts.manifest_min)?;
         recovered.report.manifest_version = dir.manifest_version();
         let segments = SegmentWriter::new(dir, segment_size, recovered.offset)?;
+        if segments.dir.first_spare_fill_skipped() {
+            reads.spare_fills_skipped.fetch_add(1, Ordering::Relaxed);
+        }
         // Finish recovery before optional reservations consume any remaining headroom.
         let highest_lsn = recovered.report.durable_lsn.max(1);
         let needed = lock(&reads.index)?.reservation_bytes(highest_lsn)?;

@@ -83,7 +83,9 @@ pub trait Io: Send + Sync {
     /// Copy-on-write filesystems can still run out later.
     fn allocate(&self, file: FileId, len: u64) -> Result<()>;
     /// Returns physical bytes allocated to this file, when the platform can report them.
-    fn allocated_bytes(&self, file: FileId) -> Result<Option<u64>>;
+    fn allocated_bytes(&self, _file: FileId) -> Result<Option<u64>> {
+        Ok(None)
+    }
     /// Returns bytes available to an unprivileged writer in this directory.
     fn available_bytes(&self, dir: &Path) -> Result<u64>;
     /// Returns the filesystem capacity in bytes.
