@@ -249,15 +249,17 @@ fn manifest_round_trips_and_damage_is_corruption() {
 fn atomic_install_is_old_or_new_at_every_crash_point() {
     for seed in 0..100 {
         let io = Arc::new(HookIo::sim(seed));
-        let _dir = DataDir::open(io.clone(), "db", None, 1024).unwrap();
+        let dir = DataDir::open(io.clone(), "db", None, 1024).unwrap();
         atomic_install(io.clone(), Path::new("db"), "TEST", b"old").unwrap();
         let images = io.capture();
         atomic_install(io.clone(), Path::new("db"), "TEST", b"new-content").unwrap();
-        assert_eq!(io.open_files(), 0, "seed={seed}");
+        assert_eq!(io.open_files(), 1, "seed={seed}: only the LOCK handle remains");
         for (event, crash) in images.lock().unwrap().iter() {
             let bytes = read(crash, "db/TEST");
             assert!(bytes == b"old" || bytes == b"new-content", "seed={seed}, crash after {event}");
         }
+        drop(dir);
+        assert_eq!(io.open_files(), 0, "seed={seed}: dropping the guard closes LOCK");
     }
 }
 
@@ -275,6 +277,71 @@ fn lock_is_first_and_reports_the_holder() {
         other => panic!("{other:?}"),
     }
     drop(held);
+}
+
+#[test]
+fn lock_holder_written_to_held_handle_when_lock_file_swapped() {
+    use atticdb_tape::Op;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let io = Arc::new(HookIo::sim(1));
+    let db = Path::new("db");
+    let swapped_io = io.clone();
+    let swapped = Arc::new(AtomicBool::new(false));
+    let swapped_flag = swapped.clone();
+    let original = Arc::new(Mutex::new(None));
+    let original_handle = original.clone();
+    let holder_write_seen = Arc::new(AtomicBool::new(false));
+    let holder_write_flag = holder_write_seen.clone();
+    io.add(move |op, next| {
+        let result = next();
+        if matches!(op, Op::Lock(p) if p == db.join("LOCK")) && result.is_ok() {
+            *original_handle.lock().unwrap() = Some(swapped_io.open(&db.join("LOCK")).unwrap());
+            swapped_io.remove(&db.join("LOCK")).unwrap();
+            let new_file = swapped_io.create(&db.join("LOCK")).unwrap();
+            swapped_io.write_at(new_file, 0, b"swapped holder\n").unwrap();
+            swapped_io.close(new_file).unwrap();
+            swapped_flag.store(true, Ordering::SeqCst);
+        }
+        if matches!(op, Op::Write(p, _, 0, bytes) if p == db.join("LOCK") && bytes.starts_with(b"pid="))
+            && result.is_ok()
+        {
+            holder_write_flag.store(true, Ordering::SeqCst);
+        }
+        result
+    });
+
+    let dir = DataDir::open(io.clone(), db, Some("my-address"), 1024).unwrap();
+    assert!(swapped.load(Ordering::SeqCst));
+    assert!(holder_write_seen.load(Ordering::SeqCst), "HookIo sees the holder write on LOCK");
+
+    let held_file = original.lock().unwrap().take().unwrap();
+    let mut held_buf = vec![0u8; 64];
+    let held_n = io.read_at(held_file, 0, &mut held_buf).unwrap();
+    assert_eq!(&held_buf[..held_n], format!("pid={} my-address\n", std::process::id()).as_bytes());
+    io.close(held_file).unwrap();
+
+    let path_file = io.open(&db.join("LOCK")).unwrap();
+    let mut buf = vec![0u8; 64];
+    let n = io.read_at(path_file, 0, &mut buf).unwrap();
+    assert_eq!(&buf[..n], b"swapped holder\n");
+    io.close(path_file).unwrap();
+
+    drop(dir);
+}
+
+#[test]
+fn closing_lock_handle_does_not_release_guard_lock() {
+    let dir = TestDir::new();
+    let path = dir.0.join("LOCK");
+    let io = StdIo::new();
+    let guard = io.try_lock_exclusive(&path).unwrap();
+    io.close(guard.file().unwrap()).unwrap();
+
+    let other = StdIo::new();
+    assert!(matches!(other.try_lock_exclusive(&path), Err(Error::DataDirLocked { .. })));
+    drop(guard);
+    assert!(other.try_lock_exclusive(&path).is_ok());
 }
 
 #[test]

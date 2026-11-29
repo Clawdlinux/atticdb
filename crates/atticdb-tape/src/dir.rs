@@ -424,10 +424,11 @@ impl DataDir {
             dir.install_superblock(0)?;
             dir.install_manifest(&[])?;
         }
-        let file = Handle::open(dir.io.clone(), &dir.path.join("LOCK"))?;
-        let holder = format!("pid={} {}\n", std::process::id(), address.unwrap_or(""));
-        dir.io.set_len(file.id, 0)?;
-        dir.io.write_at(file.id, 0, holder.as_bytes())?;
+        if let Some(file) = dir.lock.file() {
+            let holder = format!("pid={} {}\n", std::process::id(), address.unwrap_or(""));
+            dir.io.set_len(file, 0)?;
+            dir.io.write_at(file, 0, holder.as_bytes())?;
+        }
         Ok(dir)
     }
 

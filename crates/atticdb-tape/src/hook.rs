@@ -123,14 +123,14 @@ type Hook = dyn Fn(Op<'_>, Next<'_>) -> Result<()> + Send + Sync;
 pub struct HookIo<I = SimDisk> {
     /// The wrapped storage.
     pub inner: I,
-    files: Mutex<BTreeMap<FileId, PathBuf>>,
+    files: Arc<Mutex<BTreeMap<FileId, PathBuf>>>,
     hooks: Mutex<Vec<Arc<Hook>>>,
 }
 
 impl<I: Io> HookIo<I> {
     /// Wraps `inner` with no hooks.
     pub fn new(inner: I) -> Self {
-        Self { inner, files: Mutex::default(), hooks: Mutex::default() }
+        Self { inner, files: Arc::new(Mutex::default()), hooks: Mutex::default() }
     }
 
     /// Adds a hook, builder style.
@@ -354,6 +354,21 @@ impl<I: Io> Io for HookIo<I> {
         self.run(Op::Exists(p), || self.inner.exists(p))
     }
     fn try_lock_exclusive(&self, p: &Path) -> Result<LockGuard> {
-        self.run(Op::Lock(p), || self.inner.try_lock_exclusive(p))
+        let guard = self.run(Op::Lock(p), || self.inner.try_lock_exclusive(p))?;
+        let Some(file) = guard.file() else { return Ok(guard) };
+        lock(&self.files)?.insert(file, p.to_owned());
+        let files = self.files.clone();
+        let identity = guard.identity();
+        let mut wrapped = LockGuard::new(move || {
+            if let Ok(mut files) = files.lock() {
+                files.remove(&file);
+            }
+            drop(guard);
+        })
+        .with_file(file);
+        if let Some(identity) = identity {
+            wrapped = wrapped.with_identity(identity);
+        }
+        Ok(wrapped)
     }
 }
