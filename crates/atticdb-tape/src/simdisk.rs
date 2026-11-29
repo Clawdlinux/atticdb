@@ -714,12 +714,15 @@ impl Io for SimDisk {
             let holder = String::from_utf8_lossy(&file.visible).into_owned();
             return Err(Error::DataDirLocked { holder });
         }
+        let handle = state.handle(id);
         let state = self.state.clone();
         Ok(LockGuard::new(move || {
             if let Ok(mut state) = state.lock() {
+                state.handles.remove(&handle);
                 state.locked.remove(&id);
                 state.collect();
             }
-        }))
+        })
+        .with_file(handle))
     }
 }

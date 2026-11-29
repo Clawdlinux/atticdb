@@ -22,6 +22,7 @@ pub struct FileId(
 
 /// An exclusive file lock released when dropped.
 pub struct LockGuard {
+    file: Option<FileId>,
     release: Option<Box<dyn FnOnce() + Send + Sync>>,
     identity: Option<(u64, u64)>,
 }
@@ -35,7 +36,18 @@ impl std::fmt::Debug for LockGuard {
 impl LockGuard {
     /// Owns a backend lock and releases it exactly once when dropped.
     pub fn new(release: impl FnOnce() + Send + Sync + 'static) -> Self {
-        Self { release: Some(Box::new(release)), identity: None }
+        Self { release: Some(Box::new(release)), identity: None, file: None }
+    }
+
+    /// Records the handle of the locked file.
+    pub fn with_file(mut self, file: FileId) -> Self {
+        self.file = Some(file);
+        self
+    }
+
+    /// The locked file's handle. `None` when the backend records none.
+    pub fn file(&self) -> Option<FileId> {
+        self.file
     }
 
     /// Records the device and inode of the locked file, read from the held handle.
@@ -117,7 +129,7 @@ fn preallocation_fallback(error: rustix::io::Errno) -> bool {
 /// Real filesystem I/O with serialized access to each handle.
 #[derive(Debug, Default)]
 pub struct StdIo {
-    files: Mutex<BTreeMap<FileId, Arc<Mutex<File>>>>,
+    files: Arc<Mutex<BTreeMap<FileId, Arc<Mutex<File>>>>>,
     next: AtomicU64,
 }
 
@@ -317,11 +329,18 @@ impl Io for StdIo {
         #[cfg(windows)]
         {
             if atticdb_sys::try_lock_past_eof(&file)? {
+                let id = self.register(file)?;
+                let files = self.files.clone();
                 return Ok(LockGuard::new(move || {
-                    // Closing releases the lock anyway, so an unlock error changes nothing.
-                    let _ = atticdb_sys::unlock_past_eof(&file);
-                    drop(file);
-                }));
+                    if let Ok(mut files) = files.lock() {
+                        if let Some(file) = files.remove(&id) {
+                            if let Ok(file) = file.lock() {
+                                let _ = atticdb_sys::unlock_past_eof(&file);
+                            }
+                        }
+                    }
+                })
+                .with_file(id));
             }
             // Another process may lock the whole file, as `File::try_lock` does. Then the read
             // fails, but the directory is locked all the same.
@@ -343,10 +362,27 @@ impl Io for StdIo {
                 // From the handle, so it names the file locked, whatever the path names later.
                 let meta = file.metadata()?;
                 let identity = (meta.dev(), meta.ino());
-                Ok(LockGuard::new(move || drop(file)).with_identity(identity))
+                let id = self.register(file)?;
+                let files = self.files.clone();
+                Ok(LockGuard::new(move || {
+                    if let Ok(mut files) = files.lock() {
+                        files.remove(&id);
+                    }
+                })
+                .with_file(id)
+                .with_identity(identity))
             }
             #[cfg(not(unix))]
-            Ok(()) => Ok(LockGuard::new(move || drop(file))),
+            Ok(()) => {
+                let id = self.register(file)?;
+                let files = self.files.clone();
+                Ok(LockGuard::new(move || {
+                    if let Ok(mut files) = files.lock() {
+                        files.remove(&id);
+                    }
+                })
+                .with_file(id))
+            }
             Err(TryLockError::WouldBlock) => {
                 let mut holder = String::new();
                 file.read_to_string(&mut holder)?;

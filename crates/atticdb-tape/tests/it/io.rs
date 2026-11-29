@@ -278,6 +278,40 @@ fn lock_is_first_and_reports_the_holder() {
 }
 
 #[test]
+fn lock_holder_written_to_held_handle_when_lock_file_swapped() {
+    use atticdb_tape::Op;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let io = Arc::new(HookIo::sim(1));
+    let db = Path::new("db");
+    let swapped_io = io.clone();
+    let swapped = Arc::new(AtomicBool::new(false));
+    let swapped_flag = swapped.clone();
+    io.add(move |op, next| {
+        let result = next();
+        if matches!(op, Op::Lock(p) if p == db.join("LOCK")) && result.is_ok() {
+            swapped_io.remove(&db.join("LOCK")).unwrap();
+            let new_file = swapped_io.create(&db.join("LOCK")).unwrap();
+            swapped_io.write_at(new_file, 0, b"swapped holder\n").unwrap();
+            swapped_io.close(new_file).unwrap();
+            swapped_flag.store(true, Ordering::SeqCst);
+        }
+        result
+    });
+
+    let dir = DataDir::open(io.clone(), db, Some("my-address"), 1024).unwrap();
+    assert!(swapped.load(Ordering::SeqCst));
+
+    let path_file = io.open(&db.join("LOCK")).unwrap();
+    let mut buf = vec![0u8; 64];
+    let n = io.read_at(path_file, 0, &mut buf).unwrap();
+    assert_eq!(&buf[..n], b"swapped holder\n");
+    io.close(path_file).unwrap();
+
+    drop(dir);
+}
+
+#[test]
 fn retry_persists_orphan_removal_after_directory_sync_failure() {
     let db = Path::new("db");
     for (case, renamed_spare) in [("allocated orphan", false), ("renamed spare orphan", true)] {
