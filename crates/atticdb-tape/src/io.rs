@@ -247,8 +247,7 @@ impl Io for StdIo {
         }
         #[cfg(not(unix))]
         {
-            let _ = file;
-            Ok(None)
+            Ok(Some(atticdb_sys::allocated_bytes(&file)?))
         }
     }
 
