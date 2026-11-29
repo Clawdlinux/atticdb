@@ -82,6 +82,8 @@ pub trait Io: Send + Sync {
     /// Reserves blocks up to `len` on an empty or shorter file, then sets its length.
     /// Copy-on-write filesystems can still run out later.
     fn allocate(&self, file: FileId, len: u64) -> Result<()>;
+    /// Returns physical bytes allocated to this file, when the platform can report them.
+    fn allocated_bytes(&self, file: FileId) -> Result<Option<u64>>;
     /// Returns bytes available to an unprivileged writer in this directory.
     fn available_bytes(&self, dir: &Path) -> Result<u64>;
     /// Returns the filesystem capacity in bytes.
@@ -233,6 +235,21 @@ impl Io for StdIo {
             }
         }
         Ok(file.set_len(len)?)
+    }
+
+    fn allocated_bytes(&self, file: FileId) -> Result<Option<u64>> {
+        let file = self.file(file)?;
+        let file = lock(&file)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Ok(Some(file.metadata()?.blocks().saturating_mul(512)))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = file;
+            Ok(None)
+        }
     }
 
     /// Unix uses `statvfs`. Windows uses `GetDiskFreeSpaceExW`, which honors user quotas.

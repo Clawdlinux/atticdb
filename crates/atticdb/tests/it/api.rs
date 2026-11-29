@@ -805,6 +805,8 @@ fn health_tracks_engine_state() {
         window["turns"].as_array().unwrap().iter().map(|t| t["content"].clone()).collect::<Vec<_>>()
     };
     assert_eq!(health(), (200, json!({"status": "ok", "instance": instance, "version": version})));
+    let (_, initial_stats) = unix.call(None, None, "GET", "/v1/stats", None);
+    assert_eq!(initial_stats["spare_fills_skipped"], json!(0));
 
     // Over the 4 MiB tape batch but under the 8 MiB body cap.
     let mut big = append_body("s", "big", "");
@@ -862,7 +864,12 @@ fn health_tracks_engine_state() {
         line.and_then(|line| line.split(' ').nth(1)).unwrap_or_else(|| panic!("{name}: {text}"))
     };
     assert_eq!((value("atticdb_read_only"), value("atticdb_facts")), ("1", "1"), "{text}");
-    let types = ["writer_groups_total counter", "facts gauge", "writer_sync_seconds_total counter"];
+    let types = [
+        "writer_groups_total counter",
+        "spare_fills_skipped_total counter",
+        "facts gauge",
+        "writer_sync_seconds_total counter",
+    ];
     for line in types.map(|t| format!("# TYPE atticdb_{t}")) {
         assert!(text.lines().any(|got| got == line), "{line}: {text}");
     }

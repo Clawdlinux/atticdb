@@ -414,6 +414,32 @@ fn roll_prepares_names_and_syncs_every_dirty_file() {
 }
 
 #[test]
+fn spare_survives_other_file_being_freed_during_allocation() {
+    use atticdb_tape::Op;
+
+    let db = Path::new("db");
+    let io = Arc::new(HookIo::sim(7));
+    let filler = db.join("other-file");
+    let file = io.inner.create(&filler).unwrap();
+    io.inner.allocate(file, 4096).unwrap();
+    io.inner.close(file).unwrap();
+
+    let disk = io.inner.clone();
+    let spare_tmp = db.join("spare.tmp");
+    io.add(move |op, next| {
+        let result = next();
+        if matches!(op, Op::Allocate(path, ..) if path == spare_tmp) && result.is_ok() {
+            disk.remove(&filler).unwrap();
+        }
+        result
+    });
+
+    make_spare(io.clone(), db, 1024, 0, &Mutex::new(())).unwrap();
+    assert!(io.exists(&db.join("spare.zdb")).unwrap());
+    assert!(!io.exists(&db.join("spare.tmp")).unwrap());
+}
+
+#[test]
 fn failed_segment_preparation_keeps_the_manifest() {
     for (case, sync_fails) in [("allocation full", false), ("sync failure", true)] {
         let (disk, db) = (Arc::new(SimDisk::new(2)), Path::new("db"));

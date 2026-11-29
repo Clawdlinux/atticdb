@@ -52,12 +52,28 @@ pub fn make_spare(
     floor: u64,
     space: &Mutex<()>,
 ) -> Result<()> {
+    make_spare_status(io, dir, size, floor, space).map(|_| ())
+}
+
+/// Why a spare fill was skipped after allocation succeeded.
+pub(crate) enum SpareStatus {
+    Ready,
+    SkippedFill,
+}
+
+pub(crate) fn make_spare_status(
+    io: Arc<dyn Io>,
+    dir: &Path,
+    size: u64,
+    floor: u64,
+    space: &Mutex<()>,
+) -> Result<SpareStatus> {
     let (tmp, spare) = (dir.join("spare.tmp"), dir.join("spare.zdb"));
     let file = {
         // The writer checks and reserves under the same lock, so both never pass on the same bytes.
         let _space = lock(space)?;
         if io.exists(&spare)? {
-            return Ok(());
+            return Ok(SpareStatus::Ready);
         }
         if io.exists(&tmp)? {
             io.remove(&tmp)?;
@@ -65,16 +81,30 @@ pub fn make_spare(
         // Leave the active segment and a concurrent roll their room above the floor.
         let free = io.available_bytes(dir)?;
         if free < size.saturating_mul(2).saturating_add(floor) {
-            return Ok(());
+            return Ok(SpareStatus::Ready);
         }
         let file = Handle::create(io.clone(), &tmp)?;
-        // A sparse fallback reserves nothing, so the fill could later cut into the floor.
-        match io.allocate(file.id, size).and_then(|()| io.available_bytes(dir)) {
-            Ok(left) if left <= free.saturating_sub(size) => file,
-            reserved => {
+        // Judge the reservation by this file. Other processes can change volume free space
+        // while allocate runs, making a valid reservation look too small by that measure.
+        match io.allocate(file.id, size).and_then(|()| io.allocated_bytes(file.id)) {
+            Ok(Some(allocated)) if allocated >= size => file,
+            Ok(allocated) => {
                 drop(file);
                 io.remove(&tmp)?;
-                return reserved.map(|_| ());
+                match allocated {
+                    Some(bytes) => eprintln!(
+                        "atticdb: spare segment fill skipped: only {bytes} of {size} bytes allocated"
+                    ),
+                    None => eprintln!(
+                        "atticdb: spare segment fill skipped: allocated size unavailable"
+                    ),
+                }
+                return Ok(SpareStatus::SkippedFill);
+            }
+            Err(error) => {
+                drop(file);
+                io.remove(&tmp)?;
+                return Err(error);
             }
         }
     };
@@ -85,7 +115,8 @@ pub fn make_spare(
         io.remove(&tmp)?;
         return Err(error);
     }
-    io.sync_dir(dir).map_err(|e| Error::SyncFailed(e.to_string()))
+    io.sync_dir(dir).map_err(|e| Error::SyncFailed(e.to_string()))?;
+    Ok(SpareStatus::Ready)
 }
 
 /// Small synced chunks keep ext4 tape syncs from queuing behind the fill.
