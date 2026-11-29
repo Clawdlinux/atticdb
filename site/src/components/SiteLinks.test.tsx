@@ -20,9 +20,10 @@ describe("shared site links", () => {
         expect(links.find((a) => a.textContent === label)?.getAttribute("href")).toBe(`${base}${path}`);
       }
       expect(links.find((a) => a.textContent === "Docs")?.getAttribute("href")).toBe("https://docs.atticdb.com");
+      expect(links.find((a) => a.textContent === "Discord")?.getAttribute("href")).toBe("https://discord.gg/nhDEvApTxq");
     }
     const nav = Array.from(document.querySelectorAll('nav[aria-label="Main navigation"] a')).map((a) => a.textContent);
-    expect(nav).toEqual(["Pricing", "Compare", "Benchmarks", "Blog", "Docs"]);
+    expect(nav).toEqual(["Pricing", "Compare", "Benchmarks", "Blog", "Docs", "Discord"]);
     expect(document.querySelector('a[href="#main"]')?.textContent).toBe("Back to top");
     expect(document.querySelector('[aria-label="AtticDB on GitHub"]')?.getAttribute("href"))
       .toBe("https://github.com/Clawdlinux/atticdb");
