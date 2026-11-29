@@ -1,1 +1,5 @@
 blank_issues_enabled: true
+contact_links:
+  - name: Chat on Discord
+    url: https://discord.gg/nhDEvApTxq
+    about: Questions and ideas you want to talk through before you open an issue.
