@@ -1,0 +1,86 @@
+# Line coverage of the Rust workspace tests, measured with cargo-llvm-cov.
+# Same tests as `cargo test --workspace` in ci. The sims and the Python suites are not counted.
+# Every run puts the totals in the job summary and uploads the HTML report as an artifact.
+# Pushes to main also write the README badge to the badges branch.
+name: coverage
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: coverage-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      lines: ${{ steps.totals.outputs.lines }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install && rustup component add llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-llvm-cov
+      - run: cargo llvm-cov --locked --workspace --no-report
+      - run: |
+          cargo llvm-cov report --json --summary-only --output-path coverage.json
+          cargo llvm-cov report --html --output-dir coverage
+      - id: totals
+        run: |
+          set -euo pipefail
+          pct() { jq -r ".data[0].totals.$1 | \"\(.percent * 10 | round / 10)% (\(.covered)/\(.count))\"" coverage.json; }
+          echo "lines=$(jq -r '.data[0].totals.lines.percent * 10 | round / 10' coverage.json)" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Coverage"
+            echo "| | covered |"
+            echo "|---|---|"
+            echo "| lines | $(pct lines) |"
+            echo "| functions | $(pct functions) |"
+            echo "| regions | $(pct regions) |"
+            echo
+            echo "Full report: the \`coverage-html\` artifact of this run."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-html
+          path: coverage/html
+          retention-days: 14
+  badge:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      # Writes the badges branch. main stays protected.
+      contents: write
+    concurrency:
+      group: badges
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      LINES: ${{ needs.coverage.outputs.lines }}
+    steps:
+      - name: Write badge
+        run: |
+          set -euo pipefail
+          color=$(awk -v p="$LINES" 'BEGIN { print (p >= 80 ? "brightgreen" : p >= 60 ? "yellow" : "red") }')
+          badge=$(jq -cn --arg m "$LINES%" --arg c "$color" \
+            '{schemaVersion: 1, label: "coverage", message: $m, color: $c}')
+          url="repos/$REPO/contents/coverage.json"
+          # The first run creates the file, so there is no sha to send yet.
+          sha=$(gh api "$url?ref=badges" --jq .sha 2>/dev/null || true)
+          old=$(gh api "$url?ref=badges" --jq .content 2>/dev/null | tr -d '\n' | base64 -d || true)
+          if [ "$badge" = "$old" ]; then echo "unchanged: $badge"; exit 0; fi
+          args=(-X PUT "$url" -f branch=badges -f message="badges: coverage $LINES%" \
+            -f content="$(printf '%s\n' "$badge" | base64 -w0)")
+          if [ -n "$sha" ]; then args+=(-f sha="$sha"); fi
+          gh api "${args[@]}" > /dev/null
+          echo "wrote $badge"

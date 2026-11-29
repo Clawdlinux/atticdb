@@ -61,6 +61,17 @@ cargo test --workspace -- --ignored                # the slow checks, in debug
 The `sim` and `engine_sim` sims stay outside `tests/it` as their own test targets, so CI can call them by name.
 Debug builds skip slow filesystem tests and seeded tape schedules. The release CI step runs them.
 
+## Coverage
+
+The `coverage` workflow runs the workspace tests under [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov).
+Each run puts line, function and region totals in the job summary. The HTML report is the `coverage-html` artifact.
+Pushes to main update the README badge. The sims and the Python suites are not counted.
+Run it locally:
+
+```sh
+cargo llvm-cov --workspace --open
+```
+
 ## Windows
 
 The `windows` job in the `ci` workflow runs on `windows-latest`.
