@@ -13,17 +13,24 @@ on:
       - scripts/brew-formula.sh
       - server.json
       - "**/Cargo.toml"
-  # 06:00 UTC on the 1st of each month. Publishes the next minor version when main has new
-  # commits since the latest tag.
+  # Both publish only when main has new commits since the latest tag.
+  # 06:00 UTC on the 1st of each month: the next minor version, such as v0.4.0.
+  # 06:00 UTC each Monday: the next patch version, such as v0.4.1. Skipped on the 1st.
   schedule:
     - cron: "0 6 1 * *"
-  # Builds only, unless publish is set. Then it publishes the next minor version off-cycle.
+    - cron: "0 6 * * 1"
+  # Builds only, unless publish is set. Then it publishes the next `bump` version off-cycle.
   workflow_dispatch:
     inputs:
       publish:
-        description: "Publish the next minor version now"
+        description: "Publish the next version now"
         type: boolean
         default: false
+      bump:
+        description: "Which version to publish"
+        type: choice
+        options: [minor, patch]
+        default: minor
 permissions:
   contents: read
 # Runs that may publish share 1 group and never cancel, so 2 never publish at once. Queued
@@ -61,6 +68,8 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           PUBLISH_INPUT: ${{ inputs.publish }}
+          BUMP_INPUT: ${{ inputs.bump }}
+          SCHEDULE: ${{ github.event.schedule }}
           # Reads releases, to resume a run that tagged but did not publish.
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -109,6 +118,15 @@ jobs:
               echo "::error::releases publish from $DEFAULT_BRANCH only, not $REF"
               exit 1
             fi
+            bump=${BUMP_INPUT:-minor}
+            if [ "$EVENT" = schedule ]; then
+              if [ "$SCHEDULE" = "0 6 * * 1" ]; then bump=patch; else bump=minor; fi
+            fi
+            # The monthly run owns the 1st, so a Monday 1st ships a minor version, not a patch.
+            if [ "$EVENT" = schedule ] && [ "$bump" = patch ] && [ "$(date -u +%d)" = 01 ]; then
+              echo "::notice::weekly patch skipped on the 1st, the monthly run releases"
+              bump=none
+            fi
             latest=$(tags | sed -n 1p)
             # A run that tagged HEAD but failed before publishing left the tag behind. Resume it.
             state=""
@@ -126,12 +144,18 @@ jobs:
               tag=$latest
               previous=$(below "$tag")
               echo "resuming $tag: it is on HEAD and its release is $state"
+            elif [ "$bump" = none ]; then
+              :
             elif [ "$count" -eq 0 ]; then
               echo "::notice::no commits since $latest, no release"
             else
-              IFS=. read -r major minor _ <<< "${latest#v}"
+              IFS=. read -r major minor patch <<< "${latest#v}"
               publish=true
-              tag="v$major.$((10#$minor + 1)).0"
+              if [ "$bump" = patch ]; then
+                tag="v$major.$minor.$((10#$patch + 1))"
+              else
+                tag="v$major.$((10#$minor + 1)).0"
+              fi
               if [ "$latest" != v0.0.0 ]; then
                 previous=$latest
               fi

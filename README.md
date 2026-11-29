@@ -34,7 +34,7 @@ export PATH="$HOME/.local/bin:$PATH"   # needed only if the installer said it is
 ```
 
 The installer puts `atticdb` in `~/.local/bin` and checks the download against the release's `SHA256SUMS`. It never uses sudo or edits your shell files.
-Releases ship monthly, and the latest is the default.
+A minor release ships on the 1st of each month, and a patch release each Monday when main has changes. The latest is the default.
 Set `ATTICDB_VERSION=0.1.0` to pin a release, `ATTICDB_INSTALL_DIR` to install elsewhere, or `ATTICDB_DOWNLOAD_BASE` for a mirror.
 
 On Windows x86_64, download `atticdb-x86_64-pc-windows-msvc.zip` and `SHA256SUMS` from the [latest release](https://github.com/Clawdlinux/atticdb/releases/latest).
