@@ -45,6 +45,7 @@ pub fn atomic_install(io: Arc<dyn Io>, dir: &Path, name: &str, bytes: &[u8]) -> 
 /// Keeps one zero-filled `spare.zdb` for the next roll, built as `spare.tmp`.
 ///
 /// Zeroed blocks make each later segment sync a data flush only. Failures retry at the next call.
+#[cfg(any(test, feature = "sim"))]
 pub fn make_spare(
     io: Arc<dyn Io>,
     dir: &Path,
