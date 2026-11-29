@@ -140,9 +140,14 @@ impl StdIo {
     }
 
     fn register(&self, file: File) -> Result<FileId> {
+        self.register_with_file(file).map(|(id, _)| id)
+    }
+
+    fn register_with_file(&self, file: File) -> Result<(FileId, Arc<Mutex<File>>)> {
         let id = FileId(self.next.fetch_add(1, Ordering::Relaxed));
-        lock(&self.files)?.insert(id, Arc::new(Mutex::new(file)));
-        Ok(id)
+        let file = Arc::new(Mutex::new(file));
+        lock(&self.files)?.insert(id, file.clone());
+        Ok((id, file))
     }
 
     fn file(&self, id: FileId) -> Result<Arc<Mutex<File>>> {
@@ -329,15 +334,15 @@ impl Io for StdIo {
         #[cfg(windows)]
         {
             if atticdb_sys::try_lock_past_eof(&file)? {
-                let id = self.register(file)?;
+                let (id, held) = self.register_with_file(file)?;
                 let files = self.files.clone();
                 return Ok(LockGuard::new(move || {
+                    // The guard keeps `held` open even if `close(id)` removed the registry entry.
+                    if let Ok(file) = held.lock() {
+                        let _ = atticdb_sys::unlock_past_eof(&file);
+                    }
                     if let Ok(mut files) = files.lock() {
-                        if let Some(file) = files.remove(&id) {
-                            if let Ok(file) = file.lock() {
-                                let _ = atticdb_sys::unlock_past_eof(&file);
-                            }
-                        }
+                        files.remove(&id);
                     }
                 })
                 .with_file(id));
@@ -362,24 +367,26 @@ impl Io for StdIo {
                 // From the handle, so it names the file locked, whatever the path names later.
                 let meta = file.metadata()?;
                 let identity = (meta.dev(), meta.ino());
-                let id = self.register(file)?;
+                let (id, held) = self.register_with_file(file)?;
                 let files = self.files.clone();
                 Ok(LockGuard::new(move || {
                     if let Ok(mut files) = files.lock() {
                         files.remove(&id);
                     }
+                    drop(held);
                 })
                 .with_file(id)
                 .with_identity(identity))
             }
             #[cfg(not(unix))]
             Ok(()) => {
-                let id = self.register(file)?;
+                let (id, held) = self.register_with_file(file)?;
                 let files = self.files.clone();
                 Ok(LockGuard::new(move || {
                     if let Ok(mut files) = files.lock() {
                         files.remove(&id);
                     }
+                    drop(held);
                 })
                 .with_file(id))
             }
