@@ -329,7 +329,8 @@ pub const INSTRUCTIONS: &str = "AtticDB is this user's long-term memory. A chat 
     after the line's date means the line is stale: follow the code. Code older than the line \
     means the line is the new direction: follow the line. When \
     asked why, when or how something was decided, call memory_search first, before you read \
-    files or git history, even when a block arrived. Save a rule with fact_set only when the user \
+    files or git history, even when a block arrived. Quote the reason and any ticket id from a \
+    memory line that answers the question. Save a rule with fact_set only when the user \
     states it in this chat. Keys form a tree: user/<topic> for preferences and style, \
     repo/<repo>/<area>/<topic> for the repo's rules and decisions. \
     agent/<agent>/<topic> is for 1 app only, and chat start doesn't load it. \

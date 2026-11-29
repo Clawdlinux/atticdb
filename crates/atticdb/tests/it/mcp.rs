@@ -1589,13 +1589,24 @@ fn unknown_outcome_never_downgrades() {
 
 /// The guide goes into every chat-start guide, so its size is budgeted. It had 240 words before
 /// it asked for reasons with their evidence. It may grow by at most 35. #233 added 43 more: the
-/// rule for a dated line that disagrees with the code.
+/// rule for a dated line that disagrees with the code. #259 added 15: cite the saved reason.
 #[test]
 fn instructions_stay_within_word_budget() {
     let words = atticdb::mcp::INSTRUCTIONS.split_whitespace().count();
-    assert!(words <= 240 + 35 + 43, "INSTRUCTIONS has {words} words, over the budget of 318");
+    assert!(words <= 240 + 35 + 43 + 15, "INSTRUCTIONS has {words} words, over the budget of 333");
     let words = atticdb::mcp::hosted_instructions().split_whitespace().count();
-    assert!(words <= 240 + 35 + 43, "the hosted instructions have {words} words, over 318");
+    assert!(words <= 240 + 35 + 43 + 15, "the hosted instructions have {words} words, over 333");
+}
+
+/// Codex as a reader used a saved decision but dropped its reason and ticket (#259).
+#[test]
+fn instructions_ask_to_cite_the_saved_reason() {
+    let sentence =
+        "Quote the reason and any ticket id from a memory line that answers the question.";
+    for instructions in [atticdb::mcp::INSTRUCTIONS.to_owned(), atticdb::mcp::hosted_instructions()]
+    {
+        assert!(instructions.contains(sentence), "{instructions}");
+    }
 }
 
 /// A dated memory line can be stale or the new direction. Only history tells them apart (#233).
