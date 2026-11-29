@@ -1,0 +1,67 @@
+# Caps CI on fork PRs from people outside the org.
+# Each workflow below runs at most 3 times per PR. Later runs are cancelled, with 1 comment on the PR.
+# A maintainer lifts the cap by adding the `ci-approved` label, then re-running the cancelled checks.
+# workflow_run always uses this file from main, so a PR can't edit its own guard.
+# This job never checks out or runs PR code. Branch and repo names reach the script only through env.
+# Gap: a workflow that a fork PR adds in its own branch is not listed here, so it isn't capped.
+name: fork-guard
+on:
+  workflow_run:
+    workflows: [ci, deep, release, coverage]
+    types: [requested]
+permissions:
+  contents: read
+jobs:
+  cap:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      LIMIT: "3"
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+      HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+      HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+      HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+    steps:
+      - name: Cap runs
+        run: |
+          set -euo pipefail
+          # workflow_run lists no PRs for forks, so find the open PR by its head.
+          pr=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f head="$HEAD_OWNER:$HEAD_BRANCH" \
+            | jq -r '.[0] // empty
+              | [.number, .author_association, ([.labels[].name] | index("ci-approved") != null)]
+              | @tsv')
+          if [ -z "$pr" ]; then echo "no open PR for $HEAD_OWNER:$HEAD_BRANCH"; exit 0; fi
+          read -r num assoc approved <<< "$pr"
+          case "$assoc" in
+            OWNER|MEMBER|COLLABORATOR) echo "#$num: $assoc, not capped"; exit 0 ;;
+          esac
+          if [ "$approved" = true ]; then echo "#$num: ci-approved"; exit 0; fi
+
+          # Runs of this workflow for this PR's branch, this one included. A re-run keeps its id.
+          runs=$(gh api --paginate -X GET "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs" \
+              -f event=pull_request -f branch="$HEAD_BRANCH" -f per_page=100 \
+            | jq -r --arg r "$HEAD_REPO" '.workflow_runs[] | select(.head_repository.full_name == $r) | .id' \
+            | sort -u | grep -c . || true)
+          echo "#$num: $runs runs of workflow $WORKFLOW_ID, limit $LIMIT"
+          if [ "$runs" -le "$LIMIT" ]; then exit 0; fi
+
+          gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/cancel" > /dev/null
+          echo "cancelled run $RUN_ID"
+          marker="<!-- fork-guard -->"
+          seen=$(gh api --paginate "repos/$REPO/issues/$num/comments" \
+            | jq -r --arg m "$marker" '.[] | select(.body | startswith($m)) | .id' | head -1)
+          if [ -z "$seen" ]; then
+            body="$marker"$'\n'"CI has run $LIMIT times on this PR, so new runs wait for a maintainer. "
+            body+="We'll add the \`ci-approved\` label and re-run the checks."
+            gh api -X POST "repos/$REPO/issues/$num/comments" -f body="$body" > /dev/null
+            echo "commented on #$num"
+          fi
