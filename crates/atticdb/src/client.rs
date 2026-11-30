@@ -1060,7 +1060,7 @@ fn describe(reply: &Value) -> String {
 }
 
 /// Hides secrets in a write's `content` and `meta` strings. Returns what it hid.
-fn redact(object: &mut Value) -> Counts {
+pub(crate) fn redact(object: &mut Value) -> Counts {
     let (redactor, mut hidden) = (Redactor::from_env(), Counts::new());
     for field in ["content", "meta"] {
         if let Some(value) = object.get_mut(field) {
