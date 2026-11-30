@@ -702,7 +702,7 @@ impl Engine {
             ),
             None => None,
         };
-        Ok(Self {
+        let engine = Self {
             indexer,
             #[cfg(feature = "semantic")]
             vectors,
@@ -720,7 +720,10 @@ impl Engine {
             compress,
             manifest_version,
             compressed_turns: AtomicU64::new(0),
-        })
+        };
+        // A file a forget couldn't delete, as after a crash between its ack and the delete.
+        engine.drop_vectors();
+        Ok(engine)
     }
 
     /// Compresses turn payloads when this store allows it. Runs on the caller's thread, after
@@ -1037,15 +1040,18 @@ impl Engine {
                 (committed, false)
             }
         };
-        let forgotten = self.forgotten(committed, cached, up_to_lsn)?;
-        self.purge(tenant, &selector, forgotten.cutoff);
+        let forgotten = self.forgotten(committed, cached, up_to_lsn);
+        // The forget committed even when its receipt fails, so the file goes either way.
         self.drop_vectors();
+        let forgotten = forgotten?;
+        self.purge(tenant, &selector, forgotten.cutoff);
         Ok(forgotten)
     }
 
     /// Deletes a vector index file no running indexer can update, as a build without the
     /// `semantic` feature or an engine without a model leaves it. It may hold vectors of what
-    /// a forget just hid. It runs after the ack, and a failure leaves the forget committed.
+    /// a forget hid. It runs at open and after each forget's ack. A failure is logged, and
+    /// leaves the open or the forget as it was.
     fn drop_vectors(&self) {
         #[cfg(feature = "semantic")]
         if self.vectors.is_some() {
@@ -2657,6 +2663,45 @@ mod tests {
     use atticdb_tape::{CommittedRecord, SimDisk, StateMachine, TapeOptions};
     use std::sync::mpsc;
     use std::time::Duration;
+
+    /// A forget that commits, then fails to publish, still deletes a vector index no model
+    /// maintains. Its vectors may cover what the forget hides.
+    #[test]
+    fn a_forget_that_fails_after_its_commit_still_drops_the_vector_index() {
+        let hook = Arc::new(atticdb_tape::HookIo::sim(9));
+        let io: Arc<dyn Io> = hook.clone();
+        let opts = EngineOptions {
+            checkpoint_interval: Duration::from_secs(3600),
+            checkpoint_bytes: u64::MAX,
+            ..EngineOptions::default()
+        };
+        let engine =
+            Engine::open_with(io.clone(), Arc::new(SimClock::default()), "db", opts).unwrap();
+        let scope = Scope { tenant: "t".into(), agent: "a".into(), session: "s".into() };
+        let turn =
+            NewTurn { role: Role::User, content: b"we picked postgres".to_vec(), meta: vec![] };
+        engine.append(&scope, vec![turn], None).unwrap();
+        let file = Path::new("db").join(VECTORS_FILE);
+        let handle = io.create(&file).unwrap();
+        io.write_at(handle, 0, b"vectors of every turn").unwrap();
+        io.close(handle).unwrap();
+        // The forget's segment sync commits it. Its publication fails right after.
+        let (armed, state) = (Arc::new(AtomicBool::new(true)), engine.state.clone());
+        hook.add(move |op, next| {
+            let done = next();
+            if matches!(op, atticdb_tape::Op::SyncData(_))
+                && op.is_segment()
+                && armed.swap(false, Ordering::SeqCst)
+            {
+                state.lock().unwrap().fail(EngineError::rejected(ErrorKind::CorruptIndex));
+            }
+            done
+        });
+        let selector = Selector::Session { agent: "a".into(), session: "s".into() };
+        let error = engine.forget("t", selector, None, None).unwrap_err();
+        assert_eq!(error.outcome, atticdb_tape::Outcome::Committed, "{error:?}");
+        assert!(!io.exists(&file).unwrap());
+    }
 
     #[test]
     fn health_never_waits_and_failures_override_read_only() {

@@ -20,7 +20,8 @@
 //!   deletes the file.
 //! - Once the index stops, by its budget or an error, it deletes its file and is never saved
 //!   again. It still reads record headers, and a forget clears its vectors.
-//! - With no model, [`crate::Engine::forget`] deletes the file after its ack.
+//! - A save is skipped, and a load refused, when a durable forget is newer than the index.
+//! - With no model, the engine deletes the file at open and after each forget's ack.
 
 use crate::embed::Embedder;
 use crate::error::lock;
@@ -390,6 +391,11 @@ impl Source {
                 return Err("index from another tape".into());
             }
         }
+        // A forget the file predates may hide vectors in it, as when no model was there to
+        // delete it.
+        if self.forget_above(vectors.lsn + 1, vectors.lsn)?.0 {
+            return Err("a forget after the index".into());
+        }
         Ok(vectors)
     }
 
@@ -611,13 +617,23 @@ enum Disk {
 fn run(source: &Source, shared: &RwLock<Vectors>, stop: &AtomicBool, budget: usize) {
     let floor = source.reads.durable_lsn();
     let loaded = source.load(budget);
-    match (shared.write(), loaded) {
-        (Ok(mut vectors), Ok(saved)) => *vectors = saved,
+    let rejected = match (shared.write(), loaded) {
+        (Ok(mut vectors), Ok(saved)) => {
+            *vectors = saved;
+            false
+        }
         (Ok(mut vectors), Err(reason)) => {
             vectors.reset(floor);
             vectors.rebuilt = Some(reason);
+            true
         }
         (Err(_), _) => return,
+    };
+    // A file the load refused is no use, and may hold vectors a forget hides.
+    if rejected {
+        if let Err(error) = source.remove() {
+            eprintln!("atticdb: cannot delete the refused vector index: {error}");
+        }
     }
     // A stopped index deletes its file once. It is never saved again.
     let mut removed = false;

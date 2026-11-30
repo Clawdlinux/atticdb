@@ -397,3 +397,39 @@ fn a_due_save_never_publishes_vectors_a_new_forget_hides() {
     let m = engine.metrics().unwrap();
     assert_eq!((m.vector_index_rebuilt, m.vector_index_records), (None, 4500));
 }
+
+/// A saved index older than a forget, left when no model could delete it, is never loaded.
+#[test]
+fn a_saved_index_older_than_a_forget_is_rebuilt() {
+    let hook = Arc::new(HookIo::sim(88));
+    let failing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fail = failing.clone();
+    hook.add(move |op, next| match op {
+        Op::Remove(_) if op.name() == "VECTORS" && fail.load(Ordering::SeqCst) => {
+            Err(atticdb_tape::Error::Io(std::io::ErrorKind::Other, "remove failed".into()))
+        }
+        _ => next(),
+    });
+    let io: Arc<dyn Io> = hook.clone();
+    let file = Path::new("db").join("VECTORS");
+    let model = TestEmbedder::new("test-1");
+    let engine = open(io.clone(), with_model(&model));
+    say(&engine, "s1", DECISION);
+    say(&engine, "s2", "lunch was fine");
+    embedded(&engine);
+    drop(engine);
+    // A store without a model can't delete the file, at open or after the forget.
+    failing.store(true, Ordering::SeqCst);
+    let engine = open(io.clone(), options());
+    let s1 = Selector::Session { agent: "agent".into(), session: "s1".into() };
+    engine.forget("tenant", s1, None, None).unwrap();
+    drop(engine);
+    assert!(io.exists(&file).unwrap(), "the deletes failed");
+    failing.store(false, Ordering::SeqCst);
+    let engine = open(io.clone(), with_model(&model));
+    embedded(&engine);
+    let m = engine.metrics().unwrap();
+    assert_eq!(m.vector_index_rebuilt.as_deref(), Some("a forget after the index"));
+    assert_eq!(m.vector_index_records, 1, "only the s2 turn");
+    assert!(!io.exists(&file).unwrap(), "the rejected file is deleted");
+}

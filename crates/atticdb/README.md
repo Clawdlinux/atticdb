@@ -102,7 +102,7 @@ The vector index is derived state, like the word index:
 - It holds 1 vector per record, 256 signed bytes and a scale. That is about 270 bytes per record. It stops growing at 256 MiB. Then it deletes `VECTORS`, and a restart rebuilds it.
 - It is saved to `VECTORS` in the data folder, with the LSN it covers and that record's header. A restart loads it and catches up. A save comes once the records since the last one reach 4,096 or a tenth of the index, whichever is more, and at shutdown.
 - A missing, corrupt or foreign `VECTORS`, or one from another model, is rebuilt from the tape. `/v1/stats` says why in `vector_index_rebuilt`.
-- A forget resets the index and deletes `VECTORS`. The rebuild skips the hidden records. A server without a model also deletes `VECTORS` on a forget. So no vector of forgotten text stays.
+- A forget resets the index and deletes `VECTORS`. The rebuild skips the hidden records. A server without a model deletes `VECTORS` at start and on a forget. A start with a model refuses a `VECTORS` older than a forget. So no vector of forgotten text stays.
 - Records the index hasn't reached yet rank by words only. Watch `vector_index_lsn` against `durable_lsn` in `/v1/stats`.
 - Deleting `VECTORS` is always safe. The tape format, the acks and recovery don't change.
 
