@@ -598,7 +598,7 @@ impl Budget {
     }
 
     /// How many takes are waiting.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn waiting(&self) -> usize {
         self.lock().waiting.len()
     }
