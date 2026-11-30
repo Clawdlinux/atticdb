@@ -1130,7 +1130,7 @@ Durability is weaker than on Unix:
 
 - An ack still waits until the write is flushed to disk.
 - Windows has no directory fsync. Creating or deleting a file has no documented flush, so a crash may undo 1.
-- A rename uses `MOVEFILE_WRITE_THROUGH`, so it returns only once the move is on disk.
+- A rename returns only once the move is on disk. It uses POSIX semantics, so a program that holds the old file open with delete sharing doesn't block it.
 - With a per-user disk quota, free space is what the quota leaves. So the free-space floor follows the quota.
 
 The apps: VS Code, Copilot CLI, Claude Code and Gemini CLI get every part. Codex gets only its MCP entry, until [#142](https://github.com/Clawdlinux/atticdb/issues/142).

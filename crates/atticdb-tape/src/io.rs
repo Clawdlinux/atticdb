@@ -303,7 +303,7 @@ impl Io for StdIo {
 
     /// A no-op on Windows. Windows documents no directory fsync.
     /// `File::open` also fails on a directory without `FILE_FLAG_BACKUP_SEMANTICS`.
-    /// Renames are durable because `rename` passes `MOVEFILE_WRITE_THROUGH`.
+    /// Renames are durable because `rename` flushes them before it returns.
     fn sync_dir(&self, dir: &Path) -> Result<()> {
         #[cfg(windows)]
         {
@@ -316,7 +316,7 @@ impl Io for StdIo {
         }
     }
 
-    /// Windows uses `MoveFileExW` with write-through, so the rename is on disk when it returns.
+    /// Windows uses `atticdb_sys::rename_write_through`, so the rename is on disk when it returns.
     fn rename(&self, from: &Path, to: &Path) -> Result<()> {
         #[cfg(windows)]
         {
