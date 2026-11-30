@@ -232,6 +232,7 @@ Some sections are skipped, and the plan says why:
 - An empty one.
 - One over 4,096 bytes. Split it under more headings.
 - One that holds a secret, by the same check as [Secrets](#secrets).
+- One whose key would pass the store's 1024-byte cap, such as 6 deep headings of long CJK text.
 
 It asks `Import <n> sections of <files> as facts under repo/<repo>/imported/? [Y/n]` after the notes question.
 Then the plan shows each key with its first line, each skip, and the counts.

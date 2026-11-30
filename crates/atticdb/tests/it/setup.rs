@@ -1510,3 +1510,42 @@ fn setup_imports_repo_files_as_facts() {
                 1 to set, 1 skipped.";
     assert!(out.contains(plan), "{out}");
 }
+
+/// A section whose key would pass the store's 1024-byte cap, from 6 nested headings of 80 CJK
+/// characters, is skipped in the plan. So Apply doesn't fail on it, and the exit code is 0.
+#[test]
+fn setup_skips_a_section_whose_key_is_too_long() {
+    let dir = Dir::new();
+    let home = dir.0.join("h");
+    std::fs::create_dir_all(home.join(".cursor")).unwrap();
+    let empty = dir.0.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let empty = OsString::from(&empty);
+    let _holders = Holders(vec![data_dir(&home)]);
+    let repo = dir.0.join("deep");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let heading = "漢".repeat(80);
+    // 2 level 1 headings, so neither is a title and the path has 6 levels.
+    let mut text = "# Short\n\nKeep it.\n\n".to_owned();
+    for level in 1..=6 {
+        text += &format!("{} {heading}\n\n", "#".repeat(level));
+    }
+    text += "Deep rule.\n";
+    std::fs::write(repo.join("AGENTS.md"), &text).unwrap();
+    let path: Vec<&str> = vec![heading.as_str(); 6];
+    let key = format!("repo/deep/imported/agents-md/{}", vec!["漢".repeat(60); 6].join("/"));
+    let skip = format!(
+        "  skip AGENTS.md \"{}\": its key is {} bytes, over the 1024-byte cap\n  \
+         1 to set, 1 skipped.",
+        path.join(" > "),
+        key.len()
+    );
+    for args in
+        [&["--dry-run", "--yes", "--harness", "cursor"][..], &["--yes", "--harness", "cursor"]]
+    {
+        let (code, out, err) = setup(&home, &repo, &empty, &[], args, "");
+        assert_eq!(code, Some(0), "{out}{err}");
+        assert!(out.contains(&skip), "{out}");
+        assert!(out.contains("\n  repo/deep/imported/agents-md/short: Keep it.\n"), "{out}");
+    }
+}

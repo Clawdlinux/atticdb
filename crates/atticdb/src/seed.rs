@@ -29,6 +29,9 @@ const MAX_FILE: u64 = 1 << 20;
 const LINE: usize = 60;
 /// Most characters of 1 heading's slug in a key.
 const SEGMENT: usize = 60;
+/// Most bytes of a fact key, as the store takes. 60 characters can be 240 bytes, so 6 deep
+/// headings can pass it.
+const MAX_KEY: usize = 1024;
 /// Time added to the store's deadline for each section.
 const PER_SECTION: Duration = Duration::from_millis(100);
 
@@ -107,7 +110,14 @@ pub(crate) fn plan(cwd: &Path) -> Option<Plan> {
                 ));
             } else {
                 let key = key(&repo, segment, &path, &mut keys);
-                sections.push(Section { key, file: name, heading, content });
+                if key.len() > MAX_KEY {
+                    skipped.push(format!(
+                        "skip {name} \"{shown}\": its key is {} bytes, over the {MAX_KEY}-byte cap",
+                        key.len()
+                    ));
+                } else {
+                    sections.push(Section { key, file: name, heading, content });
+                }
             }
         }
     }
