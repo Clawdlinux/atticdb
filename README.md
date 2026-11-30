@@ -424,11 +424,11 @@ AtticDB does a few things on purpose. We add features when people ask for them.
 
 ## Memory comparison
 
-AtticDB runs locally and keeps explicit fact revisions. Its ranked search uses words, not embeddings.
+AtticDB runs locally and keeps explicit fact revisions. Its ranked search uses words. An opt-in build adds [hybrid search](crates/atticdb/README.md#hybrid-search) with a local model.
 
 | Tool | How it retrieves memory | Where it runs |
 |---|---|---|
-| AtticDB | Ranked word search and keyed fact lookup | Local binary or self-hosted MCP |
+| AtticDB | Ranked word search and keyed fact lookup. Opt-in hybrid word and vector search | Local binary or self-hosted MCP |
 | [Mem0](https://docs.mem0.ai/open-source/overview) | Embeddings with configurable retrieval components | Library or self-hosted server |
 | [Walrus Memory](https://docs.wal.app/walrus-memory/sdk/overview) | Embedding-based recall | Relayer-backed, even with client-side embeddings |
 
@@ -470,6 +470,7 @@ See the [Copilot results](research/handoff_eval/results/2026-11-04-pilot.md) and
 SQLite was faster in this setup. It ran in process, while AtticDB used a Unix socket.
 This tests evidence retrieval, not answer accuracy or whether an agent rejects an outdated fact.
 See the [full results](research/locomo_retrieval/results/2026-11-19-equal-budget.md) and [run command](research/locomo_retrieval/README.md#how-to-run-it).
+With opt-in [hybrid search](crates/atticdb/README.md#hybrid-search), recall at 2 KiB rose from 60.6% to 63.6%. See the [hybrid results](research/locomo_retrieval/results/2026-11-30-hybrid.md).
 
 ## Docs
 

@@ -153,6 +153,11 @@ def atticdb_ranked(client, corpus: Corpus, question: Question) -> Result:
     return _search(client, corpus, question.question, order="relevance")
 
 
+def atticdb_hybrid(client, corpus: Corpus, question: Question) -> Result:
+    """Arm 7: the whole question, words and vectors fused by the server with `order=hybrid`."""
+    return _search(client, corpus, question.question, order="hybrid")
+
+
 # ---- the controls ----
 
 def fts5_bm25(corpus: Corpus, question: Question) -> Result:

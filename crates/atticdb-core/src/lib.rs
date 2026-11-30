@@ -5,6 +5,8 @@
 
 mod checkpoint;
 mod dedup;
+#[cfg(feature = "semantic")]
+mod embed;
 mod engine;
 mod error;
 pub mod fact;
@@ -20,8 +22,12 @@ mod session;
 mod state;
 mod tenant;
 pub mod turn;
+#[cfg(feature = "semantic")]
+mod vector_index;
 
 pub use atticdb_tape::Outcome;
+#[cfg(feature = "semantic")]
+pub use embed::Embedder;
 pub use engine::{
     Appended, Engine, ExportEntry, ExportPage, ExportPos, ExportQuery, FactHistory, FactPage,
     FactQuery, FactWritten, Forgotten, Health, Hit, Metrics, NewFact, Record, RecordKind,

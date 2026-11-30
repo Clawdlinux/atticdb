@@ -26,6 +26,8 @@ pub mod outcome;
 pub mod pause;
 mod platform;
 mod redact;
+#[cfg(feature = "semantic")]
+pub mod semantic;
 pub mod serve;
 pub mod setup;
 pub mod studio;

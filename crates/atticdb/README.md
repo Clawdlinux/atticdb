@@ -29,7 +29,7 @@ atticdb verify --data-dir ./data                  # checks a stopped data dir on
 atticdb recover --truncate-at <lsn> --data-dir ./data
 ```
 
-The config is JSON: `{"data_dir", "listen", "unix_socket", "unix_socket_group", "compression", "search_index_mib", "segment_mib", "tenants": [{"name", "token"}]}`.
+The config is JSON: `{"data_dir", "listen", "unix_socket", "unix_socket_group", "compression", "search_index_mib", "segment_mib", "semantic_model", "tenants": [{"name", "token"}]}`.
 Flags override fields. It must be a regular file owned by you with no group or other bits.
 Tenant names are 1 to 255 bytes. Tokens are 32 to 1024 bytes of visible ASCII, so the `Authorization` header fits the 16 KiB request head. Duplicate names or tokens fail.
 
@@ -49,9 +49,11 @@ A store reserves 2 segment files, the one in use and a spare, plus 2 MiB of inde
 - Releases before this key reject a config that holds it. They also refuse a store whose segments aren't 64 MiB.
   So an older `atticdb upgrade --version` can't open a new home. Its downgrade warning applies.
 
+`semantic_model` is a model folder. Set, it turns on hybrid search. It needs a build with the `semantic` feature. See [Hybrid search](#hybrid-search).
+
 `atticdb doctor` shows the store's size on disk and its segment size. See [`atticdb doctor`](#atticdb-doctor).
 
-`/v1/stats` shows `manifest_version` (3 once a directory may hold compressed turns), `compressing`, `compressed_turns`, the index's `search_index_lsn`, `search_index_bytes`, `search_index_terms` and `search_index_stopped`, and the hot cache's `hot_cache_bytes`, `hot_cache_hits`, `hot_cache_misses` and `hot_cache_dropped`.
+`/v1/stats` shows `manifest_version` (3 once a directory may hold compressed turns), `compressing`, `compressed_turns`, the index's `search_index_lsn`, `search_index_bytes`, `search_index_terms` and `search_index_stopped`. A `semantic` build adds `vector_index_lsn`, `vector_index_records`, `vector_index_bytes`, `vector_index_stopped` and `vector_index_rebuilt`. It also shows the hot cache's `hot_cache_bytes`, `hot_cache_hits`, `hot_cache_misses` and `hot_cache_dropped`.
 
 ### Search
 
@@ -67,6 +69,44 @@ The index is built in memory from plain text, off the write path. After a restar
 | Disk | 647 MiB | 647 MiB (327 with compression) | 2,786 MiB | 1,186 MiB |
 | Index memory | none | 70 MiB | none | 236 MiB |
 | Index rebuild after a restart | none | 5.3 s | none | 34 s |
+
+### Hybrid search
+
+Word search misses paraphrase. A question about "the database" won't find a note that says "Postgres".
+Hybrid search fuses the relevance ranking with a ranking by meaning (D121). It is off by default, at build time and at run time.
+The default build has no model code, no extra crate and the same 6 dependencies.
+
+Turn it on:
+
+```sh
+cargo install atticdb --features semantic     # or: cargo build -p atticdb --release --features semantic
+atticdb model fetch                           # once: about 31 MB into <home>/models/potion-base-8M
+atticdb serve --config atticdb.json --semantic-model <the folder fetch printed>
+```
+
+Or set `"semantic_model": "<folder>"` in the config. `atticdb model fetch --dir <folder>` picks another folder.
+The fetch downloads 2 files of [`minishlab/potion-base-8M`](https://huggingface.co/minishlab/potion-base-8M) with curl, at a pinned commit. The model is MIT licensed.
+Each file must match its pinned size and BLAKE3 digest, at fetch and at every start. A mismatch stops the start.
+Nothing is ever downloaded on a write or a search. The server never reaches the network for the model.
+
+Then search with `order=hybrid`, `--order hybrid` or `memory_search {"order": "hybrid"}`.
+- Each list gives its top 100: the relevance ranking and the 100 most similar records. A record scores `1 / (60 + rank)` per list, rank from 1. That is reciprocal rank fusion.
+- A hit needs no query word. Every hit still passes the same visibility checks as the other orders.
+- Use `relevance` or `newest` for exact lookups, such as a ticket id. Hybrid can rank a near match above it.
+- Without a model, `order=hybrid` is 400 `invalid_input`, and the message says why.
+
+The model is Model2Vec, a table of 1 vector per token. A text's vector is the mean of its tokens' vectors. So embedding is a few lookups, about 240,000 short texts per second on 1 M4 core. AtticDB reads the files with its own code. See D121 for the choice.
+
+The vector index is derived state, like the word index:
+- A background thread embeds durable turns and facts in LSN order. Writes never wait for it.
+- It holds 1 vector per record, 256 signed bytes and a scale. That is about 270 bytes per record. It stops growing at 256 MiB. Then it deletes `VECTORS`, and a restart rebuilds it.
+- It is saved to `VECTORS` in the data folder, with the LSN it covers and that record's header. A restart loads it and catches up. A save comes once the records since the last one reach 4,096 or a tenth of the index, whichever is more, and at shutdown.
+- A missing, corrupt or foreign `VECTORS`, or one from another model, is rebuilt from the tape. `/v1/stats` says why in `vector_index_rebuilt`.
+- A forget resets the index and deletes `VECTORS`. The rebuild skips the hidden records. A server without a model deletes `VECTORS` at start and on a forget. A start with a model refuses a `VECTORS` older than a forget. So no vector of forgotten text stays.
+- Records the index hasn't reached yet rank by words only. Watch `vector_index_lsn` against `durable_lsn` in `/v1/stats`.
+- Deleting `VECTORS` is always safe. The tape format, the acks and recovery don't change.
+
+On LoCoMo at a 2,048-byte budget, hybrid recall is 63.6%, against 60.6% for relevance order. See the [results](../../research/locomo_retrieval/results/2026-11-30-hybrid.md).
 
 ## Run a server by hand
 
@@ -421,7 +461,7 @@ Send `Authorization: Bearer <token>`. The token picks the tenant. On TCP the `Ho
 |---|---|---|
 | `POST /v1/append` | `{"agent", "session", "idem_key", "turns": [{"role", "content", "meta"?}]}` | `{"outcome": "committed", "deduplicated", "txn", "first_lsn", "last_lsn", "seqs"}` |
 | `GET /v1/window` | `?agent=&session=` plus `last=N`, or `since_seq=S` with an optional `limit=N`. Optional `max_bytes=B` | `{"turns": [{"seq", "lsn", "commit_time_ns", "role", "content", "meta"}], "truncated", "as_of_lsn"}` |
-| `GET /v1/search` | `?q=` words, plus optional `order=newest` (default) or `order=relevance`, `limit=N` (default 10, cap 100), `before=LSN` and `max_bytes=B` | `{"hits": [{"kind": "turn", "agent", "session", "seq", "lsn", "commit_time_ns", "role", "content", "meta"} or {"kind": "fact", "key", "lsn", "commit_time_ns", "agent", "content", "meta"}], "next"}` |
+| `GET /v1/search` | `?q=` words, plus optional `order=newest` (default), `order=relevance` or `order=hybrid`, `limit=N` (default 10, cap 100), `before=LSN` and `max_bytes=B` | `{"hits": [{"kind": "turn", "agent", "session", "seq", "lsn", "commit_time_ns", "role", "content", "meta"} or {"kind": "fact", "key", "lsn", "commit_time_ns", "agent", "content", "meta"}], "next"}` |
 | `GET /v1/sessions` | Optional `limit=N` (default 100, cap 1,000), and `after_agent=` with `after_session=` | `{"sessions": [{"agent", "session", "turns", "forgotten_up_to"}], "next": {"agent", "session"} or null, "total": {"sessions", "turns"}, "as_of_lsn"}` |
 | `GET /v1/records` | Optional `before=LSN`, `limit=N` (default 50, cap 1,000), `kind=turn` or `kind=fact`, and `max_bytes=B` | `{"records": [{"kind": "turn", "lsn", "commit_time_ns", "agent", "session", "seq", "role", "content", "meta"} or {"kind": "fact", "lsn", "commit_time_ns", "key", "agent", "deleted", "content", "meta"}], "next"}` |
 | `POST /v1/facts/put` | `{"key", "content", "idem_key"}`, plus optional `"meta"`, `"agent"` and `"if_lsn"` | `{"outcome": "committed", "deduplicated", "txn", "lsn"}` |
@@ -444,7 +484,7 @@ Send `Authorization: Bearer <token>`. The token picks the tenant. On TCP the `Ho
 
 - `role` is `system`, `user`, `assistant` or `tool`. `meta` is a JSON object, at most 64 KiB. `idem_key` is required, 1 to 128 bytes.
 - `last` and `limit` are capped at 1,000. `max_bytes` defaults to 1 MiB and is capped at 8 MiB. Turns are never cut. `truncated` says the budget, not the query, ended the window.
-- `order` is `newest`, the default, or `relevance`. Anything else is 400 `invalid_input`. `relevance` ranks as [Search](#search) says. It returns at most `limit` hits and `next: null`, and `before` still applies. With `relevance`, a `q` with no letter or digit is 400 `invalid_input`.
+- `order` is `newest`, the default, `relevance` or `hybrid`. Anything else is 400 `invalid_input`. `hybrid` works as [Hybrid search](#hybrid-search) says, and is 400 without a model. `relevance` ranks as [Search](#search) says. It returns at most `limit` hits and `next: null`, and `before` still applies. With `relevance`, a `q` with no letter or digit is 400 `invalid_input`.
 - By default search walks records newest first. A turn matches when its content holds every word of `q`, ignoring case, as a substring. A plural word also matches its singular (Harman's S-stemmer), so `keys` finds `key`. A fact matches on its key or content, and only its current value counts: a superseded value never shows. A fact changed while a call runs may be missing from that call, like any record written after it started. A call visits at most 1,000,000 records. Pass `next` as `before` to go on. `next` is null once the walk reaches the oldest record.
 - Sessions lists the tenant's sessions with at least 1 published turn, in byte order of agent, then session. `turns` counts published turns, and is also the newest turn's `seq`. A counted turn is already durable. `window`, `records` and `search` return it a few microseconds after it is counted. `total` counts all the tenant's sessions and turns, not only this page. Pass `next` as `after_agent` and `after_session` to go on. `next` is null on the last page. Passing only 1 of them is 400 `invalid_input`.
 - Each sessions call scans every tenant's sessions under the engine's state lock, and appends wait for it. A first page over 100,000 sessions takes about 1 to 4 ms at limit 100 to 1,000. A page after a cursor costs about 1.5x that. At the default cap of 1,000,000 sessions, a first page takes about 25 to 30 ms. Figures are from an Apple M4.
@@ -497,7 +537,7 @@ Branch on `outcome`, never on the status alone. One call is one `idem_key`, reus
 
 ## `atticdb mcp`
 
-`atticdb mcp` gives the model `memory_append`, `memory_recent`, `fact_set`, `fact_get`, `fact_list`, `fact_history`, `memory_search`, `file_ref` and `file_get`. It has no forget tool. The instructions say the user runs `atticdb forget` or uses studio. Search finds turns and current facts by words, across every session. It ranks by relevance unless `order` is `newest`. It starts the server if none is running.
+`atticdb mcp` gives the model `memory_append`, `memory_recent`, `fact_set`, `fact_get`, `fact_list`, `fact_history`, `memory_search`, `file_ref` and `file_get`. It has no forget tool. The instructions say the user runs `atticdb forget` or uses studio. Search finds turns and current facts by words, across every session. It ranks by relevance unless `order` is `newest`. A build with the `semantic` feature also offers `order` `hybrid`. It starts the server if none is running.
 Its `fact_set` writes a key only if it's unchanged since this `atticdb mcp` process last read or wrote it. VS Code and Claude Desktop share 1 process across chats. A key it never read must be absent. Otherwise nothing is written, and the model gets the current value to merge. Under the value, a line says who set it and when: `by <agent> at <UTC time>`. The process remembers at most 10,000 keys, and drops the least recently used first. A dropped key counts as never read, so its next write conflicts once and the retry commits (D120). `atticdb fact set` always overwrites.
 `fact_history` lists a key's revisions, newest first, with who set or deleted each and when. A line reads `lsn <lsn> at <UTC time> by <agent>: <content>`. A delete shows `(deleted)`, a forgotten revision `lsn <lsn> (forgotten)`. When older revisions exist, the last line is `more: call fact_history again with before=<lsn>`. A page can be empty and still have more. Then it reads `no revisions in this range`. An older server sends no `next`, so the hint is `more: older revisions were cut; raise max_bytes`. `before` pages past the 16 revisions the index keeps. Reading it doesn't count as reading the key.
 The model can read and write any session in the tenant. Don't give it to a model you don't trust with the whole tenant.
@@ -618,7 +658,7 @@ Sessions live in memory only. At most 64 per tenant and 4,096 in all. A session 
 
 ## Shell verbs
 
-The same 9 tools run from a shell, with `atticdb mcp`'s connection flags. Each prints 1 JSON line. `fact set --delete` deletes. `search` ranks by relevance. `--order newest` needs every word and pages with `--before`.
+The same 9 tools run from a shell, with `atticdb mcp`'s connection flags. Each prints 1 JSON line. `fact set --delete` deletes. `search` ranks by relevance. `--order newest` needs every word and pages with `--before`. `--order hybrid` also finds notes by meaning.
 
 ```sh
 export ATTICDB_TOKEN=$TOKEN

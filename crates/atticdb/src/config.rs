@@ -26,7 +26,7 @@ pub const MIN_SEGMENT_MIB: u64 = 16;
 /// Largest `segment_mib`.
 pub const MAX_SEGMENT_MIB: u64 = 1024;
 const FIELDS: &str = "data_dir, listen, unix_socket, unix_socket_group, compression, \
-                      search_index_mib, segment_mib, tenants";
+                      search_index_mib, segment_mib, semantic_model, tenants";
 
 /// A tenant's bearer token. `Debug` never shows it.
 #[derive(Clone, Eq, PartialEq)]
@@ -103,6 +103,9 @@ pub struct Config {
     /// Segment size in MiB for a new store, 16 to 1024. 64 when absent. An existing store
     /// keeps the size it was made with.
     pub segment_mib: Option<u64>,
+    /// The model folder `atticdb model fetch` filled. Set, it turns hybrid search on. It needs
+    /// a build with the `semantic` feature.
+    pub semantic_model: Option<PathBuf>,
     /// At least one tenant. Tokens are unique.
     pub tenants: Vec<Tenant>,
 }
@@ -270,6 +273,9 @@ fn parse(text: &str) -> Result<Config, String> {
                         ))
                     }
                 }
+            }
+            "semantic_model" => {
+                config.semantic_model = Some(non_empty(value, "semantic_model")?.into())
             }
             "unix_socket" => config.unix_socket = Some(non_empty(value, "unix_socket")?.into()),
             "unix_socket_group" => {

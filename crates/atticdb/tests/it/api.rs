@@ -584,6 +584,11 @@ fn search_orders_by_relevance_or_newest() {
         let (status, rejected) = unix.a("GET", &target, None);
         assert_eq!((status, &rejected["error"]), (400, &json!("invalid_input")), "{target}");
     }
+    // Hybrid order needs a model. This engine has none, in any build.
+    let (status, rejected) = unix.a("GET", &format!("/v1/search?q={q}&order=hybrid"), None);
+    let message = rejected["message"].as_str().unwrap_or_default();
+    assert_eq!((status, &rejected["error"]), (400, &json!("invalid_input")), "{rejected}");
+    assert!(message.starts_with("order=hybrid needs "), "{message}");
     // An id stays whole too, so the turn naming FIN-88 beats a newer one with only "fin".
     for (key, content) in [("k4", "closed FIN-88 today"), ("k5", "fin 88 notes")] {
         let (status, put) = unix.a("POST", "/v1/append", Some(&append_body("s", key, content)));
@@ -1062,4 +1067,46 @@ fn lock_replaced_before_run_never_serves() {
     let [_, Via::Unix(socket)] = &running.vias else { unreachable!() };
     assert!(!socket.exists(), "the socket path was removed");
     waiter.join().unwrap().shutdown();
+}
+
+/// The real model finds a note by meaning that shares no rare word with the question.
+/// Run `atticdb model fetch --dir <dir>` once, then set `ATTICDB_MODEL_DIR=<dir>`.
+#[cfg(feature = "semantic")]
+#[test]
+#[ignore = "needs the model files: atticdb model fetch, then ATTICDB_MODEL_DIR"]
+fn hybrid_search_finds_a_paraphrase_with_the_real_model() {
+    let dir = Dir::new();
+    let engine = sim_engine(&SimDisk::new(7), |opts| {
+        let models = std::env::var_os("ATTICDB_MODEL_DIR").unwrap_or_default();
+        let model = atticdb::semantic::StaticModel::load(std::path::Path::new(&models)).unwrap();
+        opts.embedder = Some(Arc::new(model));
+    });
+    let running = serve(engine.clone(), &dir, MAX_CONNECTIONS);
+    let unix = &running.vias[1];
+    let decision = "We picked Postgres for the main store";
+    let notes = [
+        "the CI job on Windows is flaky again",
+        decision,
+        "renamed the parser module to lexer",
+        "lunch with the team was fine",
+        "bumped the release to v0.4.2",
+    ];
+    for (n, content) in notes.iter().enumerate() {
+        let body = append_body("s", &format!("k{n}"), content);
+        assert_eq!(unix.a("POST", "/v1/append", Some(&body)).0, 200);
+    }
+    let started = std::time::Instant::now();
+    while engine.metrics().unwrap().vector_index_lsn < engine.metrics().unwrap().durable_lsn {
+        assert!(started.elapsed().as_secs() < 20, "the vector index never caught up");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let first = |order: &str| {
+        let q = query_value("what did we decide about the database?");
+        let (status, page) = unix.a("GET", &format!("/v1/search?q={q}&order={order}"), None);
+        assert_eq!(status, 200, "{page}");
+        page["hits"][0]["content"].as_str().map(str::to_owned)
+    };
+    assert_ne!(first("relevance").as_deref(), Some(decision), "words alone miss it");
+    assert_eq!(first("hybrid").as_deref(), Some(decision));
+    running.server.shutdown();
 }

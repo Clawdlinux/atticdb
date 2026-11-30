@@ -10,6 +10,8 @@ repository.workspace = true
 
 [features]
 sim = ["atticdb-tape/sim"]
+# Hybrid word and vector search (D121). Off by default. Adds no dependency.
+semantic = []
 
 [dependencies]
 atticdb-tape = { path = "../atticdb-tape" }

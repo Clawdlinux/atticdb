@@ -381,6 +381,14 @@ pub fn stats_fields(engine: &Engine) -> Option<Value> {
     fields["forgotten_sessions"] = json!(m.forgotten_sessions);
     fields["forgotten_fact_keys"] = json!(m.forgotten_fact_keys);
     fields["forgotten_lsns"] = json!(m.forgotten_lsns);
+    #[cfg(feature = "semantic")]
+    {
+        fields["vector_index_lsn"] = json!(m.vector_index_lsn);
+        fields["vector_index_records"] = json!(m.vector_index_records);
+        fields["vector_index_bytes"] = json!(m.vector_index_bytes);
+        fields["vector_index_stopped"] = json!(m.vector_index_stopped);
+        fields["vector_index_rebuilt"] = json!(m.vector_index_rebuilt);
+    }
     Some(fields)
 }
 
@@ -789,6 +797,7 @@ pub fn fact_read(engine: &Engine, tenant: &str, route: Route, target: &str) -> R
 
 /// `GET /v1/search?q=&before=&limit=&max_bytes=&order=`. By default hits are newest first.
 /// Pass `next` as `before` for the next page. `order=relevance` ranks them, with no `next`.
+/// `order=hybrid` fuses that ranking with vector similarity, when a model is loaded.
 pub fn search(engine: &Engine, tenant: &str, target: &str) -> Response {
     let query = (|| {
         let mut params = params(target)?;
@@ -797,7 +806,8 @@ pub fn search(engine: &Engine, tenant: &str, target: &str) -> Response {
         let order = match params.remove("order").as_deref() {
             None | Some("newest") => SearchOrder::Newest,
             Some("relevance") => SearchOrder::Relevance,
-            Some(_) => return Err("order must be newest or relevance".to_owned()),
+            Some("hybrid") => hybrid(engine)?,
+            Some(_) => return Err("order must be newest, relevance or hybrid".to_owned()),
         };
         let before = number(params.remove("before"), "before")?;
         let limit = number(params.remove("limit"), "limit")?.map_or(10, |n| cap(n, 100)).max(1);
@@ -815,6 +825,20 @@ pub fn search(engine: &Engine, tenant: &str, target: &str) -> Response {
         }),
         Err(message) => Response::json(400, &json!({"error": "invalid_input", "message": message})),
     }
+}
+
+/// Hybrid order, when this server has a model loaded.
+#[cfg(feature = "semantic")]
+fn hybrid(engine: &Engine) -> Result<SearchOrder, String> {
+    match engine.semantic() {
+        true => Ok(SearchOrder::Hybrid),
+        false => Err("order=hybrid needs semantic search. Set semantic_model".to_owned()),
+    }
+}
+
+#[cfg(not(feature = "semantic"))]
+fn hybrid(_: &Engine) -> Result<SearchOrder, String> {
+    Err("order=hybrid needs an atticdb built with --features semantic".to_owned())
 }
 
 fn hit_json(hit: Hit) -> Value {

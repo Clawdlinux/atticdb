@@ -8,7 +8,7 @@ It is stdlib only, and no answering model is involved.
 
 - LoCoMo has 10 long conversations, each with questions labelled by their evidence turns (`dia_id`s).
 - Each conversation goes into its own fresh AtticDB store, 1 note per turn.
-- Every scored question runs through 6 arms. Each arm returns a ranked list of `dia_id`s.
+- Every scored question runs through 6 arms, or 7 with `--semantic-model`. Each arm returns a ranked list of `dia_id`s.
 - Each list is scored against LoCoMo's own `evidence` labels, for k = 5, 10 and 20:
   - `recall@k`: the share of a question's evidence ids in the top k, averaged over questions.
   - `hit@k`: the share of questions with at least 1 evidence id in the top k.
@@ -16,7 +16,7 @@ It is stdlib only, and no answering model is involved.
 - Latency is the median and p95 wall time of the search call, in ms.
   - Ingestion and server start are excluded.
   - p50 and p95 cover only questions where the arm ran a search. An arm with no content words runs none.
-  - Arms 1 to 3 and 6 go over the Unix socket. FTS5 runs in process, so it skips the IPC cost.
+  - Arms 1 to 3, 6 and 7 go over the Unix socket. FTS5 runs in process, so it skips the IPC cost.
 - Full context is the average bytes/4 of a whole conversation's turn contents.
 - At 1,024 and 2,048 UTF-8 bytes, each arm keeps the longest ranked prefix of up to 20 whole turns.
   Turns aren't skipped or split to fit. Repeated ids count once. Prompt framing is not counted.
@@ -26,7 +26,7 @@ It is stdlib only, and no answering model is involved.
 ## What it doesn't measure
 
 - No QA accuracy. Nothing answers the questions, and nothing judges answers.
-- No answering model, embeddings or reranking.
+- No answering model or reranking. Only arm 7 uses embeddings, from a local model.
 - The harness never reads a question's `answer`.
 - Finding evidence is necessary for a good answer, but it is not enough.
 - The temporal slice does not test whether an agent prefers a current fact over a superseded one.
@@ -53,6 +53,18 @@ Options:
 - `--conversations N`: run only the first N conversations.
 - `--seed S`: the random arm's seed. The default is 0.
 - `--dataset PATH`: a local LoCoMo-shaped file instead of the download. Its hash is reported, not checked.
+- `--semantic-model DIR`: adds arm 7. Each server starts with `--semantic-model DIR`. The binary needs the `semantic` feature.
+
+To run arm 7, build with the feature and fetch the model once. The model is about 31 MB, MIT licensed:
+
+```sh
+cargo build --release --locked -p atticdb --features semantic
+target/release/atticdb model fetch --dir /tmp/potion-base-8M
+python3 -m research.locomo_retrieval --atticdb "$PWD/target/release/atticdb" \
+  --semantic-model /tmp/potion-base-8M --out /tmp/locomo-out
+```
+
+After ingest, the run waits until `atticdb stats` shows `vector_index_lsn` at `durable_lsn`. So no question meets a partial vector index.
 
 Each store's socket must fit in 104 bytes. If the temp dir is too long, set `TMPDIR=/tmp`.
 
@@ -124,6 +136,7 @@ It is never scored as 0 recall.
 
 The arms, the stopword list and k were fixed in the plan before any run.
 Arm 6 was added later, fixed in `docs/plans/2026-11-13-search-ranking.md` before its first run.
+Arm 7 was added with hybrid search (D121). Its fusion constants were fixed before its first run.
 
 1. `atticdb-question`: the whole question as the search query, `limit` 100.
 2. `atticdb-1word`: the question's rarest content word in this conversation.
@@ -134,7 +147,9 @@ Arm 6 was added later, fixed in `docs/plans/2026-11-13-search-ranking.md` before
 5. `random`: a shuffle of every turn, seeded with `seed * 1_000_003 + question index`, cut to 20.
    - Top 5 is a prefix of top 20. It is the chance floor: recall@k is near k / turns.
 6. `atticdb-ranked`: the whole question as the search query, `limit` 100, with `order=relevance`.
-   - Only this arm sends `order`. Arms 1 to 3 send none, so they stay newest first.
+   - Arms 1 to 3 send no `order`, so they stay newest first.
+7. `atticdb-hybrid`: the whole question as the search query, `limit` 100, with `order=hybrid`.
+   - It runs only with `--semantic-model`.
 
 Notes on arms 1 to 3:
 - AtticDB search in newest order returns turns holding every query word, newest first.
@@ -154,6 +169,11 @@ Notes on arm 6:
   - Right after ingest, the index may not have caught up. So the first questions can rank differently.
   - Over 4 runs, up to 16 of 1,536 arm 6 rows changed. Overall recall moved 0.2 points at most.
   - Arms 1 to 5 give the same rows on every run.
+
+Notes on arm 7:
+- The server fuses arm 6's ranking with the 100 most similar turns, by reciprocal rank fusion with k = 60.
+- A hit needs no query word. The model is `minishlab/potion-base-8M`, read by the server itself.
+- The run waits for the vector index. The word part has arm 6's index timing caveat.
 
 ## Questions and normalization
 

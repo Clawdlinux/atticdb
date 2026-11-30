@@ -325,7 +325,7 @@ impl Terms {
 }
 
 /// What a forget can hide a record by: its session or its fact key. Other kinds hold no text.
-enum Owner {
+pub(crate) enum Owner {
     Session(Key),
     Fact(FactKey),
     None,
@@ -333,7 +333,7 @@ enum Owner {
 
 impl Owner {
     /// True when `forgets` hides the record at `lsn`, as the engine's readers check it (I11).
-    fn hidden(&self, forgets: &Forgets, lsn: u64) -> bool {
+    pub(crate) fn hidden(&self, forgets: &Forgets, lsn: u64) -> bool {
         match self {
             Self::Session(key) => forgets.hides_turn(key, lsn),
             Self::Fact(key) => forgets.hides_fact(key, lsn),
@@ -344,7 +344,11 @@ impl Owner {
 
 /// The text of a durable record that search matches: turn content, or fact key and content.
 /// Also its owner, keyed by the header's tenant id.
-fn fields(tenant: u32, kind: Kind, payload: &[u8]) -> Result<(Owner, Vec<Vec<u8>>), String> {
+pub(crate) fn fields(
+    tenant: u32,
+    kind: Kind,
+    payload: &[u8],
+) -> Result<(Owner, Vec<Vec<u8>>), String> {
     let bad = |what: &str| format!("undecodable {what} payload");
     Ok(match kind {
         Kind::Turn => {

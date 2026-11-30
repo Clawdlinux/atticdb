@@ -114,8 +114,9 @@ enum Transport {
 /// for a bad flag, or 3 when a write's outcome is unknown.
 pub fn command(tool: &str, mut flags: HashMap<String, String>) -> u8 {
     let mut args = json!({});
-    if flags.get("--order").is_some_and(|order| order != "relevance" && order != "newest") {
-        eprintln!("atticdb: --order must be relevance or newest");
+    let orders = ["relevance", "newest", "hybrid"];
+    if flags.get("--order").is_some_and(|order| !orders.contains(&order.as_str())) {
+        eprintln!("atticdb: --order must be relevance, newest or hybrid");
         return 2;
     }
     for name in ["content", "role", "key", "prefix", "after", "query", "path", "about", "order"] {
@@ -1171,12 +1172,13 @@ fn search_target(args: &Value) -> Result<(String, bool), String> {
     let query = string(args, "query")?.ok_or("query is required")?;
     let (limit, max_bytes) =
         (number(args, "limit", 10)?.clamp(1, 50), number(args, "max_bytes", 64 << 10)?);
-    let newest = match (&args["order"], args["order"].as_str()) {
-        (Value::Null, _) | (_, Some("relevance")) => false,
-        (_, Some("newest")) => true,
-        _ => return Err("order must be relevance or newest".to_owned()),
+    let order = match (&args["order"], args["order"].as_str()) {
+        (Value::Null, _) | (_, Some("relevance")) => "&order=relevance",
+        (_, Some("hybrid")) => "&order=hybrid",
+        (_, Some("newest")) => "",
+        _ => return Err("order must be relevance, hybrid or newest".to_owned()),
     };
-    let order = if newest { "" } else { "&order=relevance" };
+    let newest = order.is_empty();
     let mut target =
         format!("/v1/search?q={}{order}&limit={limit}&max_bytes={max_bytes}", encode(&query));
     if !args["before"].is_null() {
@@ -1541,11 +1543,13 @@ mod tests {
         let ranked = "/v1/search?q=a%20b&order=relevance&limit=10&max_bytes=65536".to_owned();
         assert_eq!(target(json!({"query": "a b"})), Ok((ranked.clone(), true)));
         assert_eq!(target(json!({"query": "a b", "order": "relevance"})), Ok((ranked, true)));
+        let hybrid = "/v1/search?q=a%20b&order=hybrid&limit=10&max_bytes=65536".to_owned();
+        assert_eq!(target(json!({"query": "a b", "order": "hybrid"})), Ok((hybrid, true)));
         let long = target(json!({"query": "x".repeat(1025)})).unwrap();
         assert!(long.0.contains("&order=relevance") && !long.1, "a long q is 400 anywhere");
         for order in [json!("oldest"), json!(1), json!("")] {
             let bad = target(json!({"query": "a", "order": order}));
-            assert_eq!(bad, Err("order must be relevance or newest".to_owned()), "{order}");
+            assert_eq!(bad, Err("order must be relevance, hybrid or newest".to_owned()), "{order}");
         }
         let refused = json!({"error": "invalid_input",
                              "message": "unknown query parameter, or q over 1024 bytes"});

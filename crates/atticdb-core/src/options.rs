@@ -72,6 +72,14 @@ pub struct EngineOptions {
     /// it is `ResourceExhausted("forgets")`. Session and fact-key forgets are bounded by
     /// `max_sessions` and `max_facts`.
     pub max_forgotten_lsns: usize,
+    /// The model behind hybrid search. None turns the vector index off, and
+    /// [`crate::SearchOrder::Hybrid`] is then `InvalidInput`. Writes never wait for it.
+    #[cfg(feature = "semantic")]
+    pub embedder: Option<std::sync::Arc<dyn crate::Embedder>>,
+    /// Memory budget of the vector index, in bytes. Past it the index stops growing, and
+    /// hybrid search uses the vectors it holds.
+    #[cfg(feature = "semantic")]
+    pub vector_index_bytes: usize,
 }
 impl Default for EngineOptions {
     fn default() -> Self {
@@ -95,6 +103,11 @@ impl Default for EngineOptions {
             search_walk_first: 64,
             hot_cache_bytes: 64 * 1024 * 1024,
             max_forgotten_lsns: 100_000,
+            #[cfg(feature = "semantic")]
+            embedder: None,
+            // About 1 million records at 256 dimensions.
+            #[cfg(feature = "semantic")]
+            vector_index_bytes: 256 * 1024 * 1024,
         }
     }
 }

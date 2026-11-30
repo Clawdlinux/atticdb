@@ -4,4 +4,6 @@ mod engine;
 mod facts;
 mod payloads;
 mod search;
+#[cfg(feature = "semantic")]
+mod semantic;
 mod support;
