@@ -1159,7 +1159,7 @@ With `--allow-forget`, `POST /api/forget`, `POST /api/fact` and `POST /api/pause
 | `GET /api/v1/sessions`, `records`, `window`, `search`, `facts/list`, `facts/get`, `facts/history` | The store's `GET /v1/...` with the same query, sent with the token. Its status and body come back unchanged |
 | `GET /api/v1/pause` | The store's `GET /v1/pause`, sent with the token |
 | `GET /api/v1/stats`, `GET /api/metrics` | The store's `/v1/stats` and `/metrics`. A TCP store refuses them, and that answer comes back |
-| `GET /api/block?repo=<name>` | `{"repo", "block": <text> or null, "chars", "max": 6000}`: the session-start hook's block for that repo, built by the hook's code. Only on the home, else 404 `not_home`. `repo` is 1 to 255 bytes and the only parameter, else 400 `invalid_input`. A failed read is 502 `store_unreachable` |
+| `GET /api/block?repo=<name>` | `{"repo", "block": <text> or null, "chars", "max": 6000, "from", "facts_per_prefix": 50}`: the session-start hook's block for that repo, built by the hook's code. `from` lists the key prefixes it read facts from, `["user/", "repo/<name>/"]`, at most `facts_per_prefix` each. It is `[]` when `block` is null. Only on the home, else 404 `not_home`. `repo` is 1 to 255 bytes and the only parameter, else 400 `invalid_input`. A failed read is 502 `store_unreachable` |
 | `GET /api/info` | `{"version", "tenant", "store": "home", "data_dir" or "url", "home": <path> or null, "forget": true or false, "apps": [{"agent", "title"}]}`. `tenant` is null when the token came from a token file or `ATTICDB_TOKEN`. `forget` is true only with `--allow-forget`. `apps` lists the agent of each app `connect` wires up, then `mcp` for the shell verbs |
 | `POST /api/forget` | Only with `--allow-forget`. See below |
 | `POST /api/fact` | Only with `--allow-forget`. Writes 1 fact revision. See below |
@@ -1209,7 +1209,11 @@ Also `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-C
 A 5xx answer logs 1 stderr line with the method, path, status and time. Never a query string, a header value or the secret.
 Exit code 1 when it cannot start, 2 for a bad flag.
 
-The page has 8 screens: Overview, Apps, Log, Sessions, Facts, Search, Chat start and Health, each at a hash route.
+The page has 9 screens: Overview, Apps, Log, Sessions, Facts, Tree, Search, Chat start and Health, each at a hash route.
+Tree draws the fact keys as folders of `/` segments, as `atticdb tree` does. Each folder shows its fact count and newest change.
+A folder draws its rows when it opens, 200 at a time. Click, Enter or Space opens and closes it.
+On the home, "Chat start in" picks a repo. The folders in that repo's `from` get a "Chat start" pill, and open.
+Chat start names its `from` prefixes and links to Tree for that repo.
 Apps lists each app from `/api/info`, and every other agent that saved or is paused. Per app it shows its saves in the newest 500 records, split into hook and MCP tool writes, its last save with its session or fact key, and its switch.
 A save's source comes from the record itself. A turn with meta `kind: compact-summary` is Claude Code's PostCompact hook. Agent `studio` is a studio edit.
 Every other write is an MCP tool, or a shell verb with the same path. Below the table, the newest saves show by app, with their source.

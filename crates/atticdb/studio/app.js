@@ -1611,6 +1611,176 @@ async function siblings(near, key, group) {
   } catch (err) { if (id === renderId) failed(near.body, err); }
 }
 
+// 4c. Tree: the fact keys as folders of `/` path segments, as `atticdb tree` draws them. Each folder shows how many
+// facts are under it and its newest change. A folder draws its rows only when it opens, at most TREE_ROWS at a time,
+// so a store with many keys stays quick. The folders the chat-start block reads for the picked repo get a pill.
+const TREE_ROWS = 200;
+const treeNode = () => ({ facts: 0, newest: 0, fact: null, kids: new Map() });
+// Adds a fact under `root`. A folder's name ends in `/` and a key's never does, so `a` and `a/` can both be there.
+// Facts come in key order, so each folder's children do too.
+function treeAdd(root, f) {
+  const parts = f.key.split('/');
+  const ns = Number(f.commit_time_ns);
+  let node = root;
+  for (let i = 0; ; i++) {
+    node.facts++;
+    node.newest = Math.max(node.newest, ns);
+    if (i === parts.length) { node.fact = f; return; }
+    const name = i < parts.length - 1 ? parts[i] + '/' : parts[i];
+    if (!node.kids.has(name)) node.kids.set(name, treeNode());
+    node = node.kids.get(name);
+  }
+}
+// An empty segment, as in `a/` or `a//b`, shows as (empty), as in `atticdb tree`.
+const treeName = (name) => (name === '' || name === '/' ? h('span', { class: 'muted' }, name ? '(empty)/' : '(empty)') : name);
+// `ctx`: `open`, the paths of open folders, kept across a repaint. `marks`, the chat-start prefixes and the facts the
+// block reads from each. `folders`, each drawn folder by path, so marks that answer late reach it.
+function treeRows(ul, path, node, ctx, from = 0) {
+  const names = [...node.kids.keys()];
+  const end = Math.min(names.length, from + TREE_ROWS);
+  for (let i = from; i < end; i++) {
+    const name = names[i];
+    const kid = node.kids.get(name);
+    const at = path + name;
+    if (kid.fact) {
+      ul.append(h('li', { class: 'tree-item' }, h('a', { class: 'tree-row', href: href('fact', { key: kid.fact.key }) },
+        h('span', { class: 'tree-name key' }, treeName(name)), h('span', { class: 'tree-when' }, timeCell(kid.newest)))));
+    } else ul.append(treeFolder(name, at, kid, ctx));
+  }
+  if (end < names.length) {
+    const left = names.length - end;
+    const more = h('button', { class: 'text-btn', type: 'button' }, left > TREE_ROWS ? `Show ${n(TREE_ROWS)} more of ${n(left)}` : `Show the last ${n(left)}`);
+    const li = h('li', { class: 'tree-item tree-more' }, more);
+    more.addEventListener('click', () => {
+      li.remove();
+      const first = ul.children.length;
+      treeRows(ul, path, node, ctx, end);
+      ul.children[first]?.querySelector('a, summary')?.focus();
+    });
+    ul.append(li);
+  }
+}
+function treeFolder(name, path, node, ctx) {
+  const pill = h('span', { class: 'tree-pill' });
+  const summary = h('summary', { class: 'tree-row' }, h('span', { class: 'tree-name key' }, treeName(name)),
+    h('span', { class: 'tree-count' }, count(node.facts, 'fact')), pill, h('span', { class: 'tree-when' }, timeCell(node.newest)));
+  const kids = h('ul', { class: 'tree' });
+  const det = h('details', null, summary, kids);
+  let drawn = false;
+  const draw = () => { if (!drawn) { drawn = true; treeRows(kids, path, node, ctx); } };
+  // A click, Enter and Space included, draws the rows before the folder opens. `toggle` comes a task later.
+  summary.addEventListener('click', () => { if (!det.open) draw(); });
+  det.addEventListener('toggle', () => {
+    if (det.open) { ctx.open.add(path); draw(); } else ctx.open.delete(path);
+  });
+  ctx.folders.set(path, { det, draw, pill, node });
+  treeMark(ctx, path);
+  if (ctx.open.has(path)) { draw(); det.open = true; }
+  return h('li', { class: 'tree-item' }, det);
+}
+// The pill on a folder the chat-start block reads, and how many of its facts the block reads when not all.
+function treeMark(ctx, path) {
+  const f = ctx.folders.get(path);
+  if (!f || !ctx.marks || !ctx.marks.from.includes(path)) return;
+  const each = ctx.marks.each;
+  put(f.pill, h('span', { class: 'pill' }, 'Chat start'),
+    f.node.facts > each ? h('span', { class: 'muted' }, ` reads the first ${n(each)}`) : null);
+}
+// Opens the folders down to `path`, drawing each, so a marked folder is in view.
+function treeReveal(ctx, path) {
+  let at = 0;
+  while ((at = path.indexOf('/', at) + 1) > 0) {
+    const f = ctx.folders.get(path.slice(0, at));
+    if (!f) return;
+    f.draw();
+    f.det.open = true;
+    ctx.open.add(path.slice(0, at));
+  }
+}
+async function treeScreen(main, p) {
+  const id = renderId;
+  const finding = titleRow(main, 'Tree');
+  const toolbar = h('div', { class: 'toolbar', hidden: true });
+  const holder = card('Keys', h('a', { class: 'link', href: href('facts') }, 'See as a list'));
+  main.append(toolbar, holder.el);
+  busy(holder.body, 6);
+  let data;
+  try { data = await allFacts(); } catch (err) { if (id !== renderId) return; failed(holder.body, err); say(finding, errorShort(err)); toolbar.remove(); return; }
+  if (id !== renderId) return;
+  const facts = data.facts;
+  let next = data.next;
+  if (!facts.length && next === null) {
+    toolbar.remove();
+    empty(holder.body, ['No facts yet. An agent saves one with the ', code('fact_set'), ' tool, under ', code('user/'), ' for rules or ', code('repo/<repo>/'), ' for a repo.']);
+    note(finding, 'No facts yet.');
+    return;
+  }
+  const ctx = { open: new Set(), marks: null, folders: new Map() };
+  let root;
+  let more = null;
+  const paint = () => {
+    root = treeNode();
+    for (const f of facts) treeAdd(root, f);
+    ctx.folders = new Map();
+    const ul = h('ul', { class: 'tree tree-root' });
+    treeRows(ul, '', root, ctx);
+    put(done(holder.body), ul);
+    tell();
+  };
+  const tell = () => {
+    const folders = [...root.kids.values()].filter((k) => !k.fact).length;
+    const m = ctx.marks;
+    const block = !m ? '' : m.from.length ? [' A new chat in ', h('b', null, m.repo), ' reads facts from ', m.from.map((x, i) => [i ? ' and ' : '', code(x)]), '.']
+      : [' A new chat in ', h('b', null, m.repo), ' starts with no memory block.'];
+    say(finding, `${count(facts.length, 'fact')} hold a value, in ${count(folders, 'top folder')}.`, next !== null ? ' More keys follow.' : '', block);
+  };
+  paint();
+  if (next !== null) {
+    const foot = h('div', { class: 'card-foot' });
+    holder.el.append(foot);
+    more = pagerFoot(foot, 'Load more facts', async () => {
+      try {
+        const page = await allFacts(next);
+        if (id !== renderId) return;
+        facts.push(...page.facts);
+        next = page.next;
+        paint();
+        more.show(next === null ? `Showing all ${count(facts.length, 'fact')}.` : `Showing ${count(facts.length, 'fact')}. The rest are not loaded.`, next !== null);
+      } catch (err) { if (id === renderId) more.error(err); }
+    }, null);
+    more.show(`Showing ${count(facts.length, 'fact')}. The rest are not loaded.`, true);
+  }
+  // The chat-start block reads only the home, so other stores get no marks.
+  const info = await infoReady;
+  if (id !== renderId || !info || info.store !== 'home') { toolbar.remove(); return; }
+  const repos = [...(root.kids.get('repo/')?.kids.keys() || [])].filter((k) => k.endsWith('/') && k !== '/').map((k) => k.slice(0, -1));
+  let repo = p.get('repo');
+  if (!repo) {
+    try { repo = newestRepo((await newestRecords(50)) || []); } catch (err) { if (!(err instanceof ApiError)) throw err; }
+    if (id !== renderId) return;
+    if (!repo || !repos.includes(repo)) repo = repos[0] || repo;
+  }
+  if (!repo) { toolbar.remove(); return; }
+  if (!repos.includes(repo)) repos.push(repo);
+  repos.sort();
+  const select = h('select', { class: 'input', id: 'tree-repo' }, repos.map((r) => h('option', { value: r, selected: r === repo }, r)));
+  select.addEventListener('change', () => { location.hash = href('tree', { repo: select.value }); });
+  put(toolbar, h('label', { for: 'tree-repo' }, 'Chat start in'), select, h('a', { class: 'link', href: href('chat-start', { repo }) }, 'See the block'));
+  toolbar.hidden = false;
+  let b;
+  try { b = await api('block', { repo }); } catch (err) {
+    if (id !== renderId) return;
+    if (!(err instanceof ApiError)) throw err;
+    toolbar.append(h('span', { class: 'muted' }, errorShort(err)));
+    return;
+  }
+  if (id !== renderId) return;
+  ctx.marks = { repo, from: Array.isArray(b.from) ? b.from : [], each: b.facts_per_prefix };
+  for (const prefix of ctx.marks.from) treeReveal(ctx, prefix);
+  for (const path of ctx.folders.keys()) treeMark(ctx, path);
+  tell();
+}
+
 // 6. Chat start: the block a new chat in a repo starts with
 async function chatStartScreen(main, p) {
   const id = renderId;
@@ -1665,6 +1835,11 @@ async function chatStartScreen(main, p) {
   if (b.block === null) { note(finding, 'A new chat in ', h('b', null, repo), ' starts with no memory block.'); return; }
   const cut = b.block.endsWith('\n(more in atticdb)');
   say(finding, 'A new chat in ', h('b', null, repo), ` starts with this block: ${n(b.chars)} of ${n(b.max)} characters${cut ? ', cut at the cap' : ''}.`);
+  // the key prefixes its facts come from, as the hook reads them
+  if (Array.isArray(b.from) && b.from.length) {
+    view.body.append(h('p', { class: 'chart-note' }, 'Its facts come from ', b.from.map((x, i) => [i ? ' and ' : '', code(x)]),
+      `, at most ${n(b.facts_per_prefix)} each. `, h('a', { class: 'link', href: href('tree', { repo }) }, 'See them in the tree'), '.'));
+  }
 }
 
 // 7. Health: is the store healthy, and how fast does it ack a write?
@@ -1816,7 +1991,7 @@ async function healthScreen(main) {
 
 // ---------- router ----------
 const SCREENS = new Map([['', overview], ['apps', appsScreen], ['log', logScreen], ['sessions', sessionsScreen], ['session', sessionScreen], ['facts', factsScreen],
-  ['fact', factScreen], ['search', searchScreen], ['chat-start', chatStartScreen], ['health', healthScreen]]);
+  ['fact', factScreen], ['tree', treeScreen], ['search', searchScreen], ['chat-start', chatStartScreen], ['health', healthScreen]]);
 const NAV = new Map([['', 'overview'], ['session', 'sessions'], ['fact', 'facts']]);
 let renderId = 0;
 function render(toTop = true) {

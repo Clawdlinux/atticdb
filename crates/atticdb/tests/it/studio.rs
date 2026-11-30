@@ -406,12 +406,14 @@ fn studio_forwards_reads_and_refuses_the_rest() {
         }
     }
 
-    // The block is the one the hook prints for a chat in that repo.
+    // The block is the one the hook prints for a chat in that repo. `from` names the key
+    // prefixes it read, so the tree marks those nodes, and how many keys it reads from each.
     let (out, _) = hook(&home, &cwd(&home.join("app")), 0, &[]);
     let block = serde_json::from_str::<Value>(&out).unwrap()["additionalContext"].clone();
     let chars = block.as_str().unwrap().chars().count();
     let reply = studio.get("/api/block?repo=app", true);
-    let expected = json!({"repo": "app", "block": block, "chars": chars, "max": 6000});
+    let expected = json!({"repo": "app", "block": block, "chars": chars, "max": 6000,
+                          "from": ["user/", "repo/app/"], "facts_per_prefix": 50});
     assert_eq!((reply.status, reply.json()), (200, expected));
     let version = atticdb::VERSION;
     let info = json!({"version": version, "tenant": "me", "store": "home", "home": data.parent(),
@@ -1162,7 +1164,7 @@ fn pause_stops_capture_until_resume() {
         assert!(block(harness).0.is_none(), "{harness:?}");
     }
     let preview = studio.get("/api/block?repo=app", true).json();
-    assert_eq!(preview["block"], Value::Null, "{preview}");
+    assert_eq!((&preview["block"], &preview["from"]), (&Value::Null, &json!([])), "{preview}");
     printed(&["resume"], "capture resumed for every app\npaused now: claude-code\n");
     // The first pause's retry now gets its old receipt, and says the switch is off.
     let reply = studio.pause("a stale retry", &all);
