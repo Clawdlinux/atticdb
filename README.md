@@ -149,6 +149,7 @@ AtticDB saves facts under keys that work like folder paths. Use these top-level 
 | `repo/<repo>/<area>/<topic>` | This project's rules and decisions | Yes, in that repo |
 | `agent/<agent>/<topic>` | Notes for 1 app only | Not yet |
 | `team/<team>/` | Reserved for sync later | Don't write here yet |
+| `atticdb/` | Reserved for AtticDB, such as the pause switches | Don't write here |
 
 `<repo>` is the main folder name of the repo you work in. `<area>` is optional. It helps once a repo has many rules, as in `repo/myrepo/api/retry`.
 Your agents save a rule here when you state it in a chat. You can save one yourself:
@@ -175,6 +176,8 @@ Deeper levels show as counts. Pass --depth <n> to see more.
 With no prefix it shows 2 levels. `atticdb tree repo/myrepo/` shows 1 folder, all levels.
 `--depth <n>` sets the levels. `--content` adds each value's first line. `--json` prints 1 JSON line for scripts.
 Deleted and forgotten keys never show. [`atticdb tree`](crates/atticdb/README.md#atticdb-tree) has the details.
+Studio's Tree screen draws the same tree and marks the folders a chat starts with.
+[docs/memory-tree.md](docs/memory-tree.md) says what goes in each folder.
 
 ## See and pause what each app saves
 
@@ -476,6 +479,7 @@ See the [full results](research/locomo_retrieval/results/2026-11-19-equal-budget
   - [Studio](crates/atticdb/README.md#atticdb-studio), [`atticdb export`](crates/atticdb/README.md#atticdb-export) and [Windows](crates/atticdb/README.md#windows).
 - [atticdb-core](crates/atticdb-core/README.md) and [atticdb-tape](crates/atticdb-tape/README.md): engine, formats, recovery and limits.
 - [Overview](docs/overview.md): how it works, benchmark numbers and the build steps.
+- [Memory tree](docs/memory-tree.md): the top-level folders for facts, and what chat start loads.
 - [Sandboxed agents](docs/deploy/sandboxes.md): who holds memory, and how sandboxed code can reach it.
 - [Hosting](docs/hosting.md): 1 VM, Caddy and `atticdb serve`, so remote agents reach 1 store at `POST /mcp`.
 - [Python client](clients/python/README.md), [TESTING.md](TESTING.md) and the [decision log](docs/design/0002-decision-log.md).

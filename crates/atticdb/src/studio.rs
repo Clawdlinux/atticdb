@@ -620,7 +620,9 @@ impl Studio {
     }
 
     /// The chat-start block for `?repo=`, built by the hook's own code. The hook reads only
-    /// the home, so this answers only when the studio uses the home too.
+    /// the home, so this answers only when the studio uses the home too. `from` names the key
+    /// prefixes the block read facts from, at most `facts_per_prefix` each. It is empty when
+    /// there is no block.
     fn block(&self, target: &str) -> Response {
         if self.kind != StoreKind::Home {
             return error(404, "not_home");
@@ -641,8 +643,11 @@ impl Studio {
         match crate::hook::block_for(&repo, Instant::now() + DEADLINE) {
             Ok(block) => {
                 let chars = block.as_ref().map_or(0, |block| block.chars().count());
-                let max = crate::hook::MAX_BLOCK;
-                json(200, &json!({"repo": repo, "block": block, "chars": chars, "max": max}))
+                let (max, each) = (crate::hook::MAX_BLOCK, crate::hook::FACTS);
+                let from = block.as_ref().map_or(vec![], |_| crate::hook::prefixes(&repo).to_vec());
+                let reply = json!({"repo": repo, "block": block, "chars": chars, "max": max,
+                                   "from": from, "facts_per_prefix": each});
+                json(200, &reply)
             }
             Err(message) => json(502, &json!({"error": "store_unreachable", "message": message})),
         }

@@ -30,7 +30,8 @@ const SAVE_BUDGET: Duration = Duration::from_secs(5);
 pub(crate) const HARD_STOP: Duration = Duration::from_secs(4);
 /// Set once a line is printed, so exactly one ever is.
 static PRINTED: Mutex<bool> = Mutex::new(false);
-const FACTS: usize = 50;
+/// Most facts the block reads under each of [`prefixes`].
+pub(crate) const FACTS: usize = 50;
 const TURNS: usize = 5;
 const MAX_CONTENT: usize = 300;
 /// Longest block, in characters.
@@ -246,6 +247,12 @@ pub(crate) fn block_for(repo: &str, deadline: Instant) -> Result<Option<String>,
     block_in(home, &Lookup::ENV)
 }
 
+/// The key prefixes the block reads facts from for `repo`, in block order: the rules, then the
+/// repo's own facts.
+pub(crate) fn prefixes(repo: &str) -> [String; 2] {
+    ["user/".into(), format!("repo/{repo}/")]
+}
+
 /// The block for `home`'s session, from the home `lookup` finds.
 fn block_in(mut home: HomeReader, lookup: &Lookup) -> Result<Option<String>, String> {
     let repo = home.session().to_owned();
@@ -265,7 +272,8 @@ fn block_in(mut home: HomeReader, lookup: &Lookup) -> Result<Option<String>, Str
         }
         Ok::<Vec<_>, String>(list.iter().map(fact).collect())
     };
-    let (rules, this_repo) = (facts("user/".into())?, facts(format!("repo/{repo}/"))?);
+    let [rules, this_repo] = prefixes(repo);
+    let (rules, this_repo) = (facts(rules)?, facts(this_repo)?);
     // Turns are kept per agent. Every harness reads every agent's notes, so they share
     // memory. The shell verbs write as DEFAULT_AGENT. Each agent is read once, so no note
     // shows twice.
