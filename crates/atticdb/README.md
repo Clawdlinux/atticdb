@@ -147,7 +147,7 @@ The data directory must be mode `0700` (D75). Windows has no modes, so there it 
 ## Set up
 
 ```sh
-atticdb setup             # finds your apps, asks 3 questions, shows the plan, then connects them
+atticdb setup             # finds your apps, asks up to 4 questions, shows the plan, then connects them
 atticdb setup --dry-run   # prints the plan and writes nothing
 atticdb setup --help      # the flags
 ```
@@ -209,10 +209,51 @@ Without a terminal on stdin, it needs `--yes` or `--dry-run`. Else it exits 2.
 The end of stdin exits 2. So do 3 answers it can't read.
 `atticdb connect <name> --dry-run` prints the plan for 1 app.
 
+### Import a repo's instruction files
+
+Run in a repo, setup also offers to import its instruction files as facts.
+It reads `AGENTS.md`, `CLAUDE.md` and `.github/copilot-instructions.md` at the repo root.
+The root is the first dir up with `.git`, and `<repo>` is the name the chat-start hook uses.
+A worktree uses its main checkout's name.
+It never edits the files.
+
+Each section under a `#` heading becomes 1 fact: `repo/<repo>/<file>/<heading path>`.
+`<file>` is `agents-md`, `claude-md` or `copilot-instructions-md`.
+The heading path is each heading's slug, lower case with `-` for spaces and symbols.
+The file segment keeps a `## Testing` in AGENTS.md apart from 1 in CLAUDE.md.
+Text before the first heading goes in `repo/<repo>/<file>`.
+A file whose first heading is its only `#` heading has a title, which is left out of the keys.
+Headings inside fenced code don't count.
+2 headings with the same slug get `-2`, `-3` and so on.
+When CLAUDE.md is a link to AGENTS.md, it is read once, as AGENTS.md.
+
+Some sections are skipped, and the plan says why:
+
+- An empty one.
+- One over 4,096 bytes. Split it under more headings.
+- One that holds a secret, by the same check as [Secrets](#secrets).
+
+It asks `Import <n> sections of <files> as facts under repo/<repo>/? [Y/n]` after the notes question.
+Then the plan shows each key with its first line, each skip, and the counts.
+It writes only after `Apply?`, or with `--yes`. `--no-import` skips the import.
+
+Facts are set as agent `setup`, with meta `{"kind": "import", "source": "<file>", "heading": "<path>"}`.
+Each write is conditional on the revision setup just read, as in [`atticdb mcp`](#atticdb-mcp).
+A rerun is safe:
+
+- Same text: nothing is written, so there is no new revision.
+- Changed text in a fact setup set: a new revision.
+- A fact whose current revision is another agent's, or that was deleted or forgotten: kept as it is.
+- A section you removed from the file: its fact stays. Setup never deletes a fact.
+
+Apply prints `Facts:`, 1 line per key added, updated or kept, then the counts.
+A failed write makes the exit code 1.
+The chat-start block lists the first 50 facts under `repo/<repo>/` in key order, each cut to 300 characters.
+
 | Exit code | Meaning |
 |---|---|
 | 0 | Every chosen app connected, with no skipped part, and passed its checks. Also `Apply?` answered no |
-| 1 | A part was skipped or failed, a check failed, or no app was found |
+| 1 | A part was skipped or failed, a fact write failed, a check failed, or no app was found |
 | 2 | A usage error, no terminal without `--yes`, or no answer. Also an app that stopped with exit 2 |
 
 `--dry-run` exits with the code of an app whose plan stopped. Else it exits 1 when a part would be skipped, else 0.

@@ -1338,3 +1338,170 @@ fn setup_and_doctor_connect_gemini() {
         assert!(out.contains(&ok), "{options:?}: {out}");
     }
 }
+
+/// A git repo `myrepo` under `dir` with AGENTS.md, CLAUDE.md and
+/// `.github/copilot-instructions.md`. Returns the repo and the 3 files.
+fn seed_repo(dir: &Path) -> (PathBuf, [PathBuf; 3]) {
+    let repo = dir.join("myrepo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join(".github")).unwrap();
+    let token = format!("ghp_{}", "x1".repeat(18));
+    let agents = format!(
+        "# My repo\n\nUse pnpm, not npm.\n\n## Testing\n\nRun `pnpm test` before you push.\n\n\
+         ```sh\n# not a heading\npnpm test\n```\n\n### Layout\n\nTests live next to the code.\n\n\
+         ## Empty\n\n## Deploy\n\nThe token is {token}.\n"
+    );
+    let claude = format!(
+        "Read AGENTS.md first.\n\n## Testing\n\nUse the fake clock.\n\n## Big\n\n{}\n",
+        "x".repeat(5000)
+    );
+    let files = [
+        repo.join("AGENTS.md"),
+        repo.join("CLAUDE.md"),
+        repo.join(".github/copilot-instructions.md"),
+    ];
+    for (file, text) in files.iter().zip([agents.as_str(), &claude, "Prefer small PRs.\n"]) {
+        std::fs::write(file, text).unwrap();
+    }
+    (repo, files)
+}
+
+/// The current fact at `key` in `home`'s store, or null.
+fn fact_at(home: &Path, cwd: &Path, path: &OsString, key: &str) -> Value {
+    let (code, out, err) = atticdb("fact", home, cwd, path, &[], &["get", "--key", key], "");
+    assert_eq!(code, Some(0), "{out}{err}");
+    serde_json::from_str::<Value>(&out).unwrap()["fact"].clone()
+}
+
+/// Setup shows the sections of AGENTS.md, CLAUDE.md and `.github/copilot-instructions.md` it
+/// would set as facts under `repo/<repo>/`, and those it skips. It writes them only on Apply,
+/// as agent `setup`, and never edits the files. A rerun with the same files writes nothing. A
+/// changed section gets a new revision. A fact someone else changed or deleted is kept, and
+/// a fact setup didn't write is never touched.
+#[test]
+fn setup_imports_repo_files_as_facts() {
+    let dir = Dir::new();
+    let home = dir.0.join("h");
+    std::fs::create_dir_all(home.join(".cursor")).unwrap();
+    let empty = dir.0.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let empty = OsString::from(&empty);
+    let _holders = Holders(vec![data_dir(&home)]);
+    let (repo, files) = seed_repo(&dir.0);
+    let read_all = || files.clone().map(|file| std::fs::read(file).unwrap());
+    let before = read_all();
+    let run = |args: &[&str], env: &[(&str, &str)], stdin: &str| {
+        let args = [args, &["--harness", "cursor"]].concat();
+        setup(&home, &repo, &empty, env, &args, stdin)
+    };
+    let plan = "Facts from AGENTS.md, CLAUDE.md and .github/copilot-instructions.md, under \
+                repo/myrepo/. The files stay as they are:\n  \
+                repo/myrepo/agents-md: Use pnpm, not npm.\n  \
+                repo/myrepo/agents-md/testing: Run `pnpm test` before you push.\n  \
+                repo/myrepo/agents-md/testing/layout: Tests live next to the code.\n  \
+                repo/myrepo/claude-md: Read AGENTS.md first.\n  \
+                repo/myrepo/claude-md/testing: Use the fake clock.\n  \
+                repo/myrepo/copilot-instructions-md: Prefer small PRs.\n  \
+                skip AGENTS.md \"Deploy\": it looks like it holds a secret (github-token)\n  \
+                skip CLAUDE.md \"Big\": 5000 bytes, over the 4096-byte cap\n  \
+                6 to set, 2 skipped. Setup changes only facts it set, and deletes none.\n";
+
+    let (code, out, err) = run(&["--dry-run", "--yes"], &[], "");
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains(&format!("\n{plan}Dry run: nothing was written.\n")), "{out}");
+    assert!(tree(&home).values().all(Option::is_none), "the dry run wrote nothing");
+
+    // A terminal that says no to the import gets no facts block. A no to Apply writes nothing.
+    let terminal = [("ATTICDB_SETUP_INTERACTIVE", "1")];
+    let import = "Import 6 sections of AGENTS.md, CLAUDE.md and .github/copilot-instructions.md \
+                  as facts under repo/myrepo/? [Y/n] ";
+    let (code, out, err) = run(&[], &terminal, "\nn\n");
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains(&format!("{import}Plan:\n")), "{out}");
+    assert!(out.contains(&format!("\n{plan}Apply? [y/N] Nothing changed.\n")), "{out}");
+    assert!(tree(&home).values().all(Option::is_none), "a no wrote nothing");
+    let (code, out, err) = run(&["--dry-run"], &terminal, "n\n");
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains(import) && !out.contains("Facts from"), "{out}");
+    let (code, out, err) = run(&["--yes", "--no-import"], &[], "");
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(!out.contains("Facts"), "{out}");
+    assert!(fact_at(&home, &repo, &empty, "repo/myrepo/agents-md").is_null());
+
+    let (code, out, err) = run(&["--yes"], &[], "");
+    assert_eq!(code, Some(0), "{out}{err}");
+    let applied = "\nFacts:\n  repo/myrepo/agents-md: added\n  \
+                   repo/myrepo/agents-md/testing: added\n  \
+                   repo/myrepo/agents-md/testing/layout: added\n  \
+                   repo/myrepo/claude-md: added\n  repo/myrepo/claude-md/testing: added\n  \
+                   repo/myrepo/copilot-instructions-md: added\n  \
+                   6 added, 0 updated, 0 unchanged, 0 kept.\nChecks:\n";
+    assert!(out.contains(applied), "{out}");
+    let testing = fact_at(&home, &repo, &empty, "repo/myrepo/agents-md/testing");
+    let content = "Run `pnpm test` before you push.\n\n```sh\n# not a heading\npnpm test\n```";
+    assert_eq!(testing["content"], content);
+    assert_eq!(testing["agent"], "setup");
+    assert_eq!(
+        testing["meta"],
+        json!({"kind": "import", "source": "AGENTS.md", "heading": "Testing"})
+    );
+    let layout = fact_at(&home, &repo, &empty, "repo/myrepo/agents-md/testing/layout");
+    assert_eq!(layout["meta"]["heading"], "Testing > Layout");
+    for key in
+        ["repo/myrepo/agents-md/deploy", "repo/myrepo/agents-md/empty", "repo/myrepo/claude-md/big"]
+    {
+        assert!(fact_at(&home, &repo, &empty, key).is_null(), "{key}");
+    }
+
+    // Facts set by hand: 1 of setup's keys changed, 1 deleted, and 1 key of the user's own.
+    let set = |args: &[&str]| {
+        let (code, out, err) = atticdb("fact", &home, &repo, &empty, &[], args, "");
+        assert_eq!(code, Some(0), "{out}{err}");
+    };
+    set(&["set", "--key", "repo/myrepo/rule", "--content", "mine"]);
+    set(&["set", "--key", "repo/myrepo/claude-md/testing", "--content", "my own"]);
+    set(&["set", "--key", "repo/myrepo/copilot-instructions-md", "--delete"]);
+    let agents = std::fs::read_to_string(&files[0]).unwrap();
+    std::fs::write(&files[0], agents.replace("before you push", "before you merge")).unwrap();
+    let before = [read_all()[0].clone(), before[1].clone(), before[2].clone()];
+
+    let (code, out, err) = run(&["--yes"], &[], "");
+    assert_eq!(code, Some(0), "{out}{err}");
+    let applied = "\nFacts:\n  repo/myrepo/agents-md/testing: updated\n  \
+                   repo/myrepo/claude-md/testing: kept, as mcp changed it\n  \
+                   repo/myrepo/copilot-instructions-md: kept, as mcp deleted it\n  \
+                   0 added, 1 updated, 3 unchanged, 2 kept.\nChecks:\n";
+    assert!(out.contains(applied), "{out}");
+    let testing = fact_at(&home, &repo, &empty, "repo/myrepo/agents-md/testing");
+    assert!(testing["content"].as_str().unwrap().starts_with("Run `pnpm test` before you merge."));
+    assert_eq!(fact_at(&home, &repo, &empty, "repo/myrepo/claude-md/testing")["content"], "my own");
+    assert_eq!(fact_at(&home, &repo, &empty, "repo/myrepo/rule")["content"], "mine");
+
+    // Same files, no new revision.
+    let (code, out, err) = run(&["--yes"], &[], "");
+    assert_eq!(code, Some(0), "{out}{err}");
+    let applied = "\nFacts:\n  repo/myrepo/claude-md/testing: kept, as mcp changed it\n  \
+                   repo/myrepo/copilot-instructions-md: kept, as mcp deleted it\n  \
+                   0 added, 0 updated, 4 unchanged, 2 kept.\nChecks:\n";
+    assert!(out.contains(applied), "{out}");
+    let args = ["history", "--key", "repo/myrepo/agents-md"];
+    let (code, out, err) = atticdb("fact", &home, &repo, &empty, &[], &args, "");
+    assert_eq!(code, Some(0), "{out}{err}");
+    let history: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(history["revisions"].as_array().unwrap().len(), 1, "{history}");
+    assert_eq!(read_all(), before, "setup never edits the files");
+
+    // A CLAUDE.md that links to AGENTS.md is read once.
+    let other = dir.0.join("linked");
+    std::fs::create_dir_all(other.join(".git")).unwrap();
+    std::fs::write(other.join("AGENTS.md"), "Use pnpm.\n").unwrap();
+    std::os::unix::fs::symlink("AGENTS.md", other.join("CLAUDE.md")).unwrap();
+    let args = ["--dry-run", "--yes", "--harness", "cursor"];
+    let (code, out, err) = setup(&home, &other, &empty, &[], &args, "");
+    assert_eq!(code, Some(0), "{out}{err}");
+    let plan = "Facts from AGENTS.md, under repo/linked/. The files stay as they are:\n  \
+                repo/linked/agents-md: Use pnpm.\n  \
+                skip CLAUDE.md: it is the same file as AGENTS.md\n  \
+                1 to set, 1 skipped.";
+    assert!(out.contains(plan), "{out}");
+}

@@ -16,7 +16,8 @@ pub const USAGE: &str = "usage:
   atticdb verify --data-dir <dir> [--scratch <dir>]
   atticdb dump --data-dir <dir> [--scratch <dir>] [--from <lsn>] [--limit <n>]
   atticdb mcp <connect>
-  atticdb setup [--yes] [--harness <list>] [--no-hook] [--notes ask|auto] [--dry-run]
+  atticdb setup [--yes] [--harness <list>] [--no-hook] [--notes ask|auto] [--no-import]
+                [--dry-run]
   atticdb doctor [--harness <list>]
   atticdb upgrade [--yes] [--version <v>]
   atticdb upgrade --auto on|off
@@ -80,6 +81,8 @@ pub const USAGE: &str = "usage:
   Ctrl-C.
   setup finds VS Code, Copilot CLI, Claude Code, Codex, Gemini CLI, Antigravity, Claude Desktop,
   Cursor and Windsurf. It asks which to connect and shows the plan. Then it connects them and checks each.
+  It also offers to import the repo's AGENTS.md, CLAUDE.md and .github/copilot-instructions.md
+  as facts under repo/<repo>/, 1 per section. The files stay as they are.
   See atticdb setup --help.
   doctor checks the install. It writes nothing but the daily update check's cache. See
   atticdb doctor --help.

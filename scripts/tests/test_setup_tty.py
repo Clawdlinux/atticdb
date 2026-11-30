@@ -51,14 +51,16 @@ def servers(root):
     return [line for line in ps.splitlines() if root in line and " serve " in line]
 
 
-def setup(home, answers, timeout=60):
-    """Runs `atticdb setup` on a pty. Sends each answer once its prompt shows. Returns the
-    exit code, the output without colors or CRs, and the prompts that weren't reached."""
+def setup(home, answers, timeout=60, cwd=None):
+    """Runs `atticdb setup` on a pty in `cwd`, else in `home`. Sends each answer once its
+    prompt shows. Returns the exit code, the output without colors or CRs, and the prompts
+    that weren't reached."""
     import pty
 
     env = {"PATH": "/usr/bin:/bin", "HOME": home, "TERM": "xterm-256color", "LANG": "C.UTF-8"}
     pid, fd = pty.fork()
     if pid == 0:
+        os.chdir(cwd or home)
         os.execve(BIN, [BIN, "setup"], env)
     pending, out, seen = list(answers), "", 0
     deadline = time.time() + timeout
@@ -116,3 +118,45 @@ def test_setup_asks_again_after_a_bad_answer(home):
     assert code == 0, out
     assert "Answer with a comma list of copilot, vscode, claude-code, codex" in out, out
     assert "Nothing changed.\n" in out, out
+
+
+@pytest.fixture
+def repo(home):
+    """A git repo `rp` next to the home, with an AGENTS.md of 2 sections."""
+    path = os.path.join(os.path.dirname(home), "rp")
+    os.makedirs(os.path.join(path, ".git"))
+    with open(os.path.join(path, "AGENTS.md"), "w") as file:
+        file.write("# rp\n\nUse pnpm, not npm.\n\n## Testing\n\nRun pnpm test.\n")
+    return path
+
+
+IMPORT = "Import 2 sections of AGENTS.md as facts under repo/rp/? [Y/n] "
+
+
+def agents_md(repo):
+    with open(os.path.join(repo, "AGENTS.md"), "rb") as file:
+        return file.read()
+
+
+def test_setup_imports_repo_rules_after_a_yes(home, repo):
+    before = agents_md(repo)
+    answers = [(APPS, "codex"), (HOOK_CODEX, ""), (NOTES, ""), (IMPORT, ""), (APPLY, "y")]
+    code, out, missed = setup(home, answers, cwd=repo)
+    assert missed == [], out
+    assert code == 0, out
+    order = [out.index(text) for text in (NOTES, IMPORT, "Plan:\n", "  repo/rp/agents-md: Use pnpm",
+                                          APPLY, "Applying:\n", "\nFacts:\n", "Checks:\n")]
+    assert order == sorted(order), out
+    assert "\n  repo/rp/agents-md/testing: added\n" in out, out
+    assert "\n  2 added, 0 updated, 0 unchanged, 0 kept.\n" in out, out
+    assert agents_md(repo) == before
+
+
+def test_setup_imports_nothing_after_a_no(home, repo):
+    before = agents_md(repo)
+    answers = [(APPS, "codex"), (HOOK_CODEX, ""), (NOTES, ""), (IMPORT, "n"), (APPLY, "y")]
+    code, out, missed = setup(home, answers, cwd=repo)
+    assert missed == [], out
+    assert code == 0, out
+    assert "repo/rp/agents-md" not in out and "Facts" not in out, out
+    assert agents_md(repo) == before

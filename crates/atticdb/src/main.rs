@@ -108,8 +108,12 @@ fn main() -> ExitCode {
                 println!("{}", atticdb::setup::USAGE);
                 Some(0)
             }
-            "setup" => flags(rest, &["--harness", "--notes"], &["--yes", "--no-hook", "--dry-run"])
-                .and_then(setup),
+            "setup" => flags(
+                rest,
+                &["--harness", "--notes"],
+                &["--yes", "--no-hook", "--no-import", "--dry-run"],
+            )
+            .and_then(setup),
             "doctor" if rest.iter().any(|arg| is_help(Some(arg))) => {
                 println!("{}", atticdb::doctor::USAGE);
                 Some(0)
@@ -297,6 +301,7 @@ fn setup(mut flags: HashMap<String, String>) -> Option<u8> {
         no_hook: flags.contains_key("--no-hook"),
         notes: notes(flags.remove("--notes"))?,
         dry_run: flags.contains_key("--dry-run"),
+        no_import: flags.contains_key("--no-import"),
     }))
 }
 

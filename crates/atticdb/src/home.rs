@@ -45,10 +45,17 @@ pub struct Home {
 /// Symlinks are resolved first, as the adapter's `current_dir` is. A path that cannot be
 /// resolved, such as a deleted folder, is walked as given.
 pub fn repo(dir: &Path) -> Option<String> {
+    let root = root(dir);
+    let main = main_repo(&root.join(".git"));
+    main.or_else(|| root.file_name()?.to_str().map(str::to_owned))
+}
+
+/// The root [`repo`] names for `dir`: the first directory from `dir` up with a `.git` entry,
+/// else `dir`, with symlinks resolved as there.
+pub(crate) fn root(dir: &Path) -> PathBuf {
     let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_owned());
     let root = dir.ancestors().find(|dir| dir.join(".git").symlink_metadata().is_ok());
-    let main = root.and_then(|root| main_repo(&root.join(".git")));
-    main.or_else(|| root.unwrap_or(&dir).file_name()?.to_str().map(str::to_owned))
+    root.map_or_else(|| dir.clone(), Path::to_owned)
 }
 
 /// The main repo's name when `git`, a `.git` entry, is a worktree's file `gitdir: <dir>`
