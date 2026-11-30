@@ -592,7 +592,7 @@ Add them to the config under `scoped_tokens`, beside `tenants`, then restart `se
 - `agent`, when set, is the only agent it writes as. An empty agent in a body becomes this one, and another gets 403. On `/mcp` it replaces `clientInfo.name`.
 - Without `scoped_tokens`, nothing changes. Tenant tokens keep full access.
 
-Reads are filtered. A key outside the scope reads as missing, and a session as empty. Lists, search, records, sessions and export leave such records out. So a search page can hold fewer than `limit` hits. `GET /v1/pause` stays open, since the chat-start hook reads it.
+Reads are filtered. A key outside the scope reads as missing, and a session as empty. Lists, search, records, sessions and export leave such records out. They're skipped inside the walk, so they fill no page, and no `next` cursor ever names one. `GET /v1/pause` stays open, since the chat-start hook reads it.
 
 Writes outside the scope get 403 and write nothing:
 

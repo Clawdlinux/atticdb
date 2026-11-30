@@ -594,11 +594,13 @@ pub const BOB: &str = "token-bob-0123456789abcdefghijklmnopqrs";
 pub const READER: &str = "token-reader-0123456789abcdefghijklmn";
 pub const SANDBOX: &str = "token-sandbox-0123456789abcdefghijklm";
 pub const WIDE: &str = "token-wide-0123456789abcdefghijklmnopq";
+pub const PAIR: &str = "token-pair-0123456789abcdefghijklmnopq";
 
 /// The roles of design 0013 on tenant `a`, as `scoped_tokens` entries. Members `alice` and
 /// `bob` read all and write `user/<me>/`, `repo/`, `team/` and `kb/`. `reader` reads all.
 /// `run-42` is a sandbox pinned to agent `sandbox`, session `run-42` and `sandbox/run-42/`.
-/// `wide` writes every key and session.
+/// `wide` writes every key and session. `pair` reads keys under `a/` and `c/`, the key
+/// `e/exact`, and sessions `s-a` and `s-c*`, so hidden names sort between readable ones.
 pub fn team() -> Vec<Value> {
     let member = |name: &str, token: &str| {
         json!({"tenant": "a", "name": name, "token": token,
@@ -615,6 +617,8 @@ pub fn team() -> Vec<Value> {
                "write": {"keys": ["sandbox/run-42/*"], "sessions": ["run-42"]}}),
         json!({"tenant": "a", "name": "wide", "token": WIDE,
                "write": {"keys": ["*"], "sessions": ["*"]}}),
+        json!({"tenant": "a", "name": "pair", "token": PAIR,
+               "read": {"keys": ["a/*", "c/*", "e/exact"], "sessions": ["s-a", "s-c*"]}}),
     ]
 }
 

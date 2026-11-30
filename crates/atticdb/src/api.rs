@@ -13,9 +13,9 @@ use crate::http::{Budget, Head, Response, Slots};
 use crate::pause;
 use crate::scope::Access;
 use atticdb_core::{
-    forget::Selector, Appended, Engine, EngineError, ErrorKind, FactQuery, FactWritten, Forgotten,
-    Health, Hit, NewFact, NewTurn, Record, RecordKind, RecordQuery, Revision, Role, Scope,
-    SearchOrder, SearchQuery, SessionPage, SessionQuery, StoredFact, Turn, WindowQuery,
+    forget::Selector, Appended, Engine, EngineError, ErrorKind, FactPage, FactQuery, FactWritten,
+    Forgotten, Health, Hit, NewFact, NewTurn, Record, RecordKind, RecordQuery, Revision, Role,
+    Scope, SearchOrder, SearchQuery, SessionPage, SessionQuery, StoredFact, Turn, WindowQuery,
 };
 use atticdb_tape::{Error, Outcome};
 use serde_json::{json, Map, Value};
@@ -820,13 +820,13 @@ pub fn fact_read(engine: &Engine, access: &Access, route: Route, target: &str) -
                 if prefix.len() > 1024 || after.as_ref().is_some_and(|after| after.len() > 1024) {
                     return Err("prefix and after are at most 1024 bytes".into());
                 }
-                if access.grant.as_ref().is_some_and(|grant| !grant.lists(&prefix)) {
-                    return Ok(Response::json(200, &json!({"facts": [], "next": null})));
-                }
                 let query = FactQuery { prefix, after, limit, max_bytes };
-                send(engine.fact_list(tenant, query), |page| {
-                    let facts = page.facts.into_iter().filter(|fact| access.reads_key(&fact.key));
-                    let facts: Vec<_> = facts.map(fact_json).collect();
+                let page = match access.grant.as_ref().and_then(|g| g.narrow(&query.prefix)) {
+                    Some((ranges, keys)) => list_narrowed(engine, tenant, query, ranges, keys),
+                    None => engine.fact_list(tenant, query),
+                };
+                send(page, |page| {
+                    let facts: Vec<_> = page.facts.into_iter().map(fact_json).collect();
                     json!({"facts": facts, "next": page.next})
                 })
             }
@@ -837,10 +837,50 @@ pub fn fact_read(engine: &Engine, access: &Access, route: Route, target: &str) -
     })
 }
 
+/// 1 page of a scoped token's list: each of `ranges` listed on its own, and each of `keys` read,
+/// merged in key order. Nothing outside them is walked. A range that stopped early bounds the
+/// page at its cursor, so the next page misses nothing. Every cursor is a key the token reads.
+fn list_narrowed(
+    engine: &Engine,
+    tenant: &str,
+    query: FactQuery,
+    ranges: Vec<String>,
+    keys: Vec<String>,
+) -> Result<FactPage, EngineError> {
+    let FactQuery { after, limit, max_bytes, .. } = query;
+    let (mut facts, mut bound) = (Vec::new(), None::<String>);
+    for prefix in ranges {
+        let range = FactQuery { prefix, after: after.clone(), limit, max_bytes };
+        let page = engine.fact_list(tenant, range)?;
+        bound = match (bound, page.next) {
+            (Some(bound), Some(next)) => Some(bound.min(next)),
+            (bound, next) => bound.or(next),
+        };
+        facts.extend(page.facts);
+    }
+    for key in keys.into_iter().filter(|key| after.as_ref().is_none_or(|after| key > after)) {
+        facts.extend(engine.fact_get(tenant, &key)?);
+    }
+    facts.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+    facts.retain(|fact| bound.as_ref().is_none_or(|bound| fact.key <= *bound));
+    // The engine's limit and byte rule: the first fact always fits.
+    let mut bytes = 0usize;
+    for (taken, fact) in facts.iter().enumerate() {
+        let size = fact.key.len() + fact.agent.len() + fact.content.len() + fact.meta.len();
+        bytes = bytes.saturating_add(size);
+        if taken == limit || (bytes > max_bytes && taken > 0) {
+            facts.truncate(taken);
+            bound = facts.last().map(|fact| fact.key.clone());
+            break;
+        }
+    }
+    Ok(FactPage { facts, next: bound })
+}
+
 /// `GET /v1/search?q=&before=&limit=&max_bytes=&order=`. By default hits are newest first.
 /// Pass `next` as `before` for the next page. `order=relevance` ranks them, with no `next`.
-/// `order=hybrid` fuses that ranking with vector similarity, when a model is loaded. Hits a
-/// scoped token can't read are left out, so a page can hold fewer than `limit`.
+/// `order=hybrid` fuses that ranking with vector similarity, when a model is loaded. The engine
+/// skips hits a scoped token can't read, so they fill no page and no cursor.
 pub fn search(engine: &Engine, access: &Access, target: &str) -> Response {
     let tenant = access.tenant.as_str();
     let query = (|| {
@@ -863,12 +903,8 @@ pub fn search(engine: &Engine, access: &Access, target: &str) -> Response {
         Ok(SearchQuery { query, before, limit, max_bytes, visits: SEARCH_VISITS, order })
     })();
     match query {
-        Ok(query) => send(engine.search(tenant, query), |page| {
-            let hits = page.hits.into_iter().filter(|hit| match hit {
-                Hit::Turn { session, .. } => access.reads_session(session),
-                Hit::Fact(fact) => access.reads_key(&fact.key),
-            });
-            let hits: Vec<_> = hits.map(hit_json).collect();
+        Ok(query) => send(engine.search_in(tenant, query, access), |page| {
+            let hits: Vec<_> = page.hits.into_iter().map(hit_json).collect();
             json!({"hits": hits, "next": page.next})
         }),
         Err(message) => Response::json(400, &json!({"error": "invalid_input", "message": message})),
@@ -925,10 +961,7 @@ pub fn sessions(engine: &Engine, access: &Access, target: &str) -> Response {
         Ok(SessionQuery { after, limit })
     })();
     match query {
-        Ok(query) => {
-            let keep = |_: &str, session: &str| access.reads_session(session);
-            send(engine.sessions_where(tenant, query, keep), sessions_json)
-        }
+        Ok(query) => send(engine.sessions_in(tenant, query, access), sessions_json),
         Err(message) => Response::json(400, &json!({"error": "invalid_input", "message": message})),
     }
 }
@@ -971,12 +1004,8 @@ pub fn records(engine: &Engine, access: &Access, target: &str) -> Response {
         Ok(RecordQuery { before, limit, kind, max_bytes, visits: SEARCH_VISITS })
     })();
     match query {
-        Ok(query) => send(engine.records(tenant, query), |page| {
-            let records = page.records.into_iter().filter(|record| match record {
-                Record::Turn { session, .. } => access.reads_session(session),
-                Record::Fact { key, .. } => access.reads_key(key),
-            });
-            let records: Vec<_> = records.map(record_json).collect();
+        Ok(query) => send(engine.records_in(tenant, query, access), |page| {
+            let records: Vec<_> = page.records.into_iter().map(record_json).collect();
             json!({"records": records, "next": page.next})
         }),
         Err(message) => Response::json(400, &json!({"error": "invalid_input", "message": message})),

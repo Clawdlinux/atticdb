@@ -1,10 +1,11 @@
 //! Scoped tokens (design 0013): every store route for each role, over loopback TCP.
 
 use crate::support::{
-    serve_scoped, sim_engine, team, Dir, Running, ALICE, READER, SANDBOX, TOKEN_A, WIDE,
+    serve_scoped, sim_engine, team, Dir, Running, ALICE, PAIR, READER, SANDBOX, TOKEN_A, WIDE,
 };
 use atticdb_tape::SimDisk;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 /// What a sandbox token must never see. Every record outside its scope holds 1 of these.
 const OUTSIDE: [&str; 8] =
@@ -404,4 +405,180 @@ fn a_scoped_token_cannot_escalate() {
     // A route for scopes doesn't exist. The scope lives in the config file only.
     let (status, _) = store.post(WIDE, "/v1/scope", &json!({"write": {"keys": ["*"]}}));
     assert_eq!(status, 404);
+}
+
+/// Records whose names sort between the `pair` token's readable ones, some big enough to fill
+/// an export page. Returns each readable item's marker, which appears only in its content.
+fn seed_interleaved(store: &Store) -> Vec<&'static str> {
+    let big = |marker: &str| format!("{marker} zebra {}", "x".repeat(40_000));
+    let facts = [
+        ("acquisitions/target-company-x", "SECRET zebra".to_owned()),
+        ("a/1", "VIS-a1 zebra".to_owned()),
+        ("a/2", "VIS-a2 zebra".to_owned()),
+        ("a/big", big("VIS-abig")),
+        ("b/1", "SECRET zebra".to_owned()),
+        ("b/big", big("SECRET")),
+        ("c/1", "VIS-c1 zebra".to_owned()),
+        ("c/big", big("VIS-cbig")),
+        ("d/1", "SECRET zebra".to_owned()),
+        ("e/exact", "VIS-e zebra".to_owned()),
+        ("e/exact2", "SECRET zebra".to_owned()),
+    ];
+    for (key, content) in &facts {
+        let (status, body) = store.post(TOKEN_A, "/v1/facts/put", &put(key, content, key));
+        assert_eq!(status, 200, "{key}: {body}");
+    }
+    let turns = [
+        ("x", "s-a", "VIS-sa1 zebra".to_owned()),
+        ("x", "s-a", big("VIS-sa2")),
+        ("x", "s-b", big("SECRET")),
+        ("x", "s-c1", "VIS-sc1 zebra".to_owned()),
+        ("x", "s-d", "SECRET zebra".to_owned()),
+        ("bob", "secret-merger-talks", "SECRET zebra".to_owned()),
+    ];
+    for (i, (agent, session, content)) in turns.iter().enumerate() {
+        let body = append(agent, session, content, &format!("interleaved {i}"));
+        let (status, body) = store.post(TOKEN_A, "/v1/append", &body);
+        assert_eq!(status, 200, "{session}: {body}");
+    }
+    let markers = ["VIS-a1", "VIS-a2", "VIS-abig", "VIS-c1", "VIS-cbig", "VIS-e"];
+    markers.into_iter().chain(["VIS-sa1", "VIS-sa2", "VIS-sc1"]).collect()
+}
+
+/// Follows a route's cursor from page to page as `token`. Each page's bytes must name nothing
+/// in `hidden`. Returns every page.
+fn pages(
+    store: &Store,
+    token: &str,
+    hidden: &[&str],
+    first: &str,
+    next: impl Fn(&Value) -> Option<String>,
+) -> Vec<Value> {
+    let (mut target, mut seen) = (first.to_owned(), Vec::new());
+    loop {
+        let (status, page) = store.get(token, &target);
+        assert_eq!(status, 200, "{target}: {page}");
+        let text = page.to_string();
+        for name in hidden {
+            assert!(!text.contains(name), "{target} names {name}: {text:.300}");
+        }
+        seen.push(page);
+        match next(seen.last().unwrap()) {
+            Some(after) => target = format!("{first}&{after}"),
+            None => return seen,
+        }
+        assert!(seen.len() < 200, "{first} never ends");
+    }
+}
+
+/// No cursor names a key, session or record a scoped token can't read, even when hidden
+/// records sort or fall between readable ones. Paging still returns each readable item once.
+#[test]
+fn cursors_never_name_what_a_token_cannot_read() {
+    let store = Store::start();
+    let markers = seed_interleaved(&store);
+    let pair_hidden: Vec<&str> = OUTSIDE
+        .into_iter()
+        .chain(["acquisitions", "b/1", "b/big", "d/1", "e/exact2", "s-b", "s-d", "bob"])
+        .chain(["secret-merger-talks", "sandbox/", "run-42"])
+        .collect();
+    let sandbox_hidden: Vec<&str> = pair_hidden
+        .iter()
+        .copied()
+        .filter(|name| *name != "sandbox/" && *name != "run-42")
+        .chain(["a/", "c/", "e/exact", "s-a", "s-c1", "VIS-"])
+        .collect();
+    let once = |found: Vec<String>, want: &[&str], case: &str| {
+        let mut counts = BTreeMap::new();
+        for item in found {
+            *counts.entry(item).or_insert(0) += 1;
+        }
+        let want: BTreeMap<String, i32> = want.iter().map(|w| (w.to_string(), 1)).collect();
+        assert_eq!(counts, want, "{case}: each readable item exactly once");
+    };
+    let marker = |text: &str| text.split(' ').next().unwrap().to_owned();
+
+    // Facts: the sandbox's repro, then interleaved patterns, at several page sizes.
+    let after = |page: &Value| page["next"].as_str().map(|key| format!("after={}", query(key)));
+    let keys = |pages: Vec<Value>| -> Vec<String> {
+        let facts = pages.iter().flat_map(|page| page["facts"].as_array().unwrap().clone());
+        facts.map(|fact| fact["key"].as_str().unwrap().to_owned()).collect()
+    };
+    for limit in [1, 2, 100] {
+        let first = format!("/v1/facts/list?prefix=&limit={limit}");
+        let found = keys(pages(&store, SANDBOX, &sandbox_hidden, &first, after));
+        once(found, &["sandbox/run-42/task"], &format!("sandbox list, limit {limit}"));
+        let found = keys(pages(&store, PAIR, &pair_hidden, &first, after));
+        let want = ["a/1", "a/2", "a/big", "c/1", "c/big", "e/exact"];
+        once(found, &want, &format!("pair list, limit {limit}"));
+        let first = format!("/v1/facts/list?prefix=e%2F&limit={limit}");
+        once(keys(pages(&store, PAIR, &pair_hidden, &first, after)), &["e/exact"], "under e/");
+    }
+
+    // Search and records: hidden records are newer, so they would fill a page first.
+    let before = |page: &Value| page["next"].as_u64().map(|lsn| format!("before={lsn}"));
+    for limit in [1, 2] {
+        let first = format!("/v1/search?q=zebra&limit={limit}");
+        let found = pages(&store, PAIR, &pair_hidden, &first, before);
+        let hits = found.iter().flat_map(|page| page["hits"].as_array().unwrap().clone());
+        let hits: Vec<String> = hits.map(|hit| marker(hit["content"].as_str().unwrap())).collect();
+        once(hits, &markers, &format!("search, limit {limit}"));
+        // A full page's cursor is its last hit, never a hidden record's LSN.
+        for page in &found {
+            let last = page["hits"].as_array().unwrap().last().map(|hit| &hit["lsn"]);
+            assert!(page["next"].is_null() || Some(&page["next"]) == last, "search: {page:.200}");
+        }
+        let first = format!("/v1/records?limit={limit}");
+        let found = pages(&store, PAIR, &pair_hidden, &first, before);
+        let records = found.iter().flat_map(|page| page["records"].as_array().unwrap().clone());
+        let records: Vec<String> =
+            records.map(|record| marker(record["content"].as_str().unwrap())).collect();
+        once(records, &markers, &format!("records, limit {limit}"));
+        for page in &found {
+            let last = page["records"].as_array().unwrap().last().map(|record| &record["lsn"]);
+            assert!(page["next"].is_null() || Some(&page["next"]) == last, "records: {page:.200}");
+        }
+    }
+
+    // Sessions, 1 per page.
+    let after_session = |page: &Value| {
+        let next = page["next"].as_object()?;
+        let (agent, session) = (next["agent"].as_str()?, next["session"].as_str()?);
+        Some(format!("after_agent={agent}&after_session={session}"))
+    };
+    let found = pages(&store, PAIR, &pair_hidden, "/v1/sessions?limit=1", after_session);
+    let sessions = found.iter().flat_map(|page| page["sessions"].as_array().unwrap().clone());
+    let sessions: Vec<String> = sessions.map(|s| s["session"].as_str().unwrap().into()).collect();
+    once(sessions, &["s-a", "s-c1"], "sessions");
+
+    // Export in 64 KiB pages: big hidden entries sit between big readable ones.
+    let cursor = |page: &Value| {
+        let next = page["next"].as_object()?;
+        let place = match next.get("key") {
+            Some(key) => format!("after_key={}", query(key.as_str()?)),
+            None => format!(
+                "after_agent={}&after_session={}&after_seq={}",
+                next["agent"].as_str()?,
+                next["session"].as_str()?,
+                next["seq"]
+            ),
+        };
+        Some(format!("at={}&{place}&skip={}&offset={}", next["at"], next["skip"], next["offset"]))
+    };
+    let first = "/v1/export?format=markdown&max_bytes=65536";
+    let found = pages(&store, PAIR, &pair_hidden, first, cursor);
+    assert!(found.len() > 2, "several pages: {}", found.len());
+    let mut files: BTreeMap<String, String> = BTreeMap::new();
+    for chunk in found.iter().flat_map(|page| page["chunks"].as_array().unwrap().clone()) {
+        let file = files.entry(chunk["path"].as_str().unwrap().to_owned()).or_default();
+        assert_eq!(file.len() as u64, chunk["offset"].as_u64().unwrap(), "{chunk:.200}");
+        file.push_str(chunk["markdown"].as_str().unwrap());
+    }
+    let text: String = files.values().cloned().collect();
+    for marker in &markers {
+        assert_eq!(text.matches(marker).count(), 1, "{marker} once in the export");
+    }
+    let found = pages(&store, SANDBOX, &sandbox_hidden, first, cursor);
+    let text: String = found.iter().map(Value::to_string).collect();
+    assert!(text.contains("task zebra") && text.contains("run zebra"), "{text:.300}");
 }

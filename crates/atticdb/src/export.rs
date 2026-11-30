@@ -158,11 +158,8 @@ fn build(
         max_bytes: budget,
         max_items: MAX_WINDOW_TURNS,
     };
-    let mut page = engine.export(&access.tenant, query).map_err(failed)?;
-    page.entries.retain(|entry| match entry {
-        ExportEntry::Fact(fact) => access.reads_key(&fact.key),
-        ExportEntry::Turn { session, .. } => access.reads_session(session),
-    });
+    // The engine skips what a scoped token can't read, so no cursor names it.
+    let page = engine.export_in(&access.tenant, query, access).map_err(failed)?;
     let at = page.at;
     // A cursor inside an entry needs that entry first, and visible. A forget may have hidden
     // it, and an empty page has no entry to check in the loop below.

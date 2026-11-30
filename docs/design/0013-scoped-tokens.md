@@ -68,7 +68,7 @@ Members get `kb/*` because 0009 Phase 2 has any connected agent run the curate p
 
 - `Auth` hashes every token once at start, as now (`auth.rs:31-37`). It returns the tenant and the token's scope, or no scope for a tenant token. The compare stays constant time over every token.
 - `api::check` runs on the head, before the body is read (`serve.rs:189-197`). It refuses what a token can't do on any body: a write route with no write patterns, and `POST /v1/pause`.
-- The key, session and agent live in the body. They're checked right after the parse and before the engine sees anything. Reads have no body, so their filter runs on the engine's answer.
+- The key, session and agent live in the body. They're checked right after the parse and before the engine sees anything. Reads have no body. Their filter runs inside the engine's walk, as below.
 - `api::dispatch` runs the head check again. The in-process transport behind `/mcp` calls `dispatch` directly (`client.rs:1114-1120`), so it gets the same rules.
 
 ### Route by route
@@ -80,12 +80,12 @@ Members get `kb/*` because 0009 Phase 2 has any connected agent run the curate p
 | File refs (`file_ref`) | A fact put under `file/`, so the key rule. `/mcp` doesn't list it (0010). The member recipe leaves `file/` out: a path on 1 laptop means nothing to the team. |
 | `POST /v1/forget` | By `key`: the key rule. By `session` or `lsns`: 403. An LSN can name any record, and a session's notes belong to the whole team. The owner forgets those. |
 | `GET /v1/facts/get`, `/history` | A key outside the read set reads as missing: `fact: null`, no revisions. |
-| `GET /v1/facts/list` | Facts outside the read set are dropped. `next` still pages. A prefix no read pattern can meet answers empty at once. |
+| `GET /v1/facts/list` | The list is narrowed per read pattern. Each prefix pattern that meets the query's prefix is listed on its own. Each exact key is read with a get. The results merge in key order. Nothing outside is walked, so every `next` is a readable key. |
 | `GET /v1/window` | A session outside the read set reads as empty. |
-| `GET /v1/search` | Hits outside the read set are dropped. `next` still pages. Relevance order filters after ranking, so a page can hold fewer than `limit`. |
-| `GET /v1/records` | Same filter as search. |
-| `GET /v1/sessions` | The engine skips sessions outside the read set, totals included. 1 new engine call, `sessions_where`. |
-| `GET /v1/export` | Entries outside the read set are dropped before rendering. |
+| `GET /v1/search` | The engine walk skips hits outside the read set, as if they weren't there (`Engine::search_in`). They fill no page, and `next` is a visible hit's LSN. The one exception is a walk that runs out of visits. Its `next` is a tape position shared by all tenants, as it is for owners today. |
+| `GET /v1/records` | Same as search, by `Engine::records_in`. |
+| `GET /v1/sessions` | The engine skips sessions outside the read set, totals included (`Engine::sessions_in`). `next` is a visible session. |
+| `GET /v1/export` | The engine skips entries outside the read set (`Engine::export_in`). They use no byte budget, and `next` names a visible fact or session. |
 | `GET /v1/pause` | Open. The chat-start hook reads it (`hook.rs:227`), and it only says which apps are paused. |
 | `POST /v1/pause` | 403 before the body. Owner only. |
 | `GET /v1/stats`, `/metrics` | No change: Unix socket only, no token (`api.rs:114-118`). |
@@ -94,6 +94,8 @@ Members get `kb/*` because 0009 Phase 2 has any connected agent run the curate p
 | Chat-start hook | It reads `user/`, `repo/<repo>/`, windows, sessions and pause (`hook.rs:227`, `hook.rs:291-339`). All are filtered as above, so nothing outside the scope reaches the block. Today it always uses the home's own tenant token (`client.rs:533-536`). |
 
 Reads never 403 on scope. A scoped token sees a store that holds only its scope. That also means it can't probe for keys outside it.
+
+No cursor names what a token can't read. Filtering a page after the engine builds it isn't enough. The engine's `next` would still name the next hidden key or session. So the filter runs inside the walk, through 1 engine trait, `View`. A tenant token reads through `Everything`, so its pages don't change.
 
 ### The 403
 

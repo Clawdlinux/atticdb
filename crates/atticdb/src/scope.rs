@@ -8,6 +8,7 @@
 use crate::api::Route;
 use crate::http::Response;
 use atticdb_core::forget::Selector;
+use atticdb_core::View;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 
@@ -41,15 +42,6 @@ impl Pattern {
             Self::All => true,
             Self::Prefix(prefix) => name.starts_with(prefix.as_str()),
             Self::Exact(exact) => name == exact,
-        }
-    }
-
-    /// Whether some name that starts with `prefix` matches.
-    fn meets(&self, prefix: &str) -> bool {
-        match self {
-            Self::All => true,
-            Self::Prefix(own) => own.starts_with(prefix) || prefix.starts_with(own.as_str()),
-            Self::Exact(exact) => exact.starts_with(prefix),
         }
     }
 
@@ -147,9 +139,34 @@ impl Grant {
         self.read.sessions.iter().any(|pattern| pattern.matches(session))
     }
 
-    /// Whether some key under `prefix` is readable, so a list there can find any.
-    pub fn lists(&self, prefix: &str) -> bool {
-        self.read.keys.iter().any(|pattern| pattern.meets(prefix))
+    /// What a list under `prefix` may read: the key prefixes to list and the exact keys to
+    /// get. A range inside another is left out, and so is a key inside a range. So a list never
+    /// walks a key outside the scope, and every cursor it returns is readable. `None` when
+    /// every key is readable.
+    pub fn narrow(&self, prefix: &str) -> Option<(Vec<String>, Vec<String>)> {
+        let (mut ranges, mut keys) = (Vec::new(), Vec::new());
+        for pattern in &self.read.keys {
+            match pattern {
+                Pattern::All => return None,
+                Pattern::Prefix(own) if own.starts_with(prefix) => ranges.push(own.clone()),
+                Pattern::Prefix(own) if prefix.starts_with(own.as_str()) => {
+                    ranges.push(prefix.to_owned())
+                }
+                Pattern::Exact(key) if key.starts_with(prefix) => keys.push(key.clone()),
+                Pattern::Prefix(_) | Pattern::Exact(_) => {}
+            }
+        }
+        ranges.sort_unstable();
+        ranges.dedup();
+        let inside = |name: &str, ranges: &[String]| {
+            ranges.iter().any(|range| name != range && name.starts_with(range.as_str()))
+        };
+        let outer: Vec<String> =
+            ranges.iter().filter(|range| !inside(range, &ranges)).cloned().collect();
+        keys.retain(|key| !outer.iter().any(|range| key.starts_with(range.as_str())));
+        keys.sort_unstable();
+        keys.dedup();
+        Some((outer, keys))
     }
 
     /// Refuses what this token may not do on any body. Runs on the head, before the body is
@@ -283,6 +300,18 @@ impl Access {
     }
 }
 
+/// The engine skips what a token can't read inside its walks. So hidden records fill no page,
+/// and no cursor names one.
+impl View for Access {
+    fn key(&self, key: &str) -> bool {
+        self.reads_key(key)
+    }
+
+    fn session(&self, _: &str, session: &str) -> bool {
+        self.reads_session(session)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -316,20 +345,29 @@ mod tests {
     }
 
     #[test]
-    fn a_list_prefix_meets_a_pattern_from_either_side() {
-        let sandbox = grant(json!({"name": "s", "write": {"keys": ["sandbox/run-42/*", "x/y"]}}));
-        let sandbox = sandbox.unwrap();
-        for (prefix, want) in [
-            ("", true),
-            ("sandbox/", true),
-            ("sandbox/run-42/a/", true),
-            ("sandbox/run-43/", false),
-            ("user/", false),
-            ("x/", true),
-            ("x/yz", false),
-        ] {
-            assert_eq!(sandbox.lists(prefix), want, "{prefix:?}");
+    fn a_list_narrows_to_the_readable_ranges_and_keys() {
+        let keys = json!(["s/run-42/*", "s/*", "x/y", "s/run-42/z", "t/*", "t/a/*"]);
+        let grant = grant(json!({"name": "s", "read": {"keys": keys}})).unwrap();
+        let list = |ranges: &[&str], keys: &[&str]| {
+            let owned = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+            Some((owned(ranges), owned(keys)))
+        };
+        let cases = [
+            ("", list(&["s/", "t/"], &["x/y"])),
+            ("s/", list(&["s/"], &[])),
+            ("s/run-42/a/", list(&["s/run-42/a/"], &[])),
+            ("t/a", list(&["t/a"], &[])),
+            ("x/", list(&[], &["x/y"])),
+            ("x/y", list(&[], &["x/y"])),
+            ("user/", list(&[], &[])),
+        ];
+        for (prefix, want) in cases {
+            assert_eq!(grant.narrow(prefix), want, "{prefix:?}");
         }
+        let all = super::Grant::parse(
+            json!({"name": "a", "read": {"keys": ["s/*", "*"]}}).as_object().unwrap().clone(),
+        );
+        assert_eq!(all.unwrap().narrow("s/"), None, "every key is readable");
     }
 
     #[test]

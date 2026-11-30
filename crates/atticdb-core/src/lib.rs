@@ -36,6 +36,7 @@ pub use engine::{
     RecordPage, RecordQuery, Revision, Scope, SearchOrder, SearchPage, SearchQuery, SessionInfo,
     SessionPage, SessionQuery, StoredFact, Turn, Window, WindowQuery,
 };
+pub use engine::{Everything, View};
 #[cfg(feature = "sim")]
 pub use engine::{SimAppend, SimFact, SimForget};
 pub use error::{EngineError, ErrorKind};
