@@ -22,6 +22,8 @@ mod listen;
 mod mcp;
 mod portable;
 #[cfg(unix)]
+mod scope;
+#[cfg(unix)]
 mod setup;
 #[cfg(unix)]
 mod studio;

@@ -229,6 +229,25 @@ sleep 2; systemctl is-active atticdb               # must print: active
 
 Give each person their `<token>` through a password manager. Never send it in chat or email, or put it in a repo.
 
+### A team on 1 tenant
+
+A team shares 1 tenant. Keep its tenant token for yourself, the owner. Give each member a scoped token instead. It reads the whole tenant. It writes only that member's `user/<member>/` and the shared `repo/`, `team/` and `kb/`.
+Make a token as above for each member, then add 1 entry per member under `scoped_tokens`:
+
+```json
+{
+  "tenants": [{"name": "<team>", "token": "<owner token>"}],
+  "scoped_tokens": [
+    {"tenant": "<team>", "name": "<member>", "token": "<member token>",
+     "read": {"keys": ["*"], "sessions": ["*"]},
+     "write": {"keys": ["user/<member>/*", "repo/*", "team/*", "kb/*"], "sessions": ["*"]}}
+  ]
+}
+```
+
+Restart as above. Only the owner token can pause capture or forget a session or by LSN. [Scoped tokens](../crates/atticdb/README.md#scoped-tokens) has every field, a read-only token and a sandbox token.
+To revoke a member's token, delete their entry and restart. To rotate it, replace its `token` and restart.
+
 ## 6. Rotate a token
 
 1. Make a new token as in step 5.

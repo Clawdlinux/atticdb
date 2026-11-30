@@ -10,6 +10,7 @@
 //! tools: the 2 file tools read files on the wrong machine there.
 
 use crate::client::{session_arg, Client, DEFAULT_AGENT};
+use crate::scope::Access;
 use atticdb_core::Engine;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -68,9 +69,10 @@ impl std::fmt::Debug for Hosted {
 }
 
 impl Hosted {
-    /// A session that runs each tool call on `engine` as `tenant`, with fact writes guarded.
-    pub fn new(engine: Arc<Engine>, tenant: &str) -> Self {
-        let mut client = Client::local(engine, tenant.to_owned());
+    /// A session that runs each tool call on `engine` as `access`, with fact writes guarded.
+    /// A token's pinned agent replaces the one from `clientInfo.name`.
+    pub fn new(engine: Arc<Engine>, access: Access) -> Self {
+        let mut client = Client::local(engine, access);
         client.guard_facts();
         Self { adapter: Adapter::with_client(client, false, true) }
     }

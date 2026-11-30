@@ -1205,3 +1205,66 @@ fn pause_stops_capture_until_resume() {
         .collect();
     assert_eq!(flips, [(json!("cli"), json!(true)), (json!("cli"), json!(false))], "{history}");
 }
+
+/// Studio has no route of its own. With a scoped token, its owner powers reach owner-only
+/// routes and come back 403 `out_of_scope`: pause, and forget of a session. Edits stay in the
+/// token's scope, and reads are filtered as for any client.
+#[test]
+fn studio_with_a_scoped_token_has_no_owner_powers() {
+    use crate::support::{serve_scoped, sim_engine, team, ALICE, SANDBOX};
+    let dir = Dir::new();
+    let engine = sim_engine(&atticdb_tape::SimDisk::new(4), |_| {});
+    let running = serve_scoped(engine, &dir, &team());
+    let owner = |target: &str, body: &Value| {
+        let call =
+            running.vias[1].call(Some("localhost"), Some(TOKEN_A), "POST", target, Some(body));
+        assert_eq!(call.0, 200, "{target}: {}", call.1);
+        call.1
+    };
+    let plan = owner(
+        "/v1/facts/put",
+        &json!({"key": "team/plan", "content": "SECRET plan", "idem_key": "1"}),
+    );
+    owner(
+        "/v1/facts/put",
+        &json!({"key": "sandbox/run-42/in", "content": "the task", "idem_key": "2"}),
+    );
+    let url = format!("unix://{}", dir.0.join("a").display());
+    let home = dir.0.join("h");
+    std::fs::create_dir_all(&home).unwrap();
+    let idem = |n: u64| format!("{n:032x}");
+    let refused = |case: &str, result: &Value| {
+        let found = (&result["outcome"], &result["error"], &result["scope"]);
+        let want = (&json!("not_committed"), &json!("out_of_scope"), &json!("alice"));
+        assert_eq!(found, want, "{case}: {result}");
+    };
+
+    let alice = private_file(&dir, "alice", ALICE);
+    let flags = ["--no-open", "--url", &url, "--token-file", &alice, "--allow-forget"];
+    let studio = Studio::start(&home, &flags, &[]);
+    let pause = json!({"all": true, "paused": true, "idem_key": idem(1)});
+    refused("pause", &studio.pause("pause", &pause).json());
+    let session = json!({"agent": "copilot", "session": "app"});
+    let item = json!({"idem_key": idem(2), "session": session, "up_to_lsn": 1});
+    let forget = studio.forget("forget", &json!({"confirm": "hide", "forgets": [item]})).json();
+    refused("forget a session", &forget["results"][0]);
+    let edit = |key: &str, if_lsn: &Value, n: u64| {
+        let body = json!({"idem_key": idem(n), "key": key, "content": "edited", "if_lsn": if_lsn});
+        studio.edit(key, &body).json()
+    };
+    refused("edit bob's key", &edit("user/bob/style", &json!(0), 3));
+    let own = edit("team/plan", &plan["lsn"], 4);
+    assert_eq!(own["outcome"], "committed", "a team key: {own}");
+    drop(studio);
+
+    let sandbox = private_file(&dir, "sandbox", SANDBOX);
+    let flags = ["--no-open", "--url", &url, "--token-file", &sandbox];
+    let studio = Studio::start(&home, &flags, &[]);
+    for target in ["/api/v1/facts/list?prefix=", "/api/v1/search?q=plan", "/api/v1/records"] {
+        let reply = studio.get(target, true);
+        assert_eq!(reply.status, 200, "{target}: {}", reply.body);
+        assert!(!reply.body.contains("plan"), "{target}: {}", reply.body);
+    }
+    let list = studio.get("/api/v1/facts/list?prefix=", true).json();
+    assert_eq!(list["facts"][0]["content"], "the task", "{list}");
+}

@@ -1,5 +1,6 @@
 use atticdb::auth::Auth;
-use atticdb::config::{Tenant, Token};
+use atticdb::config::{ScopedToken, Tenant, Token};
+use atticdb::scope::Grant;
 use atticdb::serve::{self, Listeners, ServeConfig, Server};
 use atticdb_core::{Engine, EngineOptions};
 use atticdb_tape::{SimDisk, SystemClock, TapeOptions};
@@ -579,6 +580,59 @@ pub fn serve_watching(
     max_connections: usize,
     lock_path: Option<PathBuf>,
 ) -> Running {
+    start(engine, dir, max_connections, lock_path, &[])
+}
+
+/// [`serve`], with `entries` as the config's `scoped_tokens`.
+pub fn serve_scoped(engine: Arc<Engine>, dir: &Dir, entries: &[Value]) -> Running {
+    start(engine, dir, atticdb::serve::MAX_CONNECTIONS, None, entries)
+}
+
+/// Scoped tokens of tenant `a`, by [`team`].
+pub const ALICE: &str = "token-alice-0123456789abcdefghijklmnop";
+pub const BOB: &str = "token-bob-0123456789abcdefghijklmnopqrs";
+pub const READER: &str = "token-reader-0123456789abcdefghijklmn";
+pub const SANDBOX: &str = "token-sandbox-0123456789abcdefghijklm";
+pub const WIDE: &str = "token-wide-0123456789abcdefghijklmnopq";
+
+/// The roles of design 0013 on tenant `a`, as `scoped_tokens` entries. Members `alice` and
+/// `bob` read all and write `user/<me>/`, `repo/`, `team/` and `kb/`. `reader` reads all.
+/// `run-42` is a sandbox pinned to agent `sandbox`, session `run-42` and `sandbox/run-42/`.
+/// `wide` writes every key and session.
+pub fn team() -> Vec<Value> {
+    let member = |name: &str, token: &str| {
+        json!({"tenant": "a", "name": name, "token": token,
+               "read": {"keys": ["*"], "sessions": ["*"]},
+               "write": {"keys": [format!("user/{name}/*"), "repo/*", "team/*", "kb/*"],
+                         "sessions": ["*"]}})
+    };
+    vec![
+        member("alice", ALICE),
+        member("bob", BOB),
+        json!({"tenant": "a", "name": "reader", "token": READER,
+               "read": {"keys": ["*"], "sessions": ["*"]}}),
+        json!({"tenant": "a", "name": "run-42", "token": SANDBOX, "agent": "sandbox",
+               "write": {"keys": ["sandbox/run-42/*"], "sessions": ["run-42"]}}),
+        json!({"tenant": "a", "name": "wide", "token": WIDE,
+               "write": {"keys": ["*"], "sessions": ["*"]}}),
+    ]
+}
+
+/// 1 `scoped_tokens` entry, parsed as the config parses it.
+fn scoped(entry: &Value) -> ScopedToken {
+    let mut fields = entry.as_object().unwrap().clone();
+    let text = |value: Option<Value>| value.unwrap().as_str().unwrap().to_owned();
+    let (tenant, token) = (text(fields.remove("tenant")), text(fields.remove("token")));
+    ScopedToken { tenant, token: Token::new(token).unwrap(), grant: Grant::parse(fields).unwrap() }
+}
+
+fn start(
+    engine: Arc<Engine>,
+    dir: &Dir,
+    max_connections: usize,
+    lock_path: Option<PathBuf>,
+    entries: &[Value],
+) -> Running {
     let socket = dir.0.join("a");
     wait_unheard(&socket);
     let instance = atticdb::random_hex(16).unwrap();
@@ -591,7 +645,7 @@ pub fn serve_watching(
         unix: Some(atticdb::listen::install_unix(&socket, None, &instance).unwrap()),
     };
     let config = ServeConfig {
-        auth: Auth::new(&tenants),
+        auth: Auth::new(&tenants).with_scoped(&entries.iter().map(scoped).collect::<Vec<_>>()),
         instance: instance.clone(),
         exit_on_poison: false,
         max_connections,

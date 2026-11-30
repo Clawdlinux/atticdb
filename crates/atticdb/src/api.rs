@@ -11,10 +11,11 @@
 use crate::auth::{self, Auth};
 use crate::http::{Budget, Head, Response, Slots};
 use crate::pause;
+use crate::scope::Access;
 use atticdb_core::{
     forget::Selector, Appended, Engine, EngineError, ErrorKind, FactQuery, FactWritten, Forgotten,
     Health, Hit, NewFact, NewTurn, Record, RecordKind, RecordQuery, Revision, Role, Scope,
-    SearchOrder, SearchQuery, SessionQuery, StoredFact, Turn, WindowQuery,
+    SearchOrder, SearchQuery, SessionPage, SessionQuery, StoredFact, Turn, WindowQuery,
 };
 use atticdb_tape::{Error, Outcome};
 use serde_json::{json, Map, Value};
@@ -102,9 +103,10 @@ const ROUTES: [(&str, &str, Route); 16] = [
     ("POST", "/mcp", Route::Mcp),
 ];
 
-/// Checks a head before its body is read: `Host` on TCP, then the token. Returns the
-/// route and the tenant, which comes only from the token.
-pub fn check(auth: &Auth, head: &Head, tcp: bool) -> Result<(Route, Option<String>), Response> {
+/// Checks a head before its body is read: `Host` on TCP, the token, then whether the token's
+/// scope allows the route at all. Returns the route and the access, which comes only from the
+/// token.
+pub fn check(auth: &Auth, head: &Head, tcp: bool) -> Result<(Route, Option<Access>), Response> {
     if tcp && !head.header("host").is_some_and(loopback_host) {
         return Err(Response::error(403, "forbidden_host", None));
     }
@@ -117,11 +119,14 @@ pub fn check(auth: &Auth, head: &Head, tcp: bool) -> Result<(Route, Option<Strin
         (false, "GET", "/metrics") => return Ok((Route::Metrics, None)),
         _ => {}
     }
-    let tenant = auth.tenant(head).ok_or_else(auth::unauthorized)?.to_owned();
+    let access = auth.access(head).ok_or_else(auth::unauthorized)?;
     // `/v1/pause` has 2 methods, so a path alone doesn't pick the route.
     let path = ROUTES.iter().filter(|(_, path, _)| *path == head.path());
     match path.clone().find(|(method, ..)| *method == head.method) {
-        Some((_, _, route)) => Ok((*route, Some(tenant))),
+        Some((_, _, route)) => {
+            access.admit(*route)?;
+            Ok((*route, Some(access.clone())))
+        }
         None if path.count() > 0 => Err(Response::error(405, "method_not_allowed", None)),
         None => Err(Response::error(404, "not_found", None)),
     }
@@ -134,31 +139,36 @@ pub fn tenant_route(method: &str, path: &str) -> Option<Route> {
     found.map(|(_, _, route)| *route).filter(|route| !matches!(route, Route::Health | Route::Mcp))
 }
 
-/// Runs a tenant route's handler for `tenant`. `target` is the request target, query included.
+/// Runs a tenant route's handler as `access`. `target` is the request target, query included.
 pub fn dispatch(
     engine: &Engine,
-    tenant: &str,
+    access: &Access,
     route: Route,
     target: &str,
     body: Vec<u8>,
 ) -> Response {
+    // Again here, for the in-process transport behind `/mcp`, which skips `check`.
+    if let Err(refused) = access.admit(route) {
+        return refused;
+    }
+    let tenant = access.tenant.as_str();
     match route {
         Route::Health | Route::Stats | Route::Metrics | Route::Mcp => {
             unreachable!("not a tenant route")
         }
-        Route::Append => append(engine, tenant, body),
-        Route::Window => window(engine, tenant, target),
+        Route::Append => append(engine, access, body),
+        Route::Window => window(engine, access, target),
         Route::FactPut | Route::FactDelete => {
-            fact_write(engine, tenant, body, route == Route::FactDelete)
+            fact_write(engine, access, body, route == Route::FactDelete)
         }
         Route::FactGet | Route::FactHistory | Route::FactList => {
-            fact_read(engine, tenant, route, target)
+            fact_read(engine, access, route, target)
         }
-        Route::Search => search(engine, tenant, target),
-        Route::Sessions => sessions(engine, tenant, target),
-        Route::Records => records(engine, tenant, target),
-        Route::Forget => forget(engine, tenant, body),
-        Route::Export => export(engine, tenant, target),
+        Route::Search => search(engine, access, target),
+        Route::Sessions => sessions(engine, access, target),
+        Route::Records => records(engine, access, target),
+        Route::Forget => forget(engine, access, body),
+        Route::Export => export(engine, access, target),
         Route::PauseState => pause::state(engine, tenant),
         Route::PauseSet => pause::set(engine, tenant, body),
     }
@@ -410,8 +420,10 @@ pub(crate) fn busy() -> Response {
     Response::error(503, "busy", None)
 }
 
-/// `POST /v1/append`. The raw body is dropped once parsed.
-pub fn append(engine: &Engine, tenant: &str, body: Vec<u8>) -> Response {
+/// `POST /v1/append`. The raw body is dropped once parsed. A scoped token's session and agent
+/// are checked before the engine sees the turns.
+pub fn append(engine: &Engine, access: &Access, body: Vec<u8>) -> Response {
+    let tenant = access.tenant.as_str();
     let slot = PARSERS.take();
     let value: Result<Value, _> = serde_json::from_slice(&body);
     // The tape takes at most 1,024 records per batch. Reject more before encoding, which
@@ -422,7 +434,12 @@ pub fn append(engine: &Engine, tenant: &str, body: Vec<u8>) -> Response {
     let parsed = value.map_err(|_| "body must be JSON".to_owned()).and_then(parse_append);
     drop((slot, body));
     match parsed {
-        Ok((agent, session, key, turns)) => {
+        Ok((mut agent, session, key, turns)) => {
+            if let Some(grant) = &access.grant {
+                if let Err(refused) = grant.write_session(&session, &mut agent) {
+                    return refused;
+                }
+            }
             let scope = Scope { tenant: tenant.to_owned(), agent, session };
             let seen: Vec<(usize, u64)> =
                 turns.iter().map(|t| (t.content.len(), hash(&t.content))).collect();
@@ -491,17 +508,23 @@ fn idem_key(fields: &mut Map<String, Value>) -> Result<String, String> {
 }
 
 /// `POST /v1/facts/put` and `POST /v1/facts/delete`. The raw body is dropped once parsed.
-pub fn fact_write(engine: &Engine, tenant: &str, body: Vec<u8>, delete: bool) -> Response {
+pub fn fact_write(engine: &Engine, access: &Access, body: Vec<u8>, delete: bool) -> Response {
+    let tenant = access.tenant.as_str();
     let slot = PARSERS.take();
     let value = serde_json::from_slice(&body).map_err(|_| "body must be JSON".to_owned());
     let parsed = value.and_then(|value| parse_fact(value, delete));
     drop((slot, body));
-    let (fact, key, if_lsn) = match parsed {
+    let (mut fact, key, if_lsn) = match parsed {
         Ok(parsed) => parsed,
         Err(message) => return invalid(message),
     };
     if pause::reserved(&fact.key) {
         return pause::refuse_reserved();
+    }
+    if let Some(grant) = &access.grant {
+        if let Err(refused) = grant.write_key(&fact.key, &mut fact.agent) {
+            return refused;
+        }
     }
     let agent = fact.agent.clone();
     let mut refused = None;
@@ -520,8 +543,10 @@ pub fn fact_write(engine: &Engine, tenant: &str, body: Vec<u8>, delete: bool) ->
 }
 
 /// `POST /v1/forget`: hides a session, a fact key or listed LSNs of the token's tenant. The
-/// record is durable before the reply. The raw body is dropped once parsed.
-pub fn forget(engine: &Engine, tenant: &str, body: Vec<u8>) -> Response {
+/// record is durable before the reply. The raw body is dropped once parsed. A scoped token
+/// forgets only keys it may write.
+pub fn forget(engine: &Engine, access: &Access, body: Vec<u8>) -> Response {
+    let tenant = access.tenant.as_str();
     let slot = PARSERS.take();
     let value = serde_json::from_slice(&body).map_err(|_| "body must be JSON".to_owned());
     let parsed = value.and_then(parse_forget);
@@ -532,6 +557,9 @@ pub fn forget(engine: &Engine, tenant: &str, body: Vec<u8>) -> Response {
     };
     if matches!(&selector, Selector::FactKey(key) if pause::reserved(key)) {
         return pause::refuse_reserved();
+    }
+    if let Some(Err(refused)) = access.grant.as_ref().map(|grant| grant.forget(&selector)) {
+        return refused;
     }
     let result = engine.forget(tenant, selector, Some(&idem), up_to_lsn);
     let receipt = |forgotten: Forgotten| {
@@ -686,17 +714,20 @@ pub(crate) fn classify(kind: &ErrorKind) -> (u16, &'static str) {
 }
 
 /// `GET /v1/window?agent=&session=&last=N` or `...&since_seq=S&limit=N`, with an
-/// optional `max_bytes`. Turns are never cut.
-pub fn window(engine: &Engine, tenant: &str, target: &str) -> Response {
-    let (scope, query, max_bytes) = match parse_window(tenant, target) {
+/// optional `max_bytes`. Turns are never cut. A session a scoped token can't read is empty.
+pub fn window(engine: &Engine, access: &Access, target: &str) -> Response {
+    let (scope, query, max_bytes) = match parse_window(&access.tenant, target) {
         Ok(parsed) => parsed,
         Err(message) => {
             return Response::json(400, &json!({"error": "invalid_input", "message": message}))
         }
     };
+    let shown = access.reads_session(&scope.session);
     send(engine.window_budget(&scope, query, max_bytes), |window| {
-        let turns: Vec<_> = window.turns.into_iter().map(turn_json).collect();
-        json!({"truncated": window.truncated, "as_of_lsn": window.as_of_lsn, "turns": turns})
+        let turns = if shown { window.turns } else { Vec::new() };
+        let turns: Vec<_> = turns.into_iter().map(turn_json).collect();
+        let truncated = window.truncated && shown;
+        json!({"truncated": truncated, "as_of_lsn": window.as_of_lsn, "turns": turns})
     })
 }
 
@@ -728,8 +759,8 @@ pub(crate) fn hold(response: Response, wait: Duration) -> Response {
 
 /// `GET /v1/export?format=markdown`: 1 page of the tenant's markdown export. See
 /// [`crate::export`]. The body takes the send budget, as windows do.
-pub fn export(engine: &Engine, tenant: &str, target: &str) -> Response {
-    let response = crate::export::page(engine, tenant, target);
+pub fn export(engine: &Engine, access: &Access, target: &str) -> Response {
+    let response = crate::export::page(engine, access, target);
     if response.status != 200 {
         return response;
     }
@@ -738,8 +769,10 @@ pub fn export(engine: &Engine, tenant: &str, target: &str) -> Response {
 
 /// `GET /v1/facts/get?key=`, `GET /v1/facts/history?key=&max_bytes=&before=` and
 /// `GET /v1/facts/list?prefix=&after=&limit=&max_bytes=`. Pass history's `next` as `before`
-/// for older revisions.
-pub fn fact_read(engine: &Engine, tenant: &str, route: Route, target: &str) -> Response {
+/// for older revisions. A key a scoped token can't read is missing, with no history, and a
+/// list leaves such keys out.
+pub fn fact_read(engine: &Engine, access: &Access, route: Route, target: &str) -> Response {
+    let tenant = access.tenant.as_str();
     let answer = (|| {
         let (mut params, list) = (params(target)?, route == Route::FactList);
         let key = if list { None } else { params.remove("key") };
@@ -756,7 +789,12 @@ pub fn fact_read(engine: &Engine, tenant: &str, route: Route, target: &str) -> R
         let max_bytes =
             max_bytes.map_or(DEFAULT_WINDOW_BYTES, |bytes| cap(bytes, MAX_WINDOW_BYTES));
         let key = key.ok_or_else(|| "key is required".to_owned());
+        let hidden = key.as_ref().is_ok_and(|key| !access.reads_key(key));
         Ok(match route {
+            Route::FactGet if hidden => Response::json(200, &json!({"fact": null})),
+            Route::FactHistory if hidden => {
+                Response::json(200, &json!({"revisions": [], "truncated": false, "next": null}))
+            }
             Route::FactGet => {
                 send(engine.fact_get(tenant, &key?), |fact| json!({"fact": fact.map(fact_json)}))
             }
@@ -782,9 +820,13 @@ pub fn fact_read(engine: &Engine, tenant: &str, route: Route, target: &str) -> R
                 if prefix.len() > 1024 || after.as_ref().is_some_and(|after| after.len() > 1024) {
                     return Err("prefix and after are at most 1024 bytes".into());
                 }
+                if access.grant.as_ref().is_some_and(|grant| !grant.lists(&prefix)) {
+                    return Ok(Response::json(200, &json!({"facts": [], "next": null})));
+                }
                 let query = FactQuery { prefix, after, limit, max_bytes };
                 send(engine.fact_list(tenant, query), |page| {
-                    let facts: Vec<_> = page.facts.into_iter().map(fact_json).collect();
+                    let facts = page.facts.into_iter().filter(|fact| access.reads_key(&fact.key));
+                    let facts: Vec<_> = facts.map(fact_json).collect();
                     json!({"facts": facts, "next": page.next})
                 })
             }
@@ -797,8 +839,10 @@ pub fn fact_read(engine: &Engine, tenant: &str, route: Route, target: &str) -> R
 
 /// `GET /v1/search?q=&before=&limit=&max_bytes=&order=`. By default hits are newest first.
 /// Pass `next` as `before` for the next page. `order=relevance` ranks them, with no `next`.
-/// `order=hybrid` fuses that ranking with vector similarity, when a model is loaded.
-pub fn search(engine: &Engine, tenant: &str, target: &str) -> Response {
+/// `order=hybrid` fuses that ranking with vector similarity, when a model is loaded. Hits a
+/// scoped token can't read are left out, so a page can hold fewer than `limit`.
+pub fn search(engine: &Engine, access: &Access, target: &str) -> Response {
+    let tenant = access.tenant.as_str();
     let query = (|| {
         let mut params = params(target)?;
         let query = params.remove("q").filter(|q| !q.trim().is_empty());
@@ -820,7 +864,11 @@ pub fn search(engine: &Engine, tenant: &str, target: &str) -> Response {
     })();
     match query {
         Ok(query) => send(engine.search(tenant, query), |page| {
-            let hits: Vec<_> = page.hits.into_iter().map(hit_json).collect();
+            let hits = page.hits.into_iter().filter(|hit| match hit {
+                Hit::Turn { session, .. } => access.reads_session(session),
+                Hit::Fact(fact) => access.reads_key(&fact.key),
+            });
+            let hits: Vec<_> = hits.map(hit_json).collect();
             json!({"hits": hits, "next": page.next})
         }),
         Err(message) => Response::json(400, &json!({"error": "invalid_input", "message": message})),
@@ -858,8 +906,10 @@ fn hit_json(hit: Hit) -> Value {
 }
 
 /// `GET /v1/sessions?limit=&after_agent=&after_session=`. Sessions with a published turn, in
-/// byte order of agent, then session. Pass `next` as `after_agent` and `after_session`.
-pub fn sessions(engine: &Engine, tenant: &str, target: &str) -> Response {
+/// byte order of agent, then session. Pass `next` as `after_agent` and `after_session`. A
+/// scoped token sees only the sessions it reads, in its totals too.
+pub fn sessions(engine: &Engine, access: &Access, target: &str) -> Response {
+    let tenant = access.tenant.as_str();
     let query = (|| {
         let mut params = params(target)?;
         let limit = number(params.remove("limit"), "limit")?;
@@ -875,27 +925,33 @@ pub fn sessions(engine: &Engine, tenant: &str, target: &str) -> Response {
         Ok(SessionQuery { after, limit })
     })();
     match query {
-        Ok(query) => send(engine.sessions(tenant, query), |page| {
-            let sessions: Vec<_> = page
-                .sessions
-                .into_iter()
-                .map(|s| {
-                    json!({"agent": s.agent, "session": s.session, "turns": s.turns,
-                           "forgotten_up_to": s.forgotten_up_to})
-                })
-                .collect();
-            let next =
-                page.next.map(|(agent, session)| json!({"agent": agent, "session": session}));
-            let total = json!({"sessions": page.total_sessions, "turns": page.total_turns});
-            json!({"sessions": sessions, "next": next, "total": total, "as_of_lsn": page.as_of_lsn})
-        }),
+        Ok(query) => {
+            let keep = |_: &str, session: &str| access.reads_session(session);
+            send(engine.sessions_where(tenant, query, keep), sessions_json)
+        }
         Err(message) => Response::json(400, &json!({"error": "invalid_input", "message": message})),
     }
 }
 
+fn sessions_json(page: SessionPage) -> Value {
+    let sessions: Vec<_> = page
+        .sessions
+        .into_iter()
+        .map(|s| {
+            json!({"agent": s.agent, "session": s.session, "turns": s.turns,
+                   "forgotten_up_to": s.forgotten_up_to})
+        })
+        .collect();
+    let next = page.next.map(|(agent, session)| json!({"agent": agent, "session": session}));
+    let total = json!({"sessions": page.total_sessions, "turns": page.total_turns});
+    json!({"sessions": sessions, "next": next, "total": total, "as_of_lsn": page.as_of_lsn})
+}
+
 /// `GET /v1/records?before=&limit=&kind=&max_bytes=`. The tenant's turns and fact revisions,
-/// newest first, each as written. Pass `next` as `before` for the next page.
-pub fn records(engine: &Engine, tenant: &str, target: &str) -> Response {
+/// newest first, each as written. Pass `next` as `before` for the next page. Records a scoped
+/// token can't read are left out.
+pub fn records(engine: &Engine, access: &Access, target: &str) -> Response {
+    let tenant = access.tenant.as_str();
     let query = (|| {
         let mut params = params(target)?;
         let before = number(params.remove("before"), "before")?;
@@ -916,7 +972,11 @@ pub fn records(engine: &Engine, tenant: &str, target: &str) -> Response {
     })();
     match query {
         Ok(query) => send(engine.records(tenant, query), |page| {
-            let records: Vec<_> = page.records.into_iter().map(record_json).collect();
+            let records = page.records.into_iter().filter(|record| match record {
+                Record::Turn { session, .. } => access.reads_session(session),
+                Record::Fact { key, .. } => access.reads_key(key),
+            });
+            let records: Vec<_> = records.map(record_json).collect();
             json!({"records": records, "next": page.next})
         }),
         Err(message) => Response::json(400, &json!({"error": "invalid_input", "message": message})),

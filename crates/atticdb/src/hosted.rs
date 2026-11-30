@@ -7,6 +7,7 @@
 use crate::api;
 use crate::http::{Head, Response, Slots};
 use crate::mcp::{Hosted, VERSIONS};
+use crate::scope::Access;
 use atticdb_core::Engine;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -25,8 +26,8 @@ pub const SESSION_IDLE: Duration = Duration::from_secs(3600);
 /// from the store routes' parse slots, which a tool call inside a session takes too.
 static MCP_PARSERS: Slots = Slots::new(2);
 
-/// Sessions by id, each with its tenant and last use. A full store drops the least recently
-/// used session. Lookups scan at most [`MAX_SESSIONS`] entries.
+/// Sessions by id, each with its tenant, the scoped token's name and last use. A full store
+/// drops the least recently used session. Lookups scan at most [`MAX_SESSIONS`] entries.
 pub struct Sessions<T> {
     per_tenant: usize,
     total: usize,
@@ -36,6 +37,8 @@ pub struct Sessions<T> {
 
 struct Entry<T> {
     tenant: String,
+    /// The scoped token's name, or empty for the tenant's own token.
+    token: String,
     used: Instant,
     value: Arc<Mutex<T>>,
 }
@@ -56,9 +59,10 @@ impl<T> Sessions<T> {
         self.map.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Stores `value` for `tenant` under a new id: 32 random bytes in hex. Drops idle
-    /// sessions first, then the least recently used one of a full tenant or a full store.
-    pub fn insert(&self, tenant: &str, value: T, now: Instant) -> io::Result<String> {
+    /// Stores `value` for `tenant` and `token`, a scoped token's name or empty, under a new id:
+    /// 32 random bytes in hex. Drops idle sessions first, then the least recently used one of
+    /// a full tenant or a full store. The cap counts all of a tenant's tokens.
+    pub fn insert(&self, tenant: &str, token: &str, value: T, now: Instant) -> io::Result<String> {
         let id = crate::random_hex(32)?;
         let mut map = self.lock();
         map.retain(|_, entry| now.saturating_duration_since(entry.used) <= self.idle);
@@ -68,16 +72,18 @@ impl<T> Sessions<T> {
         if map.len() >= self.total {
             evict(&mut map, |_| true);
         }
-        let entry = Entry { tenant: tenant.to_owned(), used: now, value: Arc::new(value.into()) };
+        let (tenant, token) = (tenant.to_owned(), token.to_owned());
+        let entry = Entry { tenant, token, used: now, value: Arc::new(value.into()) };
         map.insert(id.clone(), entry);
         Ok(id)
     }
 
-    /// Session `id` of `tenant`. `None` when it's unknown, another tenant's, or idle past the
-    /// limit. A hit refreshes its last use.
-    pub fn get(&self, id: &str, tenant: &str, now: Instant) -> Option<Arc<Mutex<T>>> {
+    /// Session `id` of `tenant` and `token`. `None` when it's unknown, another tenant's or
+    /// another token's, or idle past the limit. A hit refreshes its last use.
+    pub fn get(&self, id: &str, tenant: &str, token: &str, now: Instant) -> Option<Arc<Mutex<T>>> {
         let mut map = self.lock();
-        let entry = map.get_mut(id).filter(|entry| entry.tenant == tenant)?;
+        let entry =
+            map.get_mut(id).filter(|entry| entry.tenant == tenant && entry.token == token)?;
         if now.saturating_duration_since(entry.used) > self.idle {
             map.remove(id);
             return None;
@@ -95,16 +101,17 @@ fn evict<T>(map: &mut HashMap<String, Entry<T>>, pick: impl Fn(&Entry<T>) -> boo
     }
 }
 
-/// Answers 1 `POST /mcp` for `tenant`. The checks run in order: `Origin`,
+/// Answers 1 `POST /mcp` as `access`. The checks run in order: `Origin`,
 /// `MCP-Protocol-Version`, the session, then the body. A message with a session id goes to
 /// that session, `initialize` included. Without one, only `initialize` is taken.
 pub fn mcp(
     sessions: &Sessions<Hosted>,
     engine: &Arc<Engine>,
-    tenant: &str,
+    access: &Access,
     head: &Head,
     body: &[u8],
 ) -> Response {
+    let (tenant, token) = (access.tenant.as_str(), access.token_name());
     // A DNS-rebinding page sends a web origin. Editors send none or their own scheme.
     let web = |origin: &[u8]| {
         let origin = origin.to_ascii_lowercase();
@@ -121,7 +128,8 @@ pub fn mcp(
     }
     let now = Instant::now();
     if let Some(id) = head.header("mcp-session-id") {
-        let found = std::str::from_utf8(id).ok().and_then(|id| sessions.get(id, tenant, now));
+        let found =
+            std::str::from_utf8(id).ok().and_then(|id| sessions.get(id, tenant, token, now));
         let Some(session) = found else {
             return rpc_error(404, -32001, "session not found");
         };
@@ -142,12 +150,12 @@ pub fn mcp(
     if message.get("method") != Some(&json!("initialize")) {
         return refuse(400, "missing Mcp-Session-Id");
     }
-    let mut session = Hosted::new(engine.clone(), tenant);
+    let mut session = Hosted::new(engine.clone(), access.clone());
     let reply = session.handle_value(message);
     if !reply.as_ref().is_some_and(|reply| reply.get("result").is_some()) {
         return answer(reply);
     }
-    match sessions.insert(tenant, session, now) {
+    match sessions.insert(tenant, token, session, now) {
         Ok(id) => Response { headers: vec![("Mcp-Session-Id", id)], ..answer(reply) },
         Err(error) => rpc_error(500, -32603, &crate::platform::no_random(error)),
     }
@@ -202,7 +210,7 @@ mod tests {
     }
 
     fn value(sessions: &Sessions<u32>, id: &str, tenant: &str, now: Instant) -> Option<u32> {
-        sessions.get(id, tenant, now).map(|value| *value.lock().unwrap())
+        sessions.get(id, tenant, "", now).map(|value| *value.lock().unwrap())
     }
 
     /// A fresh in-memory store.
@@ -222,7 +230,7 @@ mod tests {
         let post = |id: Option<&str>, message: Value| {
             let headers: Vec<_> = id.map(|id| ("mcp-session-id", id)).into_iter().collect();
             let head = Head::for_test("POST", "/mcp", &headers);
-            mcp(&sessions, &engine, "a", &head, message.to_string().as_bytes())
+            mcp(&sessions, &engine, &Access::owner("a"), &head, message.to_string().as_bytes())
         };
         let init =
             post(None, json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}));
@@ -251,15 +259,17 @@ mod tests {
     fn a_full_tenant_drops_its_least_recently_used_session() {
         let (sessions, now) =
             (Sessions::new(MAX_SESSIONS_PER_TENANT, MAX_SESSIONS, IDLE), Instant::now());
-        let other = sessions.insert("b", 99, now).unwrap();
+        let other = sessions.insert("b", "", 99, now).unwrap();
         let ids: Vec<String> = (0..64)
-            .map(|i| sessions.insert("a", i, now + Duration::from_millis(u64::from(i))).unwrap())
+            .map(|i| {
+                sessions.insert("a", "", i, now + Duration::from_millis(u64::from(i))).unwrap()
+            })
             .collect();
         assert!(ids.iter().all(|id| hex(id)), "{ids:?}");
         let later = now + Duration::from_secs(1);
         // Session 0 is used again, so session 1 is now the least recently used.
         assert_eq!(value(&sessions, &ids[0], "a", later), Some(0));
-        let new = sessions.insert("a", 64, later).unwrap();
+        let new = sessions.insert("a", "", 64, later).unwrap();
         assert_eq!(value(&sessions, &ids[1], "a", later), None, "evicted");
         assert_eq!(value(&sessions, &ids[0], "a", later), Some(0));
         assert_eq!(value(&sessions, &ids[2], "a", later), Some(2));
@@ -270,10 +280,10 @@ mod tests {
     #[test]
     fn the_total_cap_spans_tenants() {
         let (sessions, now) = (Sessions::new(64, 3, IDLE), Instant::now());
-        let a = sessions.insert("a", 1, now).unwrap();
-        let b = sessions.insert("b", 2, now + Duration::from_secs(1)).unwrap();
-        let c = sessions.insert("c", 3, now + Duration::from_secs(2)).unwrap();
-        let d = sessions.insert("d", 4, now + Duration::from_secs(3)).unwrap();
+        let a = sessions.insert("a", "", 1, now).unwrap();
+        let b = sessions.insert("b", "", 2, now + Duration::from_secs(1)).unwrap();
+        let c = sessions.insert("c", "", 3, now + Duration::from_secs(2)).unwrap();
+        let d = sessions.insert("d", "", 4, now + Duration::from_secs(3)).unwrap();
         let later = now + Duration::from_secs(4);
         assert_eq!(value(&sessions, &a, "a", later), None, "the oldest went");
         assert_eq!(value(&sessions, &b, "b", later), Some(2));
@@ -282,19 +292,24 @@ mod tests {
     }
 
     #[test]
-    fn another_tenant_gets_nothing() {
+    fn another_tenant_or_token_gets_nothing() {
         let (sessions, now) = (Sessions::new(64, 4096, IDLE), Instant::now());
-        let id = sessions.insert("a", 1, now).unwrap();
+        let id = sessions.insert("a", "", 1, now).unwrap();
         assert_eq!(value(&sessions, &id, "b", now), None);
         assert_eq!(value(&sessions, &id, "a", now), Some(1), "still there for its tenant");
         assert_eq!(value(&sessions, "unknown", "a", now), None);
+        let scoped = sessions.insert("a", "alice", 2, now).unwrap();
+        assert!(sessions.get(&id, "a", "alice", now).is_none(), "the owner's, for a scoped token");
+        assert_eq!(value(&sessions, &scoped, "a", now), None, "a scoped token's, for the owner");
+        assert!(sessions.get(&scoped, "a", "bob", now).is_none(), "another scoped token's");
+        assert!(sessions.get(&scoped, "a", "alice", now).is_some());
     }
 
     #[test]
     fn idle_sessions_expire_and_a_get_refreshes() {
         let (sessions, now) = (Sessions::new(64, 4096, IDLE), Instant::now());
         let (kept, idle) =
-            (sessions.insert("a", 1, now).unwrap(), sessions.insert("a", 2, now).unwrap());
+            (sessions.insert("a", "", 1, now).unwrap(), sessions.insert("a", "", 2, now).unwrap());
         let half = now + IDLE / 2;
         assert_eq!(value(&sessions, &kept, "a", half), Some(1));
         let past = now + IDLE + Duration::from_secs(1);
@@ -308,8 +323,9 @@ mod tests {
     fn a_busy_session_does_not_stall_other_tenants() {
         let engine = store();
         let sessions = Sessions::new(MAX_SESSIONS_PER_TENANT, MAX_SESSIONS, SESSION_IDLE);
-        let id = sessions.insert("a", Hosted::new(engine.clone(), "a"), Instant::now()).unwrap();
-        let session = sessions.get(&id, "a", Instant::now()).unwrap();
+        let session = Hosted::new(engine.clone(), Access::owner("a"));
+        let id = sessions.insert("a", "", session, Instant::now()).unwrap();
+        let session = sessions.get(&id, "a", "", Instant::now()).unwrap();
         // Stands in for a slow tool call on session `id`.
         let busy = session.lock().unwrap();
         let (sessions, engine) = (&sessions, &engine);
@@ -320,7 +336,7 @@ mod tests {
                     scope.spawn(move || {
                         let head = Head::for_test("POST", "/mcp", &[("mcp-session-id", id)]);
                         let ping = br#"{"jsonrpc": "2.0", "id": 1, "method": "ping"}"#;
-                        mcp(sessions, engine, "a", &head, ping).status
+                        mcp(sessions, engine, &Access::owner("a"), &head, ping).status
                     })
                 })
                 .collect();
@@ -330,7 +346,7 @@ mod tests {
             scope.spawn(move || {
                 let head = Head::for_test("POST", "/mcp", &[]);
                 let init = br#"{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}"#;
-                let _ = send.send(mcp(sessions, engine, "b", &head, init).status);
+                let _ = send.send(mcp(sessions, engine, &Access::owner("b"), &head, init).status);
             });
             let other = done.recv_timeout(Duration::from_secs(10));
             drop(busy);

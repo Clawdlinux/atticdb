@@ -12,6 +12,7 @@ use crate::config::{read_token_file, Config, Token};
 use crate::launch::{Launch, Url};
 use crate::outcome::{self, Attempt, Merge, Outcome};
 use crate::redact::{Counts, Redactor};
+use crate::scope::Access;
 use atticdb_core::Engine;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -104,8 +105,8 @@ impl Seen {
 enum Transport {
     /// HTTP to a server found or started by `launch`. Calls retry until `retry_deadline`.
     Http { token: Token, launch: Box<Launch>, retry_deadline: Duration },
-    /// The handlers `serve` would call, run in-process as `tenant`. Calls try once.
-    Local { engine: Arc<Engine>, tenant: String },
+    /// The handlers `serve` would call, run in-process as `access`. Calls try once.
+    Local { engine: Arc<Engine>, access: Access },
 }
 
 /// Runs one tool from a shell, with arguments from `--<name>` flags. Prints the tool's
@@ -316,6 +317,14 @@ impl HomeReader {
         let flags = HashMap::from([("--session".into(), session.into())]);
         let client = Client::open(flags, false, lookup)?;
         Ok(Self { client, deadline })
+    }
+
+    /// A reader of `session` that runs each call in-process on `engine` as `access`.
+    #[cfg(test)]
+    pub(crate) fn local(engine: Arc<Engine>, access: Access, session: &str) -> Self {
+        let mut client = Client::local(engine, access);
+        session.clone_into(&mut client.session);
+        Self { client, deadline: Instant::now() + Duration::from_secs(60) }
     }
 
     /// The session it reads, the repo it was opened for.
@@ -604,19 +613,26 @@ impl Client {
         })
     }
 
-    /// A client that runs each call in-process on `engine` as `tenant`, with agent `mcp` and
-    /// session `default`. Fact writes are not guarded until [`Client::guard_facts`].
-    pub(crate) fn local(engine: Arc<Engine>, tenant: String) -> Self {
+    /// A client that runs each call in-process on `engine` as `access`, with session
+    /// `default`. Its agent is the token's pinned one, else `mcp`. Fact writes are not guarded
+    /// until [`Client::guard_facts`].
+    pub(crate) fn local(engine: Arc<Engine>, access: Access) -> Self {
+        let pinned = access.grant.as_ref().and_then(|grant| grant.agent());
         Self {
-            agent: DEFAULT_AGENT.into(),
+            agent: pinned.unwrap_or(DEFAULT_AGENT).into(),
             session: "default".into(),
-            transport: Transport::Local { engine, tenant },
+            transport: Transport::Local { engine, access },
             seen: None,
         }
     }
 
-    /// Sets the agent that later calls write and read as.
+    /// Sets the agent that later calls write and read as. A token's pinned agent stays.
     pub(crate) fn set_agent(&mut self, agent: String) {
+        if let Transport::Local { access, .. } = &self.transport {
+            if access.grant.as_ref().is_some_and(|grant| grant.agent().is_some()) {
+                return;
+            }
+        }
         self.agent = agent;
     }
 
@@ -1111,11 +1127,11 @@ impl Client {
     ) -> Result<Value, (Attempt, String)> {
         let (token, launch) = match &mut self.transport {
             Transport::Http { token, launch, .. } => (token, launch),
-            Transport::Local { engine, tenant } => {
+            Transport::Local { engine, access } => {
                 let path = target.split_once('?').map_or(target, |(path, _)| path);
                 let route = crate::api::tenant_route(method, path);
                 let route = route.ok_or((Attempt::NotSent, format!("no route {method} {path}")))?;
-                let response = crate::api::dispatch(engine, tenant, route, target, body.to_vec());
+                let response = crate::api::dispatch(engine, access, route, target, body.to_vec());
                 return serde_json::from_slice(&response.body)
                     .map_err(|_| (Attempt::TransportError, "response is not JSON".into()));
             }
@@ -1590,7 +1606,7 @@ mod tests {
 
     /// A client with guarded fact writes on `engine` as tenant `a`.
     fn guarded_on(engine: Arc<Engine>) -> Client {
-        let mut client = Client::local(engine, "a".into());
+        let mut client = Client::local(engine, Access::owner("a"));
         client.guard_facts();
         client
     }

@@ -1660,7 +1660,7 @@ fn hosted_call(hosted: &mut atticdb::mcp::Hosted, name: &str, args: Value) -> Va
 
 /// A hosted session after `initialize` and `notifications/initialized`, as `name`.
 fn hosted_session(engine: &Arc<atticdb_core::Engine>, name: &str) -> atticdb::mcp::Hosted {
-    let mut hosted = atticdb::mcp::Hosted::new(engine.clone(), "a");
+    let mut hosted = atticdb::mcp::Hosted::new(engine.clone(), atticdb::scope::Access::owner("a"));
     let params = json!({"protocolVersion": "2025-06-18", "capabilities": {"roots": {}},
         "clientInfo": {"name": name, "version": "1"}});
     let reply = hosted_rpc(&mut hosted, 1, "initialize", params);
@@ -1674,7 +1674,7 @@ fn hosted_session(engine: &Arc<atticdb_core::Engine>, name: &str) -> atticdb::mc
 #[test]
 fn hosted_session_runs_the_same_tools() {
     let engine = support::sim_engine(&SimDisk::new(4), |_| {});
-    let mut hosted = atticdb::mcp::Hosted::new(engine.clone(), "a");
+    let mut hosted = atticdb::mcp::Hosted::new(engine.clone(), atticdb::scope::Access::owner("a"));
     let params = json!({"protocolVersion": "2025-06-18", "capabilities": {"roots": {}},
         "clientInfo": {"name": "Visual Studio Code", "version": "1"}});
     let reply = hosted_rpc(&mut hosted, 1, "initialize", params);

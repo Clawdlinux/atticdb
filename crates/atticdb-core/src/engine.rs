@@ -2195,6 +2195,18 @@ impl Engine {
     /// 1,000,000 sessions, a first page holds it about 25 to 30 ms. All figures are from
     /// release mode on an Apple M4.
     pub fn sessions(&self, tenant: &str, query: SessionQuery) -> Result<SessionPage> {
+        self.sessions_where(tenant, query, |_, _| true)
+    }
+
+    /// [`Engine::sessions`] over only the sessions `keep` takes by agent and session, totals
+    /// included. `keep` runs under the state lock, once per session of every tenant, so it
+    /// must be quick.
+    pub fn sessions_where(
+        &self,
+        tenant: &str,
+        query: SessionQuery,
+        keep: impl Fn(&str, &str) -> bool,
+    ) -> Result<SessionPage> {
         if query.limit == 0 {
             return Err(EngineError::rejected(ErrorKind::InvalidInput));
         }
@@ -2210,7 +2222,7 @@ impl Engine {
         let (mut smallest, mut more) = (BinaryHeap::new(), false);
         for (Key(owner, agent, session), entry) in &state.index.sessions {
             // `len` counts published turns. A session with only reserved ones is skipped.
-            if *owner != id || entry.len == 0 {
+            if *owner != id || entry.len == 0 || !keep(agent, session) {
                 continue;
             }
             page.total_sessions += 1;

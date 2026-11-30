@@ -537,6 +537,61 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use serde_json::{json, Value};
 
+    /// The block a scoped token reads holds only its scope: no rule, fact, note or session
+    /// name from outside. The same store read by the owner shows them all.
+    #[test]
+    fn the_block_shows_only_a_scoped_tokens_scope() {
+        use crate::api::{dispatch, Route};
+        use crate::client::{HomeReader, DEFAULT_AGENT};
+        use crate::scope::{Access, Grant};
+        use atticdb_core::{Engine, EngineOptions};
+        use atticdb_tape::{SimDisk, SystemClock};
+        use std::sync::Arc;
+        let disk = Arc::new(SimDisk::new(4));
+        let opened = Engine::open_with(disk, Arc::new(SystemClock), "db", EngineOptions::default());
+        let engine = Arc::new(opened.unwrap());
+        let owner = Access::owner("a");
+        let write = |route: Route, body: Value| {
+            let response = dispatch(&engine, &owner, route, "", body.to_string().into_bytes());
+            assert_eq!(response.status, 200, "{body}");
+        };
+        for (key, content) in [
+            ("user/style", "SECRET user rule"),
+            ("repo/myrepo/deploy", "SECRET repo fact"),
+            ("repo/myrepo/sandbox/goal", "the sandbox goal"),
+        ] {
+            write(Route::FactPut, json!({"key": key, "content": content, "idem_key": key}));
+        }
+        for (session, content) in [("myrepo", "a visible note"), ("secret-repo", "SECRET note")] {
+            write(
+                Route::Append,
+                json!({"agent": DEFAULT_AGENT, "session": session, "idem_key": session,
+                       "turns": [{"role": "user", "content": content}]}),
+            );
+        }
+        let fields = json!({"name": "run-1",
+            "write": {"keys": ["repo/myrepo/sandbox/*"], "sessions": ["myrepo"]}});
+        let grant = Grant::parse(fields.as_object().unwrap().clone()).unwrap();
+        let sandbox = Access { tenant: "a".into(), grant: Some(Arc::new(grant)) };
+        let lookup = crate::home::Lookup::home(std::env::temp_dir().join("atticdb-no-home"));
+        let block = |access: Access| {
+            let home = HomeReader::local(engine.clone(), access, "myrepo");
+            super::block_in(home, &lookup).unwrap().unwrap()
+        };
+        let scoped = block(sandbox);
+        assert!(
+            scoped.contains("the sandbox goal") && scoped.contains("a visible note"),
+            "{scoped}"
+        );
+        for word in ["SECRET", "user/style", "repo/myrepo/deploy", "secret-repo"] {
+            assert!(!scoped.contains(word), "{word} in {scoped}");
+        }
+        let full = block(owner.clone());
+        for word in ["SECRET user rule", "SECRET repo fact", "secret-repo"] {
+            assert!(full.contains(word), "the owner sees {word}: {full}");
+        }
+    }
+
     /// A window of turns at these commit times, from seq `first`. Those in `forgotten` are
     /// placeholders.
     fn window(times: &[u64], truncated: bool, forgotten: &[u64], first: u64) -> Value {
