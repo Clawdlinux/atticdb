@@ -954,7 +954,7 @@ function pauseButton(target, on, label, status) {
 async function appsScreen(main) {
   const id = renderId;
   const finding = titleRow(main, 'Apps');
-  const toolbar = h('div', { class: 'toolbar', hidden: true });
+  const toolbar = h('div', { class: 'toolbar' });
   const status = h('p', { class: 'forget-status', role: 'status' });
   const table = card('Capture by app', h('span', { class: 'card-note' }));
   const strip = h('div', { class: 'agents', role: 'group', 'aria-label': 'Show one app' });
