@@ -7,13 +7,13 @@
 //! with the body unread.
 
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// A byte stream with timeouts, implemented for TCP and Unix sockets.
@@ -544,21 +544,106 @@ pub(crate) fn owned(headers: &[(&'static str, &str)]) -> Vec<(&'static str, Stri
     headers.iter().map(|(name, value)| (*name, (*value).to_owned())).collect()
 }
 
-/// A shared limit on what is in flight, such as parses or response bytes. A taker waits
+/// A count of things in flight that all cost the same, such as JSON parses. A taker waits
+/// for a free slot. There is no queue: any taker that runs while a slot is free takes it.
+/// Equal takes can't starve a larger one, so first come, first served buys nothing here.
+/// A queue made a freed slot sit idle until the oldest waiter got a CPU (#283).
+pub(crate) struct Slots {
+    count: Mutex<Count>,
+    freed: Condvar,
+    limit: usize,
+}
+
+struct Count {
+    used: usize,
+    waiting: usize,
+    /// Wakeups signalled so far.
+    #[cfg(test)]
+    woken: usize,
+}
+
+/// A slot of [`Slots`], given back on drop.
+pub(crate) struct Slot(&'static Slots);
+
+impl Slots {
+    pub(crate) const fn new(limit: usize) -> Self {
+        let count = Count {
+            used: 0,
+            waiting: 0,
+            #[cfg(test)]
+            woken: 0,
+        };
+        Self { count: Mutex::new(count), freed: Condvar::new(), limit }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Count> {
+        self.count.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes a slot, waiting as long as it takes.
+    pub(crate) fn take(&'static self) -> Slot {
+        let mut count = self.lock();
+        while count.used >= self.limit {
+            count.waiting += 1;
+            count = self.freed.wait(count).unwrap_or_else(PoisonError::into_inner);
+            count.waiting -= 1;
+        }
+        count.used += 1;
+        Slot(self)
+    }
+
+    /// How many takes are waiting.
+    #[cfg(all(test, unix))]
+    fn waiting(&self) -> usize {
+        self.lock().waiting
+    }
+
+    /// How many wakeups these slots have signalled.
+    #[cfg(all(test, unix))]
+    fn woken(&self) -> usize {
+        self.lock().woken
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut count = self.0.lock();
+        count.used -= 1;
+        // Every waiter wants the same 1 slot, so 1 wakeup is enough. One that loses the
+        // slot to a running taker waits again, and that taker's drop wakes the next.
+        if count.waiting > 0 {
+            #[cfg(test)]
+            {
+                count.woken += 1;
+            }
+            self.0.freed.notify_one();
+        }
+    }
+}
+
+/// A shared limit on what is in flight, such as response bytes. A taker waits
 /// for room. One that exceeds the whole limit goes alone, when nothing else is held.
 /// Takers go first come, first served: a take that fits still waits behind an older waiter.
 /// So a waiter is held up only by what was taken before it, never by later takes.
+/// Each waiter has its own condvar, so a free or a take wakes only the oldest waiter, and
+/// only once it fits. A take with no one waiting never queues.
 pub(crate) struct Budget {
     queue: Mutex<Queue>,
-    freed: Condvar,
     limit: usize,
 }
 
 struct Queue {
     used: usize,
-    next: u64,
-    /// Tickets of takes still waiting. The oldest goes next.
-    waiting: BTreeSet<u64>,
+    /// Takes still waiting, oldest first.
+    waiting: VecDeque<Waiter>,
+    /// Wakeups signalled so far.
+    #[cfg(test)]
+    woken: usize,
+}
+
+struct Waiter {
+    amount: usize,
+    wake: Arc<Condvar>,
 }
 
 /// A share of a [`Budget`], given back on drop.
@@ -566,34 +651,74 @@ pub(crate) struct Held(&'static Budget, usize);
 
 impl Budget {
     pub(crate) const fn new(limit: usize) -> Self {
-        let queue = Queue { used: 0, next: 0, waiting: BTreeSet::new() };
-        Self { queue: Mutex::new(queue), freed: Condvar::new(), limit }
+        let queue = Queue {
+            used: 0,
+            waiting: VecDeque::new(),
+            #[cfg(test)]
+            woken: 0,
+        };
+        Self { queue: Mutex::new(queue), limit }
     }
 
     fn lock(&self) -> MutexGuard<'_, Queue> {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn fits(&self, queue: &Queue, amount: usize) -> bool {
+        queue.used == 0 || queue.used.saturating_add(amount) <= self.limit
+    }
+
+    /// Wakes the oldest waiter if it fits now.
+    fn wake_next(&self, queue: &mut Queue) {
+        let Some(next) = queue.waiting.front() else { return };
+        if self.fits(queue, next.amount) {
+            next.wake.notify_one();
+            #[cfg(test)]
+            {
+                queue.woken += 1;
+            }
+        }
+    }
+
     /// Takes `amount`, waiting up to `wait` for room and for every older take. `None` when
     /// the wait runs out. A take that gives up leaves no gap in the queue.
     pub(crate) fn take(&'static self, amount: usize, wait: Duration) -> Option<Held> {
         let mut queue = self.lock();
-        let ticket = queue.next;
-        queue.next += 1;
-        queue.waiting.insert(ticket);
-        let blocked = |queue: &mut Queue| {
-            let full = queue.used > 0 && queue.used.saturating_add(amount) > self.limit;
-            full || queue.waiting.first() != Some(&ticket)
-        };
-        let waited = self.freed.wait_timeout_while(queue, wait, blocked);
-        let (mut queue, waited) = waited.unwrap_or_else(PoisonError::into_inner);
-        queue.waiting.remove(&ticket);
-        // The next ticket is now the oldest, and may fit.
-        self.freed.notify_all();
-        if waited.timed_out() {
-            return None;
+        if queue.waiting.is_empty() && self.fits(&queue, amount) {
+            queue.used += amount;
+            return Some(Held(self, amount));
         }
+        // `None` waits with no time limit, as for `Duration::MAX`.
+        let deadline = Instant::now().checked_add(wait);
+        let wake = Arc::new(Condvar::new());
+        queue.waiting.push_back(Waiter { amount, wake: wake.clone() });
+        let mine = |waiter: &Waiter| Arc::ptr_eq(&waiter.wake, &wake);
+        loop {
+            if queue.waiting.front().is_some_and(mine) && self.fits(&queue, amount) {
+                break;
+            }
+            let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            queue = match left {
+                None => wake.wait(queue).unwrap_or_else(PoisonError::into_inner),
+                Some(left) if !left.is_zero() => {
+                    wake.wait_timeout(queue, left).unwrap_or_else(PoisonError::into_inner).0
+                }
+                Some(_) => {
+                    // Only its owner removes a waiter, so it's still queued.
+                    if let Some(at) = queue.waiting.iter().position(mine) {
+                        queue.waiting.remove(at);
+                        if at == 0 {
+                            self.wake_next(&mut queue);
+                        }
+                    }
+                    return None;
+                }
+            };
+        }
+        queue.waiting.pop_front();
         queue.used += amount;
+        // A large free may leave room for the next waiter too.
+        self.wake_next(&mut queue);
         Some(Held(self, amount))
     }
 
@@ -602,12 +727,19 @@ impl Budget {
     fn waiting(&self) -> usize {
         self.lock().waiting.len()
     }
+
+    /// How many wakeups this budget has signalled.
+    #[cfg(all(test, unix))]
+    fn woken(&self) -> usize {
+        self.lock().woken
+    }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        self.0.lock().used -= self.1;
-        self.0.freed.notify_all();
+        let mut queue = self.0.lock();
+        queue.used -= self.1;
+        self.0.wake_next(&mut queue);
     }
 }
 
@@ -1043,6 +1175,88 @@ mod tests {
         let big = big.join().unwrap();
         assert!(big.is_some(), "the older waiter got room first");
         assert!(BUDGET.take(2, short).is_some(), "the timed-out 4 left no gap in the queue");
+        drop(big);
+
+        // A head that gives up wakes the next waiter, which fits.
+        let held = BUDGET.take(6, short).unwrap();
+        // The 8 waits long enough for the 4 to queue behind it, even on a loaded machine.
+        let big = thread::spawn(|| BUDGET.take(8, Duration::from_secs(1)));
+        while BUDGET.waiting() == 0 {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let small = thread::spawn(|| BUDGET.take(4, Duration::from_secs(10)).is_some());
+        let deadline = Instant::now() + Duration::from_millis(900);
+        while BUDGET.waiting() < 2 {
+            assert!(Instant::now() < deadline, "the 4 queued behind the 8 in time");
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(big.join().unwrap().is_none(), "8 never fits beside 6");
+        assert!(small.join().unwrap(), "the 4 behind it went once it gave up");
+        drop(held);
+
+        // A free big enough for several waiters lets each of them in.
+        let all = BUDGET.take(10, short).unwrap();
+        let waiters: Vec<_> = (0..3)
+            .map(|i| {
+                let waiter = thread::spawn(|| BUDGET.take(3, Duration::from_secs(10)).is_some());
+                while BUDGET.waiting() <= i {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                waiter
+            })
+            .collect();
+        drop(all);
+        assert!(waiters.into_iter().all(|waiter| waiter.join().unwrap()), "3 x 3 fit in 10");
+
+        // Each free wakes only the waiter that goes next, not every waiter (#283).
+        static ONE: Budget = Budget::new(1);
+        let held = ONE.take(1, short).unwrap();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let waiters: Vec<_> = (0..8)
+            .map(|i| {
+                let order = order.clone();
+                let waiter = thread::spawn(move || {
+                    let held = ONE.take(1, Duration::from_secs(10));
+                    order.lock().unwrap().push(i);
+                    held.is_some()
+                });
+                while ONE.waiting() <= i {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                waiter
+            })
+            .collect();
+        drop(held);
+        assert!(waiters.into_iter().all(|waiter| waiter.join().unwrap()), "every waiter");
+        assert_eq!(*order.lock().unwrap(), (0..8).collect::<Vec<_>>(), "first come, first served");
+        assert_eq!(ONE.woken(), 8, "1 wakeup per handoff");
+    }
+
+    /// Parse slots have no queue, and a free wakes 1 waiter. Waking every waiter, then
+    /// letting only the oldest in, cut 32 writers' acks/s 8x (#283).
+    #[test]
+    fn parse_slots_wake_one_waiter_per_free() {
+        static SLOTS: Slots = Slots::new(2);
+        let held = SLOTS.take();
+        let first = SLOTS.take();
+        let waiters: Vec<_> = (0..8)
+            .map(|i| {
+                let waiter = thread::spawn(|| drop(SLOTS.take()));
+                while SLOTS.waiting() <= i {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                waiter
+            })
+            .collect();
+        drop(first);
+        for waiter in waiters {
+            waiter.join().unwrap();
+        }
+        assert_eq!(SLOTS.woken(), 8, "1 wakeup per free with someone waiting");
+        drop(held);
+        let both = (SLOTS.take(), SLOTS.take());
+        assert_eq!((SLOTS.waiting(), SLOTS.woken()), (0, 8), "free slots go without a wait");
+        drop(both);
     }
 
     fn vocabulary() -> impl Strategy<Value = Vec<u8>> {
