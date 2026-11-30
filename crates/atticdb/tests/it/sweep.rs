@@ -1,9 +1,11 @@
 use crate::support::{self, Dir, Process};
 use std::fs::File;
+use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Set in the child that [`sweep_runs_on_the_test_dir`] starts.
@@ -168,4 +170,65 @@ fn sweep_runs_on_the_test_dir() {
     assert!(unmarked.exists(), "a folder with no marker stays");
     let names: Vec<_> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(names.len(), 2, "the child removed its own folder: {names:?}");
+}
+
+/// Sets its flag on drop, also when a test fails, so helper threads stop.
+struct Stop<'a>(&'a AtomicBool);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// [`support::kill_holder`] signals only an `atticdb serve` on that folder. A test that stands
+/// in for a server writes its own pid to `LOCK`. A child that another thread is spawning holds
+/// a copy of every open file until it execs. So the lock may still be held just after the test
+/// drops it, and the helper read this process's pid and killed the test binary. A held `LOCK`
+/// that names another process, which serves nothing, is never signaled either. A real server
+/// still stops.
+#[test]
+fn kill_holder_signals_only_the_folders_server() {
+    let dir = Dir::new();
+    support::init_config(&dir);
+    let data = dir.0.join("data");
+    std::fs::DirBuilder::new().mode(0o700).create(&data).unwrap();
+    let mut sleep = Sleep::start();
+    let stand_in = |pid: u32| {
+        let mut lock = File::create(data.join("LOCK")).unwrap();
+        // A child spawned in between may still hold the last lock for a moment.
+        lock.lock().unwrap();
+        writeln!(lock, "pid={pid} instance=X tcp=none").unwrap();
+        lock
+    };
+    for pid in [std::process::id(), sleep.0.id()] {
+        let lock = stand_in(pid);
+        assert_eq!(support::kill_lock_pid(&data), None, "pid {pid} is not signaled");
+        drop(lock);
+    }
+    assert!(sleep.0.try_wait().unwrap().is_none(), "the sleep is not signaled");
+
+    // Other threads spawn while this one drops its lock and stops the holder, as in CI.
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let _stop = Stop(&stop);
+        for _ in 0..2 {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    let mut child = Command::new("true");
+                    child.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+                    child.status().unwrap();
+                }
+            });
+        }
+        for _ in 0..1000 {
+            drop(stand_in(std::process::id()));
+            assert!(support::kill_holder(&data), "the lock is let go");
+        }
+    });
+
+    let mut server = serve(&dir.0, &data);
+    assert!(support::kill_holder(&data), "the server stops");
+    let (status, output) = server.wait();
+    assert_eq!(status.signal(), Some(9), "{output}");
 }

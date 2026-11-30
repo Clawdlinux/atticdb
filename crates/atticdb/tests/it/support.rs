@@ -855,10 +855,11 @@ pub fn locked(data: &Path) -> bool {
     File::open(data.join("LOCK")).is_ok_and(|file| file.try_lock().is_err())
 }
 
-/// Sends SIGKILL to the pid in `data`'s `LOCK`. Returns the pid if the signal was sent.
+/// Sends SIGKILL to the pid in `data`'s `LOCK`, only when [`serves`] confirms it. Returns the
+/// pid if the signal was sent. `LOCK` may name another process: a test that stands in for a
+/// server writes its own pid there. A server also takes the lock before it writes its pid.
 pub fn kill_lock_pid(data: &Path) -> Option<i32> {
-    let lock = std::fs::read_to_string(data.join("LOCK")).ok()?;
-    let pid = lock.strip_prefix("pid=")?.split(' ').next()?.parse().ok()?;
+    let pid = lock_pid(data).filter(|pid| serves(*pid, data))?;
     let target = rustix::process::Pid::from_raw(pid)?;
     rustix::process::kill_process(target, rustix::process::Signal::KILL).ok()?;
     Some(pid)
@@ -866,15 +867,14 @@ pub fn kill_lock_pid(data: &Path) -> Option<i32> {
 
 /// Kills the server holding `data`'s lock, found through `LOCK`, and waits until the
 /// lock is free. Auto-started servers outlive their adapters, so tests stop them here.
+/// It tries again while the lock is held, since `LOCK` may not name the server yet.
 pub fn kill_holder(data: &Path) -> bool {
-    if locked(data) {
-        kill_lock_pid(data);
-    }
     let deadline = Instant::now() + Duration::from_secs(10);
     while locked(data) {
         if Instant::now() > deadline {
             return false;
         }
+        kill_lock_pid(data);
         std::thread::sleep(Duration::from_millis(10));
     }
     true
@@ -886,8 +886,12 @@ fn lock_pid(data: &Path) -> Option<i32> {
     lock.strip_prefix("pid=")?.split(' ').next()?.parse().ok()
 }
 
-/// Whether `pid`'s command line runs `atticdb serve` on the data directory `data`.
+/// Whether `pid`'s command line runs `atticdb serve` on the data directory `data`. Never this
+/// process.
 fn serves(pid: i32, data: &Path) -> bool {
+    if u32::try_from(pid).is_ok_and(|pid| pid == std::process::id()) {
+        return false;
+    }
     let out = Command::new("/bin/ps").args(["-o", "command=", "-p", &pid.to_string()]).output();
     out.is_ok_and(|out| {
         let line = String::from_utf8_lossy(&out.stdout);
