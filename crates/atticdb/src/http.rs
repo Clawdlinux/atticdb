@@ -1179,12 +1179,15 @@ mod tests {
 
         // A head that gives up wakes the next waiter, which fits.
         let held = BUDGET.take(6, short).unwrap();
-        let big = thread::spawn(|| BUDGET.take(8, Duration::from_millis(200)));
+        // The 8 waits long enough for the 4 to queue behind it, even on a loaded machine.
+        let big = thread::spawn(|| BUDGET.take(8, Duration::from_secs(1)));
         while BUDGET.waiting() == 0 {
             thread::sleep(Duration::from_millis(1));
         }
         let small = thread::spawn(|| BUDGET.take(4, Duration::from_secs(10)).is_some());
+        let deadline = Instant::now() + Duration::from_millis(900);
         while BUDGET.waiting() < 2 {
+            assert!(Instant::now() < deadline, "the 4 queued behind the 8 in time");
             thread::sleep(Duration::from_millis(1));
         }
         assert!(big.join().unwrap().is_none(), "8 never fits beside 6");
