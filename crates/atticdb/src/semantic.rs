@@ -9,6 +9,8 @@
 //! digests. [`StaticModel::load`] checks them again, so a store's index always names the
 //! exact weights it was built with.
 
+mod unicode;
+
 use atticdb_core::Embedder;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -260,10 +262,9 @@ fn split(text: &str, max_chars: usize, mut each: impl FnMut(&str) -> bool) {
 }
 
 /// BERT's normalizer for 1 char, into `out`. It drops control chars and maps whitespace to a
-/// space. It spaces out CJK ideographs, splits Hangul syllables into jamo, lowercases, and
-/// strips accents as NFD would. Without Unicode tables, accents are stripped from Latin,
-/// Greek and Cyrillic letters. Combining marks are dropped in the blocks of [`combining`].
-/// Rarer marks stay, as do some format chars.
+/// space. It spaces out CJK ideographs and splits Hangul syllables into jamo. It strips
+/// accents as NFD does, then lowercases. Nonspacing marks are dropped. The tables come from
+/// Unicode 16, so only chars newer than that, and some format chars, can differ from BERT.
 fn normalize(c: char, out: &mut Vec<char>) {
     if c == '\0' || c == '\u{fffd}' || control(c) || combining(c) {
         return;
@@ -275,7 +276,8 @@ fn normalize(c: char, out: &mut Vec<char>) {
     } else if let Some(jamo) = hangul(c) {
         out.extend(jamo.into_iter().flatten());
     } else {
-        out.extend(c.to_lowercase().filter(|&c| !combining(c)).map(strip_accent));
+        let lower = strip_accent(c).to_lowercase();
+        out.extend(lower.filter(|&c| !combining(c)).map(strip_accent));
     }
 }
 
@@ -288,91 +290,17 @@ fn hangul(c: char) -> Option<[Option<char>; 3]> {
     Some([jamo(0x1100, syllable / 588), jamo(0x1161, syllable % 588 / 28), trailing])
 }
 
-/// Nonspacing marks that NFD leaves or splits off, which BERT drops: the combining
-/// diacritics, and those of Cyrillic, Hebrew, Arabic and Devanagari. Taken from Unicode 16.
+/// A nonspacing mark (general category Mn), which BERT drops after NFD.
 fn combining(c: char) -> bool {
-    matches!(c,
-        '\u{300}'..='\u{36f}'
-        | '\u{483}'..='\u{487}'
-        | '\u{591}'..='\u{5bd}'
-        | '\u{5bf}'
-        | '\u{5c1}'..='\u{5c2}'
-        | '\u{5c4}'..='\u{5c5}'
-        | '\u{5c7}'
-        | '\u{610}'..='\u{61a}'
-        | '\u{64b}'..='\u{65f}'
-        | '\u{670}'
-        | '\u{6d6}'..='\u{6dc}'
-        | '\u{6df}'..='\u{6e4}'
-        | '\u{6e7}'..='\u{6e8}'
-        | '\u{6ea}'..='\u{6ed}'
-        | '\u{900}'..='\u{902}'
-        | '\u{93a}'
-        | '\u{93c}'
-        | '\u{941}'..='\u{948}'
-        | '\u{94d}'
-        | '\u{951}'..='\u{957}'
-        | '\u{962}'..='\u{963}')
+    let at = unicode::MARKS.partition_point(|&(_, last)| last < c);
+    unicode::MARKS.get(at).is_some_and(|&(first, _)| first <= c)
 }
 
-/// A lowercase letter without its accents: the base char of its NFD form, when that is 1
-/// char plus nonspacing marks. Generated from Unicode 16 for U+00C0 to U+04FF.
+/// The base char of `c`'s NFD form, when that is 1 char plus nonspacing marks. Else `c`.
 fn strip_accent(c: char) -> char {
-    match c {
-        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' | 'ǎ' | 'ǟ' | 'ǡ' | 'ǻ' | 'ȁ' | 'ȃ'
-        | 'ȧ' => 'a',
-        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
-        'ď' => 'd',
-        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' | 'ȅ' | 'ȇ' | 'ȩ' => 'e',
-        'ĝ' | 'ğ' | 'ġ' | 'ģ' | 'ǧ' | 'ǵ' => 'g',
-        'ĥ' | 'ȟ' => 'h',
-        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ǐ' | 'ȉ' | 'ȋ' => 'i',
-        'ĵ' | 'ǰ' => 'j',
-        'ķ' | 'ǩ' => 'k',
-        'ĺ' | 'ļ' | 'ľ' => 'l',
-        'ñ' | 'ń' | 'ņ' | 'ň' | 'ǹ' => 'n',
-        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ō' | 'ŏ' | 'ő' | 'ơ' | 'ǒ' | 'ǫ' | 'ǭ' | 'ȍ' | 'ȏ' | 'ȫ'
-        | 'ȭ' | 'ȯ' | 'ȱ' => 'o',
-        'ŕ' | 'ŗ' | 'ř' | 'ȑ' | 'ȓ' => 'r',
-        'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => 's',
-        'ţ' | 'ť' | 'ț' => 't',
-        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' | 'ư' | 'ǔ' | 'ǖ' | 'ǘ' | 'ǚ'
-        | 'ǜ' | 'ȕ' | 'ȗ' => 'u',
-        'ŵ' => 'w',
-        'ý' | 'ÿ' | 'ŷ' | 'ȳ' => 'y',
-        'ź' | 'ż' | 'ž' => 'z',
-        'ǣ' | 'ǽ' => 'æ',
-        'ǿ' => 'ø',
-        'ǯ' => 'ʒ',
-        '\u{374}' => '\u{2b9}',
-        '\u{37e}' => ';',
-        '\u{385}' => '\u{a8}',
-        '\u{387}' => '\u{b7}',
-        'ά' => 'α',
-        'έ' => 'ε',
-        'ή' => 'η',
-        'ΐ' | 'ί' | 'ϊ' => 'ι',
-        'ό' => 'ο',
-        'ΰ' | 'ϋ' | 'ύ' => 'υ',
-        'ώ' => 'ω',
-        'ϓ' | 'ϔ' => 'ϒ',
-        'ӑ' | 'ӓ' => 'а',
-        'ѓ' => 'г',
-        'ѐ' | 'ё' | 'ӗ' => 'е',
-        'ӂ' | 'ӝ' => 'ж',
-        'ӟ' => 'з',
-        'й' | 'ѝ' | 'ӣ' | 'ӥ' => 'и',
-        'ќ' => 'к',
-        'ӧ' => 'о',
-        'ў' | 'ӯ' | 'ӱ' | 'ӳ' => 'у',
-        'ӵ' => 'ч',
-        'ӹ' => 'ы',
-        'ӭ' => 'э',
-        'ї' => 'і',
-        'ѷ' => 'ѵ',
-        'ӛ' => 'ә',
-        'ӫ' => 'ө',
-        c => c,
+    match unicode::STRIP.binary_search_by_key(&c, |&(from, _)| from) {
+        Ok(at) => unicode::STRIP[at].1,
+        Err(_) => c,
     }
 }
 
@@ -507,10 +435,11 @@ mod tests {
         StaticModel::new(vocab, Some(0), 1, rows)
     }
 
-    /// Hugging Face `tokenizers` 0.22.2 on the pinned `tokenizer.json` gave these tokens.
+    /// Hugging Face `tokenizers` 0.22.2 on the pinned `tokenizer.json` gave these tokens. The
+    /// strings are escaped, so they keep their precomposed chars.
     #[test]
     fn scripts_tokenize_as_hugging_face_does() {
-        let cases: [(&str, &[&str]); 6] = [
+        let cases: [(&str, &[&str]); 10] = [
             (
                 "한국어 텍스트",
                 &[
@@ -535,8 +464,13 @@ mod tests {
                     "##ी",
                 ],
             ),
+            ("Ti\u{1ebf}ng Vi\u{1ec7}t r\u{1ea5}t \u{111}\u{1eb9}p, \u{110}\u{e0} N\u{1eb5}ng", &["tie", "##ng", "viet", "rat", "đ", "##ep", ",", "đ", "##a", "nan", "##g"]),
+            ("\u{623}\u{62d}\u{645}\u{62f} \u{625}\u{644}\u{649} \u{622}\u{645}\u{646} \u{645}\u{624}\u{645}\u{646} \u{626}", &["ا", "##ح", "##م", "##د", "ا", "##ل", "##ى", "ا", "##م", "##ن", "م", "##و", "##م", "##ن", "ي"]),
+            ("\u{1f00}\u{3c1}\u{3c7}\u{1f74} \u{1f10}\u{3bd} \u{1fa0}\u{3b4}\u{1fc7} \u{1f19}\u{3bb}\u{3bb}\u{3ac}\u{3c2}", &["α", "##ρ", "##χ", "##η", "ε", "##ν", "ω", "##δ", "##η", "ε", "##λ", "##λ", "##α", "##ς"]),
+            ("\u{95b}\u{93f}\u{902}\u{926}\u{917}\u{940} \u{95e}\u{93f}\u{932}\u{94d}\u{92e} \u{929}", &["ज", "##ि", "##द", "##ग", "##ी", "[UNK]", "न"]),
         ];
         let all: Vec<&str> = cases.iter().flat_map(|(_, tokens)| tokens.iter().copied()).collect();
+        let all: Vec<&str> = all.into_iter().filter(|&token| token != "[UNK]").collect();
         let model = toy(&all);
         let names: HashMap<u32, &str> =
             model.vocab.iter().map(|(t, &id)| (id, t.as_str())).collect();
