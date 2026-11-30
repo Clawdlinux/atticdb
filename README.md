@@ -230,6 +230,14 @@ Each asks first, in a dialog with the sentence above and a link to the list belo
 Studio hides only what the page showed you. Turns written after the page loaded stay visible.
 Studio forgets sessions and fact keys. Use the shell for single records.
 
+### Edit a fact from studio
+
+The same `--allow-forget` flag turns on fact edits. It doesn't add a separate flag.
+A fact page then gets an "Edit" button. Save writes a new revision as agent `studio`, the same write `fact_set` makes.
+The old value stays in the fact's revisions, with its time.
+If an agent changed the fact after the page loaded, studio saves nothing. It shows the new value and keeps your text.
+Turns stay read-only. To hide one, forget it.
+
 ### Export
 
 ```sh

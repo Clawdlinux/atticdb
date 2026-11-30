@@ -6,8 +6,9 @@
 //! `X-Atticdb-Studio` header. A page on another origin cannot send that header without a CORS
 //! answer, and there is none. The exact `Host` check blocks DNS rebinding.
 //!
-//! With `--allow-forget`, 1 write route is added: `POST /api/forget`. It forwards each item as
-//! `POST /v1/forget`. Nothing else writes, and without the flag studio is read-only.
+//! With `--allow-forget`, 2 write routes are added. `POST /api/forget` forwards each item as
+//! `POST /v1/forget`. `POST /api/fact` writes 1 fact revision as `POST /v1/facts/put`, on the
+//! LSN the page read. Nothing else writes, and without the flag studio is read-only.
 
 use crate::api;
 use crate::client::{Store, StoreFlags, StoreKind};
@@ -71,10 +72,14 @@ const READS: [&str; 9] = [
     "/api/metrics",
 ];
 
-/// The only write route, registered only with `--allow-forget`.
+/// A write route, registered only with `--allow-forget`.
 const FORGET: &str = "/api/forget";
-/// Most body bytes of a forget. Every other request has no body.
-const FORGET_BODY_BYTES: u64 = 64 << 10;
+/// The other write route, a fact edit. Registered with [`FORGET`] by the same flag.
+const EDIT: &str = "/api/fact";
+/// The agent every studio edit is written as.
+const EDIT_AGENT: &str = "studio";
+/// Most body bytes of a forget or an edit. Every other request has no body.
+const WRITE_BODY_BYTES: u64 = 64 << 10;
 /// Most sessions in 1 forget. A fact key goes alone.
 const MAX_FORGET_SESSIONS: usize = 100;
 
@@ -90,6 +95,8 @@ enum Route {
     Info,
     /// `POST /api/forget`, only with `--allow-forget`.
     Forget,
+    /// `POST /api/fact`, only with `--allow-forget`.
+    Edit,
 }
 
 struct Studio {
@@ -104,7 +111,7 @@ struct Studio {
     host: String,
     /// `http://127.0.0.1:<port>`, the only `Origin` accepted.
     origin: String,
-    /// `--allow-forget`: registers `POST /api/forget`.
+    /// `--allow-forget`: registers `POST /api/forget` and `POST /api/fact`.
     forget: bool,
 }
 
@@ -129,7 +136,11 @@ fn run(mut flags: HashMap<String, String>, open: bool, forget: bool) -> Result<I
     let url = format!("http://127.0.0.1:{port}/#k={secret}");
     // 1 write, so a reader never sees half of a line.
     let mut stdout = io::stdout();
-    let on = if forget { "atticdb studio: forget is on (--allow-forget).\n" } else { "" };
+    let on = if forget {
+        "atticdb studio: forget and fact edits are on (--allow-forget).\n"
+    } else {
+        ""
+    };
     let lines = format!("atticdb studio: {url}\n{on}Press Ctrl-C to stop.\n");
     let _ = stdout.write_all(lines.as_bytes()).and_then(|()| stdout.flush());
     if open {
@@ -338,7 +349,7 @@ impl Studio {
     fn connection(&self, stream: TcpStream) {
         let limits = Limits {
             head_timeout: HEAD_TIMEOUT,
-            body_bytes: if self.forget { FORGET_BODY_BYTES } else { 0 },
+            body_bytes: if self.forget { WRITE_BODY_BYTES } else { 0 },
             max_requests: 1,
             headers: HEADERS,
             ..Limits::default()
@@ -352,6 +363,7 @@ impl Studio {
             Route::Block => self.block(&request.head.target),
             Route::Read(path) => self.read(path, &request.head.target),
             Route::Forget => self.forget(request.body),
+            Route::Edit => self.edit(request.body),
         };
         let _ = conn.respond(&response);
         // Only allowlisted paths get here, so the line holds no query and no secret.
@@ -366,8 +378,8 @@ impl Studio {
     /// `/api/` and `Content-Type` for a write. Returns the route, or the error to answer.
     fn check(&self, head: &Head) -> Result<Route, Response> {
         let path = head.path();
-        // Only with --allow-forget. Without it, `/api/forget` is a path like any other.
-        let write = self.forget && path == FORGET;
+        // Only with --allow-forget. Without it, the write paths are paths like any other.
+        let write = self.forget && (path == FORGET || path == EDIT);
         let own = self.origin.as_bytes();
         let mut origins = head.headers("origin");
         let origin = if write && head.method == "POST" {
@@ -398,10 +410,10 @@ impl Studio {
             // A type a form can't send, so a browser must ask first, and the studio never answers.
             let mut types = head.headers("content-type");
             let json = matches!((types.next(), types.next()), (Some(b"application/json"), None));
-            return if json {
-                Ok(Route::Forget)
-            } else {
-                Err(error(415, "unsupported_media_type"))
+            return match (json, path == FORGET) {
+                (true, true) => Ok(Route::Forget),
+                (true, false) => Ok(Route::Edit),
+                (false, _) => Err(error(415, "unsupported_media_type")),
             };
         }
         match path {
@@ -463,7 +475,7 @@ impl Studio {
             let body = item.to_string().into_bytes();
             let reply =
                 post(&self.launch, "/v1/forget", &self.token, &body, Instant::now() + DEADLINE);
-            let result = forget_result(reply);
+            let result = write_result(reply);
             stopped = result["outcome"] != "committed";
             results.push(result);
         }
@@ -485,6 +497,69 @@ impl Studio {
              {unknown} unknown, {unsent} not sent"
         );
         json(200, &json!({"results": results}))
+    }
+
+    /// `POST /api/fact`: sends 1 fact revision as `POST /v1/facts/put` with the token, as agent
+    /// `studio`. `if_lsn` makes it conditional, so a change since the page read the key is a
+    /// conflict, never overwritten. Secrets in the content are redacted first, as on every
+    /// write. The current meta is copied from the store, so the page never round-trips it: a
+    /// browser reads a u64 past 2^53 as a rounded double. 1 stderr line, with the outcome only.
+    fn edit(&self, body: Vec<u8>) -> Response {
+        let mut fact = match edit_body(&body) {
+            Ok(fact) => fact,
+            Err(message) => {
+                let _ = writeln!(io::stderr(), "atticdb studio: edit refused (400)");
+                return json(400, &json!({"error": "invalid_input", "message": message}));
+            }
+        };
+        drop(body);
+        let hidden = crate::client::redact(&mut fact);
+        let mut result = match self.current_meta(fact["key"].as_str().unwrap_or_default()) {
+            Ok(meta) => {
+                if !meta.is_null() {
+                    fact["meta"] = meta;
+                }
+                let body = fact.to_string().into_bytes();
+                drop(fact);
+                let deadline = Instant::now() + DEADLINE;
+                write_result(post(&self.launch, "/v1/facts/put", &self.token, &body, deadline))
+            }
+            Err(not_sent) => not_sent,
+        };
+        if result["outcome"] == "committed" && !hidden.is_empty() {
+            result["redacted"] = json!(hidden);
+        }
+        let outcome = result["outcome"].as_str().unwrap_or("unknown").replace('_', " ");
+        let why = result["error"].as_str().map(|error| format!(" ({error})")).unwrap_or_default();
+        let _ = writeln!(io::stderr(), "atticdb studio: edit 1 fact key: {outcome}{why}");
+        json(200, &result)
+    }
+
+    /// The meta of `key`'s current value, exactly as the store holds it, or null. When the
+    /// value changed since the page read it, the put that follows conflicts, so a newer meta
+    /// is never written. Fails with a `not_sent` result when the read fails.
+    fn current_meta(&self, key: &str) -> Result<Value, Value> {
+        let target = format!("/v1/facts/get?key={}", crate::client::encode(key));
+        let not_sent = |error: &str, message: String| json!({"outcome": "not_sent", "error": error, "message": message});
+        match get(&self.launch, &target, Some(&self.token), Instant::now() + DEADLINE) {
+            Ok(reply) if reply.status == 200 => {
+                match serde_json::from_slice::<Value>(&reply.body) {
+                    Ok(mut body) => Ok(body["fact"]["meta"].take()),
+                    Err(_) => Err(not_sent("bad_reply", "the store's fact was not JSON".into())),
+                }
+            }
+            Ok(reply) if reply.status == 401 => {
+                Err(not_sent("store_unauthorized", "the store refused the studio's token".into()))
+            }
+            Ok(reply) => {
+                let message = format!("reading the fact answered {}", reply.status);
+                Err(not_sent("store_read", message))
+            }
+            Err(failure) if failure.kind() == io::ErrorKind::TimedOut => {
+                Err(not_sent("store_timeout", failure.to_string()))
+            }
+            Err(failure) => Err(not_sent("store_unreachable", failure.to_string())),
+        }
     }
 
     /// Forwards `GET <target without /api>` with the token. The store's status and body come
@@ -564,15 +639,20 @@ fn forgets(body: &[u8]) -> Result<Vec<Value>, String> {
     Ok(items)
 }
 
+/// The retry key the page made: 32 lowercase hex.
+fn retry_key(idem: Option<Value>) -> Result<String, String> {
+    let hex =
+        |key: &&str| key.len() == 32 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    match idem.as_ref().and_then(Value::as_str).filter(hex) {
+        Some(idem) => Ok(idem.to_owned()),
+        None => Err("idem_key must be 32 lowercase hex characters".into()),
+    }
+}
+
 /// 1 item as the store's `POST /v1/forget` body.
 fn forget_item(item: Value) -> Result<Value, String> {
     let Value::Object(mut fields) = item else { return Err("each item must be an object".into()) };
-    let idem = fields.remove("idem_key");
-    let hex =
-        |key: &&str| key.len() == 32 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    let Some(idem) = idem.as_ref().and_then(Value::as_str).filter(hex) else {
-        return Err("idem_key must be 32 lowercase hex characters".into());
-    };
+    let idem = retry_key(fields.remove("idem_key"))?;
     let up_to_lsn = fields.remove("up_to_lsn").and_then(|lsn| lsn.as_u64()).filter(|lsn| *lsn > 0);
     let Some(up_to_lsn) = up_to_lsn else {
         return Err("up_to_lsn must be a whole number from 1".into());
@@ -594,9 +674,33 @@ fn forget_item(item: Value) -> Result<Value, String> {
     Ok(body)
 }
 
-/// What the page gets for 1 forwarded item: the store's body when it names an outcome.
+/// Parses an edit: `key`, `content`, `if_lsn` from 0 and a 32-hex `idem_key`. No `meta`: the
+/// studio copies it from the store. Returns the store's `POST /v1/facts/put` body, as agent
+/// `studio`.
+fn edit_body(body: &[u8]) -> Result<Value, String> {
+    let Ok(Value::Object(mut fields)) = serde_json::from_slice(body) else {
+        return Err("body must be a JSON object".into());
+    };
+    let idem = retry_key(fields.remove("idem_key"))?;
+    let if_lsn = fields.remove("if_lsn").and_then(|lsn| lsn.as_u64());
+    let Some(if_lsn) = if_lsn else { return Err("if_lsn must be a whole number".into()) };
+    let key = match fields.remove("key") {
+        Some(Value::String(key)) if !key.is_empty() => key,
+        _ => return Err("key must be a string of 1 or more bytes".into()),
+    };
+    let Some(Value::String(content)) = fields.remove("content") else {
+        return Err("content must be a string".into());
+    };
+    if !fields.is_empty() {
+        return Err("pass only key, content, if_lsn and idem_key".into());
+    }
+    Ok(json!({"key": key, "content": content, "agent": EDIT_AGENT, "idem_key": idem,
+              "if_lsn": if_lsn}))
+}
+
+/// What the page gets for 1 forwarded write: the store's body when it names an outcome.
 /// Nothing sent is `not_sent`, and an answer that may have been lost is `unknown`.
-fn forget_result(reply: Result<ClientResponse, Lost>) -> Value {
+fn write_result(reply: Result<ClientResponse, Lost>) -> Value {
     match reply {
         Ok(reply) if reply.status == 401 => {
             let message = "the store refused the studio's token";

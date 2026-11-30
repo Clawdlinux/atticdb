@@ -110,9 +110,18 @@ impl Studio {
 
     /// `POST /api/forget` with `body`, and the headers the page sends.
     fn forget(&self, case: &str, body: &Value) -> Reply {
+        self.post("/api/forget", case, body)
+    }
+
+    /// `POST /api/fact` with `body`, and the headers the page sends.
+    fn edit(&self, case: &str, body: &Value) -> Reply {
+        self.post("/api/fact", case, body)
+    }
+
+    fn post(&self, path: &str, case: &str, body: &Value) -> Reply {
         let (port, secret, body) = (self.port, &self.secret, body.to_string());
         let head = format!(
-            "POST /api/forget HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Atticdb-Studio: {secret}\r\n\
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Atticdb-Studio: {secret}\r\n\
              Origin: http://127.0.0.1:{port}\r\nSec-Fetch-Site: same-origin\r\n\
              Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
             body.len()
@@ -372,9 +381,11 @@ fn studio_forwards_reads_and_refuses_the_rest() {
         ("a body", get(&format!("{ok}Content-Length: 2\r\n\r\n{{}}")), 400, "bad_request"),
         ("append", request("GET", "/api/v1/append", &ok), 404, "not_found"),
         ("facts/put", request("GET", "/api/v1/facts/put", &ok), 404, "not_found"),
-        // Without --allow-forget, the forget route is a path like any other.
+        // Without --allow-forget, the forget and edit routes are paths like any other.
         ("GET forget", request("GET", "/api/forget", &ok), 404, "not_found"),
         ("POST forget", request("POST", "/api/forget", &ok), 405, "method_not_allowed"),
+        ("GET fact", request("GET", "/api/fact", &ok), 404, "not_found"),
+        ("POST fact", request("POST", "/api/fact", &ok), 405, "method_not_allowed"),
         ("not /api/", request("GET", "/v1/sessions", &ok), 404, "not_found"),
         ("block without repo", request("GET", "/api/block", &ok), 400, "invalid_input"),
     ];
@@ -504,6 +515,14 @@ fn studio_forwards_reads_and_refuses_the_rest() {
     let logged =
         "atticdb studio: forget 2 sessions: 0 committed, 0 not committed, 0 unknown, 2 not sent";
     wait_for("the not-sent line", || by_url.process.stderr().contains(logged));
+    let stale = json!({"idem_key": format!("{:032x}", 3), "key": "user/style", "content": "x",
+                       "if_lsn": 1});
+    let reply = by_url.edit("an edit, no store", &stale);
+    let result = reply.json();
+    let found = (reply.status, &result["outcome"], &result["error"]);
+    assert_eq!(found, (200, &json!("not_sent"), &json!("store_unreachable")), "{result}");
+    let logged = "atticdb studio: edit 1 fact key: not sent (store_unreachable)\n";
+    wait_for("the edit line", || by_url.process.stderr().contains(logged));
     // With no store at start, it exits 1 and prints no link.
     let missing = format!("unix://{}", dir.0.join("missing.sock").display());
     let flags = ["--no-open", "--url", &missing, "--token-file", &token_file];
@@ -553,6 +572,24 @@ fn studio_forwards_reads_and_refuses_the_rest() {
     let big = format!("POST /api/forget HTTP/1.1\r\n{all}Content-Length: 65537\r\n\r\n");
     let (not_allowed, sessions_post) =
         ("method_not_allowed", format!("POST /api/v1/sessions HTTP/1.1\r\n{host}{key}\r\n"));
+    // An edit goes through the same checks, then its own body rules.
+    let edit = |headers: &str, body: &Value| {
+        let body = body.to_string();
+        format!("POST /api/fact HTTP/1.1\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len())
+    };
+    let fact = |fields: Value| {
+        let mut body =
+            json!({"idem_key": hex(1), "key": "user/style", "content": "x", "if_lsn": 1});
+        for (name, value) in fields.as_object().unwrap() {
+            match value {
+                Value::Null => drop(body.as_object_mut().unwrap().remove(name)),
+                value => body[name] = value.clone(),
+            }
+        }
+        body
+    };
+    let good_edit = fact(json!({}));
+    let big_edit = format!("POST /api/fact HTTP/1.1\r\n{all}Content-Length: 65537\r\n\r\n");
     // (case, request, status, error)
     let rows = [
         ("no Origin", post(&format!("{host}{key}{typed}"), &good), 403, forbidden),
@@ -571,6 +608,36 @@ fn studio_forwards_reads_and_refuses_the_rest() {
         ("OPTIONS", format!("OPTIONS /api/forget HTTP/1.1\r\n{all}\r\n"), 405, not_allowed),
         ("GET forget", format!("GET /api/forget HTTP/1.1\r\n{host}{key}\r\n"), 405, not_allowed),
         ("POST a read", sessions_post, 405, not_allowed),
+        ("edit, no Origin", edit(&format!("{host}{key}{typed}"), &good_edit), 403, forbidden),
+        (
+            "edit, foreign",
+            edit(&format!("{host}{key}{foreign}{typed}"), &good_edit),
+            403,
+            forbidden,
+        ),
+        (
+            "edit, cross-site",
+            edit(&format!("{host}{key}{own}{cross}{typed}"), &good_edit),
+            403,
+            forbidden,
+        ),
+        ("edit, no secret", edit(&format!("{host}{own}{typed}"), &good_edit), 401, "unauthorized"),
+        (
+            "edit, text/plain",
+            edit(&format!("{host}{key}{own}{plain}"), &good_edit),
+            415,
+            unsupported,
+        ),
+        ("edit, no if_lsn", edit(&all, &fact(json!({"if_lsn": null}))), 400, invalid),
+        ("edit, if_lsn -1", edit(&all, &fact(json!({"if_lsn": -1}))), 400, invalid),
+        ("edit, short idem_key", edit(&all, &fact(json!({"idem_key": "abc"}))), 400, invalid),
+        ("edit, empty key", edit(&all, &fact(json!({"key": ""}))), 400, invalid),
+        ("edit, no content", edit(&all, &fact(json!({"content": null}))), 400, invalid),
+        // The studio copies meta from the store. The page never sends it.
+        ("edit, a meta", edit(&all, &fact(json!({"meta": {"a": 1}}))), 400, invalid),
+        ("edit, an agent", edit(&all, &fact(json!({"agent": "copilot"}))), 400, invalid),
+        ("edit, over 64 KiB", big_edit, 413, "too_large"),
+        ("GET fact", format!("GET /api/fact HTTP/1.1\r\n{host}{key}\r\n"), 405, not_allowed),
     ];
     for (case, request, status, error) in rows {
         let reply = forgetful.send(case, &request);
@@ -677,6 +744,82 @@ fn studio_forwards_reads_and_refuses_the_rest() {
         "atticdb studio: forget 1 fact key: 1 committed, 0 not committed, 0 unknown, 0 not sent\n";
     wait_for("the key line", || by_dir.process.stderr().contains(logged));
 
+    // An edit writes a new revision as agent studio, on the LSN the page read. Secrets are
+    // redacted as on every write. A retry with the same key is the same write.
+    let style = "/api/v1/facts/history?key=user%2Fstyle&max_bytes=8388608";
+    let before = forgetful.get(style, true).json()["revisions"].clone();
+    let seen = before[0]["lsn"].clone();
+    assert_eq!(
+        (before[0]["content"].as_str(), before.as_array().unwrap().len()),
+        (Some("short sentences"), 1)
+    );
+    let github = format!("ghp_{}", "x1".repeat(18));
+    let edited = json!({"idem_key": hex(20), "key": "user/style", "if_lsn": seen,
+                        "content": format!("short sentences, token {github}")});
+    let mut lsns = Vec::new();
+    for (case, retried) in [("an edit", false), ("its retry", true)] {
+        let reply = forgetful.edit(case, &edited);
+        let result = reply.json();
+        let found = (reply.status, &result["outcome"], &result["deduplicated"]);
+        assert_eq!(found, (200, &json!("committed"), &json!(retried)), "{case}: {result}");
+        assert_eq!(result["redacted"], json!({"github-token": 1}), "{case}: {result}");
+        lsns.push(result["lsn"].clone());
+    }
+    assert_eq!(lsns[0], lsns[1], "the same key gives the same revision");
+    assert!(lsns[0].as_u64() > seen.as_u64(), "{lsns:?} after {seen}");
+    // History keeps the old value with its time. The new one is current.
+    let after = forgetful.get(style, true).json()["revisions"].clone();
+    assert_eq!(after.as_array().unwrap().len(), 2, "{after}");
+    let new = (&after[0]["lsn"], &after[0]["agent"], &after[0]["content"]);
+    let text = json!("short sentences, token [secret:github-token]");
+    assert_eq!(new, (&lsns[0], &json!("studio"), &text), "{after}");
+    assert_eq!(after[1], before[0], "the old revision is unchanged");
+    assert!(after[1]["commit_time_ns"].as_u64().is_some_and(|ns| ns > 0), "{after}");
+    // An agent writes the key after the page read it. The page's edit then conflicts and
+    // writes nothing, and the agent's value stays current.
+    let agent = json!({"key": "user/style", "content": "agent value", "agent": "copilot",
+                       "idem_key": "agent-write"});
+    let (status, put) =
+        store.call(Some("localhost"), Some(&token), "POST", "/v1/facts/put", Some(&agent));
+    assert_eq!((status, &put["outcome"]), (200, &json!("committed")), "{put}");
+    let stale = json!({"idem_key": hex(21), "key": "user/style", "if_lsn": lsns[0],
+                       "content": "page value"});
+    let reply = forgetful.edit("a stale edit", &stale);
+    let result = reply.json();
+    let found = (reply.status, &result["outcome"], &result["error"]);
+    assert_eq!(found, (200, &json!("not_committed"), &json!("conflict")), "{result}");
+    let current = forgetful.get("/api/v1/facts/get?key=user%2Fstyle", true).json();
+    let fact = (&current["fact"]["content"], &current["fact"]["lsn"]);
+    assert_eq!(fact, (&json!("agent value"), &put["lsn"]), "{current}");
+    assert_eq!(forgetful.get(style, true).json()["revisions"].as_array().unwrap().len(), 3);
+    // A file ref keeps its meta exactly. A u64 past 2^53 would lose its low bits as a double
+    // in the browser, so the studio copies meta from the store itself.
+    let file_meta = json!({"file": {"bytes": 12, "modified_ns": 1_764_500_000_123_456_789_u64,
+                                    "blake3": "ab".repeat(32), "mime": "text/plain"}});
+    let file_ref = json!({"key": "file/tmp/notes.txt", "content": "notes", "agent": "copilot",
+                          "meta": file_meta, "idem_key": "file-ref"});
+    let (status, put) =
+        store.call(Some("localhost"), Some(&token), "POST", "/v1/facts/put", Some(&file_ref));
+    assert_eq!((status, &put["outcome"]), (200, &json!("committed")), "{put}");
+    let about = json!({"idem_key": hex(22), "key": "file/tmp/notes.txt", "if_lsn": put["lsn"],
+                       "content": "meeting notes"});
+    let reply = forgetful.edit("a file ref edit", &about);
+    assert_eq!(reply.json()["outcome"], "committed", "{}", reply.body);
+    let target = "/v1/facts/history?key=file%2Ftmp%2Fnotes.txt";
+    let (_, revisions) = store.call(Some("localhost"), Some(&token), "GET", target, None);
+    let newest = &revisions["revisions"][0];
+    assert_eq!((&newest["content"], &newest["meta"]), (&json!("meeting notes"), &file_meta));
+    let raw = forgetful.get(&format!("/api{target}"), true).body;
+    assert_eq!(raw.matches("\"modified_ns\":1764500000123456789").count(), 2, "{raw}");
+    let logged = [
+        "atticdb studio: edit 1 fact key: committed\n",
+        "atticdb studio: edit 1 fact key: not committed (conflict)\n",
+    ];
+    wait_for("the edit lines", || {
+        let err = forgetful.process.stderr();
+        err.matches(logged[0]).count() == 3 && err.contains(logged[1])
+    });
+
     // 16 idle connections fill the cap, so the next is refused on accept. It sends nothing:
     // closing over unread bytes makes Linux reset it before the answer is read.
     let addr = SocketAddr::from(([127, 0, 0, 1], studio.port));
@@ -705,14 +848,19 @@ fn studio_forwards_reads_and_refuses_the_rest() {
             assert!(!wire.contains(&token), "the token reached the page: {wire}");
         }
         let (port, secret) = (studio.port, &studio.secret);
-        let on = if forget { "atticdb studio: forget is on (--allow-forget).\n" } else { "" };
+        let on = if forget {
+            "atticdb studio: forget and fact edits are on (--allow-forget).\n"
+        } else {
+            ""
+        };
         let out = format!(
             "atticdb studio: http://127.0.0.1:{port}/#k={secret}\n{on}Press Ctrl-C to stop.\n"
         );
         assert_eq!(studio.process.stdout(), out);
-        // Forget lines hold counts, never a name.
+        // Forget and edit lines hold counts and outcomes, never a name or a value.
         let err = studio.process.stderr();
-        let named = ["limit=1", "copilot", "deploy"].iter().any(|text| err.contains(text));
+        let names = ["limit=1", "copilot", "deploy", "style", "page value"];
+        let named = names.iter().any(|text| err.contains(text));
         assert!(!err.contains(secret) && !err.contains(&token) && !named, "{err}");
     }
     assert!(!data.parent().unwrap().join("studio.html").exists(), "--no-open writes no page");

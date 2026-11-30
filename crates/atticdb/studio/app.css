@@ -211,6 +211,13 @@ td.pick input { position: relative; z-index: 1; }
 .btn.danger[aria-disabled="true"] { border-color: var(--control); color: var(--muted); background: var(--surface); }
 .forget-status { flex-basis: 100%; color: var(--muted); }
 .forget-status:empty { display: none; }
+.editor { display: grid; gap: 10px; }
+.edit-box { width: 100%; min-height: 96px; padding: 10px 12px; border: 1px solid var(--control); border-radius: var(--radius-control); background: var(--surface); font: var(--fs-body)/22px var(--font); color: inherit; resize: vertical; }
+.edit-box:hover { border-color: #bdbdbd; }
+.edit-box:focus-visible { outline-offset: 0; }
+.edit-actions { display: flex; gap: 12px; }
+.edit-status { color: var(--muted); overflow-wrap: anywhere; }
+.edit-status:empty { display: none; }
 .is-forgotten .turn-head .fig, .is-forgotten .rec-meta { color: var(--muted); }
 .confirm { width: min(520px, calc(100vw - 32px)); margin: auto; padding: 24px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface); color: var(--text); }
 .confirm::backdrop { background: rgba(10, 10, 10, 0.4); }
