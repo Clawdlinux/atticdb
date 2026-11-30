@@ -442,6 +442,67 @@ mod tests {
         assert!(rename_write_through(&from, &to).is_err());
     }
 
+    fn open_shared(path: &Path, share: u32) -> File {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(share).open(path).unwrap()
+    }
+
+    /// Scanners and indexers open files with full share flags. That must not block a replace.
+    #[test]
+    fn rename_write_through_replaces_a_target_held_open_with_full_sharing() {
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        let dir = TestDir::new();
+        let (from, to) = (dir.0.join("from"), dir.0.join("to"));
+        std::fs::write(&from, b"new").unwrap();
+        std::fs::write(&to, b"old").unwrap();
+        let mut holder = open_shared(&to, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+        rename_write_through(&from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+        assert!(!from.try_exists().unwrap());
+        let mut held = String::new();
+        holder.read_to_string(&mut held).unwrap();
+        assert_eq!(held, "old", "the holder keeps the replaced file");
+    }
+
+    /// A holder without FILE_SHARE_DELETE blocks the replace until it closes.
+    #[test]
+    fn rename_write_through_retries_while_a_holder_denies_delete() {
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+        let dir = TestDir::new();
+        let (from, to) = (dir.0.join("from"), dir.0.join("to"));
+        std::fs::write(&from, b"new").unwrap();
+        std::fs::write(&to, b"old").unwrap();
+        let holder = open_shared(&to, FILE_SHARE_READ | FILE_SHARE_WRITE);
+        let closer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(holder);
+        });
+        rename_write_through(&from, &to).unwrap();
+        closer.join().unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+        assert!(!from.try_exists().unwrap());
+    }
+
+    /// A holder that never closes makes the replace fail after the retries, with nothing moved.
+    #[test]
+    fn rename_write_through_gives_up_on_a_holder_that_stays() {
+        use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+        let dir = TestDir::new();
+        let (from, to) = (dir.0.join("from"), dir.0.join("to"));
+        std::fs::write(&from, b"new").unwrap();
+        std::fs::write(&to, b"old").unwrap();
+        let holder = open_shared(&to, FILE_SHARE_READ | FILE_SHARE_WRITE);
+        let error = rename_write_through(&from, &to).unwrap_err();
+        let busy = is(&error, ERROR_ACCESS_DENIED) || is(&error, ERROR_SHARING_VIOLATION);
+        assert!(busy, "{error:?}");
+        drop(holder);
+        assert_eq!(std::fs::read(&to).unwrap(), b"old");
+        assert_eq!(std::fs::read(&from).unwrap(), b"new");
+    }
+
     #[test]
     fn fill_random_fills_and_varies() {
         let (mut first, mut second) = ([0u8; 64], [0u8; 64]);
