@@ -10,13 +10,15 @@
 //! A window reads at most 8 MiB of turns; its body is at most 6x that, since JSON escapes
 //! a byte to at most 6.
 //! Bodies being written from windows, exports and `/mcp` replies total at most 256 MiB.
-//! At most 2 windows wait for that budget, up to 5 s before 503 `busy`. At most 2 `/mcp`
-//! replies wait too, with no time limit, since their tool call may have committed. A reply
-//! holds its content twice, as text and as `structuredContent`, so it's about 2 x 49 MiB at
-//! most. So request and window memory stays under about 256 x 8 MiB = 2 GiB of raw bodies
-//! or turns, plus 8 trees of about 16 x 8 MiB = 1 GiB, plus 256 MiB of bodies being
-//! written, plus 2 x 49 MiB of waiting windows and 2 x 98 MiB of waiting replies, in the
-//! worst case.
+//! That budget is first come, first served. At most 2 windows wait for it, up to 5 s before
+//! 503 `busy`. At most 2 `/mcp` replies wait too, with no time limit of their own, since
+//! their tool call may have committed. Takes ahead of a reply get room or give up within
+//! 5 s, and every share is freed within the 30 s write timeout. The other reply may be
+//! ahead too, so a reply waits at most about 65 s. A reply holds its content twice, as text
+//! and as `structuredContent`, so it's about 2 x 49 MiB at most. So request and window
+//! memory stays under about 256 x 8 MiB = 2 GiB of raw bodies or turns, plus 8 trees of
+//! about 16 x 8 MiB = 1 GiB, plus 256 MiB of bodies being written, plus 2 x 49 MiB of
+//! waiting windows and 2 x 98 MiB of waiting replies, in the worst case.
 //!
 //! Windows has no Unix socket here. A server there always listens on loopback TCP. Its
 //! `LOCK` names that address and no socket.

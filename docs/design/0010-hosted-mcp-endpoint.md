@@ -64,7 +64,7 @@ The first user is a developer whose agents run on several machines and in the cl
 ### Sessions
 
 - `initialize` creates a session. The reply carries `MCP-Session-Id`, 32 random hex bytes from `crate::random_hex`.
-- **The session holds what the stdio adapter keeps per process:** whether it's initialized, the agent name, the default session name, and the `seen` map that makes `fact_set` conditional (D107). Since D120, `seen` holds at most 10,000 keys.
+- **The session holds what the stdio adapter keeps per process:** whether it's initialized, the agent name, the default session name, and the `seen` map that makes `fact_set` conditional (D107). Since D120, `seen` holds at most 10,000 keys. That bounds it per tenant, not per server. Sign-up must limit tenants per user.
 - **Any other message must carry `MCP-Session-Id`:**
   - Without it: `400`.
   - With an id that's unknown, expired, or made under another tenant's token: `404`, so the client starts a new session.

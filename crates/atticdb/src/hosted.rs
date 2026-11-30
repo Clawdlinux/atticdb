@@ -164,9 +164,12 @@ fn envelope(body: &[u8]) -> Result<Value, Response> {
 
 /// 202 with no body for no reply. 400 for a parse or envelope error, else 200. A body holds
 /// the send budget until it's written, as window bodies do. The caller holds an
-/// [`MCP_PARSERS`] slot, so at most 2 replies wait for that budget. They wait with no limit:
-/// a tool call may have committed, so 503 `busy` would be wrong. Each holder frees its share
-/// within the 30 s write timeout.
+/// [`MCP_PARSERS`] slot, so at most 2 replies wait for that budget. They wait with no time
+/// limit: a tool call may have committed, so 503 `busy` would be wrong. The budget is first
+/// come, first served, so only takes queued before this one hold it up. Windows and exports
+/// ahead give up or get room within 5 s. Every share is freed within the 30 s write timeout.
+/// The other `/mcp` reply may be ahead too. So a reply waits at most about 5 + 30 + 30 = 65 s.
+/// All that time it holds its slot and its session's lock.
 fn answer(reply: Option<Value>) -> Response {
     let Some(reply) = reply else {
         return Response::text(202, "text/plain", String::new());
