@@ -398,29 +398,39 @@ impl Source {
     ///
     /// It encodes under the read lock, so searches and stats go on. Only this thread writes
     /// the index, so nothing waits for the lock meanwhile.
-    fn save(&self, shared: &RwLock<Vectors>) -> atticdb_tape::Result<()> {
+    ///
+    /// Right before the rename it looks for a forget in the records the index hasn't read. A
+    /// forget acked while the save ran may hide vectors in it. Then it deletes both files and
+    /// returns false. The next catch-up resets the index.
+    fn save(&self, shared: &RwLock<Vectors>) -> atticdb_tape::Result<bool> {
         let io = self.io.as_ref();
         let next = self.dir.join(NEXT);
         if io.exists(&next)? {
             io.remove(&next)?;
         }
+        let failed = |error: String| atticdb_tape::Error::Io(std::io::ErrorKind::Other, error);
         let file = io.create(&next)?;
         let written = (|| {
-            let poisoned =
-                || atticdb_tape::Error::Io(std::io::ErrorKind::Other, "index lock poisoned".into());
-            let vectors = shared.read().map_err(|_| poisoned())?;
+            let vectors = shared.read().map_err(|_| failed("index lock poisoned".into()))?;
             let mut at = 0u64;
             vectors.encode(|bytes| {
                 io.write_at(file, at, bytes)?;
                 at += bytes.len() as u64;
                 Ok::<(), atticdb_tape::Error>(())
             })?;
+            let covered = (vectors.lsn + 1, vectors.forget_floor);
             drop(vectors);
-            io.sync_data(file)
+            io.sync_data(file).map(|()| covered)
         })();
         let closed = io.close(file);
-        written.and(closed)?;
-        io.rename(&next, &self.dir.join(FILE))
+        let (from, floor) = written.and_then(|covered| closed.map(|()| covered))?;
+        if self.forget_above(from, floor).map_err(failed)?.0 {
+            io.remove(&next)?;
+            self.remove()?;
+            return Ok(false);
+        }
+        io.rename(&next, &self.dir.join(FILE))?;
+        Ok(true)
     }
 
     /// Whether a forget above `floor` is among the durable records from `from` on, and the
@@ -637,23 +647,27 @@ fn run(source: &Source, shared: &RwLock<Vectors>, stop: &AtomicBool, budget: usi
                 Ok((true, _)) | Err(_) => Disk::Remove,
             }
         } else if due && Instant::now() >= retry_at {
-            Disk::Save
+            // A forget the catch-up didn't reach may hide vectors held. The next one resets.
+            match source.forget_above(from, floor) {
+                Ok((false, _)) => Disk::Save,
+                Ok((true, _)) | Err(_) => Disk::Keep,
+            }
         } else {
             Disk::Keep
         };
         let result = match disk {
-            Disk::Keep => Ok(()),
-            Disk::Remove => source.remove(),
+            Disk::Keep => Ok(false),
+            Disk::Remove => source.remove().map(|()| false),
             Disk::Save => source.save(shared),
         };
         match (result, disk) {
-            (Ok(()), Disk::Remove) => removed = stopped,
-            (Ok(()), Disk::Save) => {
+            (Ok(_), Disk::Remove) => removed = stopped,
+            (Ok(true), Disk::Save) => {
                 if let Ok(mut vectors) = shared.write() {
                     vectors.unsaved = vectors.unsaved.saturating_sub(unsaved);
                 }
             }
-            (Ok(()), Disk::Keep) => {}
+            (Ok(_), _) => {}
             (Err(error), _) => {
                 eprintln!("atticdb: cannot save or delete the vector index: {error}");
                 retry_at = Instant::now() + RETRY;

@@ -326,3 +326,74 @@ fn a_stopped_index_keeps_no_file_and_still_follows_forgets() {
     drop(engine);
     assert!(!io.exists(&file).unwrap(), "a stopped index is never saved");
 }
+
+/// A save the builder starts before a forget lands must not publish the vectors it hides.
+#[test]
+fn a_due_save_never_publishes_vectors_a_new_forget_hides() {
+    use std::sync::{Condvar, Mutex};
+    let hook = Arc::new(HookIo::sim(87));
+    // 0 passes, 1 holds the next VECTORS.next sync, 2 is holding it, 3 has let it go.
+    let gate = Arc::new((Mutex::new(0u8), Condvar::new()));
+    // What the held save did next with VECTORS.next: renamed it over VECTORS, or removed it.
+    let outcome = Arc::new(Mutex::new(None));
+    let (held, seen) = (gate.clone(), outcome.clone());
+    hook.add(move |op, next| {
+        let builder = std::thread::current().name() == Some("atticdb-vectors");
+        if !builder || op.name() != "VECTORS.next" {
+            return next();
+        }
+        let (state, turn) = &*held;
+        let mut state = state.lock().unwrap();
+        match op {
+            Op::SyncData(_) if *state == 1 => {
+                *state = 2;
+                turn.notify_all();
+                state = turn.wait_while(state, |state| *state == 2).unwrap();
+            }
+            Op::Rename(..) | Op::Remove(_) if *state == 3 => {
+                let mut seen = seen.lock().unwrap();
+                seen.get_or_insert(if matches!(op, Op::Rename(..)) {
+                    "renamed"
+                } else {
+                    "removed"
+                });
+            }
+            _ => {}
+        }
+        drop(state);
+        next()
+    });
+    let io: Arc<dyn Io> = hook.clone();
+    let model = TestEmbedder::new("test-1");
+    let engine = open(io.clone(), with_model(&model));
+    say(&engine, "s1", DECISION);
+    // The first save is due after 4,096 records. It waits at its sync.
+    *gate.0.lock().unwrap() = 1;
+    for batch in 0..9 {
+        let turns = (0..500)
+            .map(|n| NewTurn {
+                role: Role::User,
+                content: format!("note {batch} {n}").into(),
+                meta: vec![],
+            })
+            .collect();
+        engine.append(&scope("s2"), turns, None).unwrap();
+    }
+    drop(gate.1.wait_while(gate.0.lock().unwrap(), |state| *state != 2).unwrap());
+    let s1 = Selector::Session { agent: "agent".into(), session: "s1".into() };
+    engine.forget("tenant", s1, None, None).unwrap();
+    *gate.0.lock().unwrap() = 3;
+    gate.1.notify_all();
+    eventually("the index drops the forgotten turn", || {
+        let m = engine.metrics().unwrap();
+        m.vector_index_lsn == m.durable_lsn && m.vector_index_records == 4500
+    });
+    let outcome = *outcome.lock().unwrap();
+    assert_eq!(outcome, Some("removed"), "the save begun before the forget");
+    drop(engine);
+    // What the drop saved holds the s2 turns only.
+    let engine = open(io, with_model(&model));
+    embedded(&engine);
+    let m = engine.metrics().unwrap();
+    assert_eq!((m.vector_index_rebuilt, m.vector_index_records), (None, 4500));
+}
