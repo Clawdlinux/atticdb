@@ -433,8 +433,20 @@ AtticDB runs locally and keeps explicit fact revisions. Its ranked search uses w
 | AtticDB | Ranked word search and keyed fact lookup. Opt-in hybrid word and vector search | Local binary or self-hosted MCP |
 | [Mem0](https://docs.mem0.ai/open-source/overview) | Embeddings with configurable retrieval components | Library or self-hosted server |
 | [Walrus Memory](https://docs.wal.app/walrus-memory/sdk/overview) | Embedding-based recall | Relayer-backed, even with client-side embeddings |
+| [MemPalace](https://github.com/MemPalace/mempalace) | Verbatim conversation text with semantic search, scoped by project and topic | Local Python package, ChromaDB by default |
 
-These are documented differences, not measured rankings. We have not benchmarked Mem0 or Walrus Memory.
+These are documented differences, not measured rankings. We have not benchmarked Mem0, Walrus Memory or MemPalace.
+
+MemPalace mines past chats and finds what was said. AtticDB keeps what was decided: agents save rules and decisions as keyed facts with history, and the next agent gets them at chat start, in any connected app.
+
+### Why not a file in git?
+
+A CLAUDE.md or AGENTS.md in the repo is a fine place for rules that rarely change. Keep it. `atticdb setup` can import it.
+AtticDB covers what a committed file doesn't:
+- Agents write mid-session without a commit or a merge.
+- 2 agents editing 1 rule get a conflict, not a silent overwrite.
+- Your own rules under `user/` follow you across every repo, and stay out of the team's repo.
+- Each fact keeps its revisions, so you can see when a rule changed and who changed it.
 
 **Measured correction handoff:** We tried 3 explicit decision changes with fresh stores, repeated 3 times.
 
