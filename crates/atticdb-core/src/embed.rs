@@ -1,4 +1,4 @@
-//! The model behind hybrid search (D119).
+//! The model behind hybrid search (D121).
 
 /// Turns text into a vector for hybrid search. Set it in [`crate::EngineOptions::embedder`].
 ///

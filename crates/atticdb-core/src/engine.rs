@@ -539,6 +539,10 @@ const FUSE_DEPTH: usize = 100;
 #[cfg(feature = "semantic")]
 const RRF_K: f64 = 60.0;
 
+/// The vector index file in the store's folder. Only the `semantic` feature writes it, but
+/// every build deletes it after a forget when no model maintains it.
+pub(crate) const VECTORS_FILE: &str = "VECTORS";
+
 /// Durable session storage. Drop joins the checkpoint worker before closing the tape.
 pub struct Engine {
     /// Declared first so its thread stops before the tape it reads is dropped.
@@ -1035,7 +1039,25 @@ impl Engine {
         };
         let forgotten = self.forgotten(committed, cached, up_to_lsn)?;
         self.purge(tenant, &selector, forgotten.cutoff);
+        self.drop_vectors();
         Ok(forgotten)
+    }
+
+    /// Deletes a vector index file no running indexer can update, as a build without the
+    /// `semantic` feature or an engine without a model leaves it. It may hold vectors of what
+    /// a forget just hid. It runs after the ack, and a failure leaves the forget committed.
+    fn drop_vectors(&self) {
+        #[cfg(feature = "semantic")]
+        if self.vectors.is_some() {
+            return;
+        }
+        let path = self.dir.join(VECTORS_FILE);
+        if let Err(error) = self.io.exists(&path).and_then(|held| match held {
+            true => self.io.remove(&path),
+            false => Ok(()),
+        }) {
+            eprintln!("atticdb: cannot delete {} after a forget: {error}", path.display());
+        }
     }
 
     fn forgotten(

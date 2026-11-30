@@ -1,19 +1,26 @@
-//! The vector index behind hybrid search (D119).
+//! The vector index behind hybrid search (D121).
 //!
 //! It is derived state, like the word index. Writes never wait for it. A thread embeds
 //! durable turns and facts in LSN order, off the writer, and keeps 1 vector per record. Search
 //! scans a tenant's vectors exactly (D3) and reads each candidate through the normal read
 //! path, so a stale or partial index can miss hits, never show a wrong one.
 //!
-//! The thread saves the index to `VECTORS` now and then and when the engine drops. The file
-//! names the model and the LSN it covers, with that record's header. Open loads it in the
-//! background and catches up from there. A missing, corrupt or foreign file, or one from
-//! another model, is rebuilt from the tape. The tape is never changed.
+//! The thread saves the index to `VECTORS` once the records processed since the last save
+//! reach 4,096 or a tenth of the vectors held, whichever is more, and when the engine drops.
+//! So the bytes written stay within a small multiple of the index size. The file names the
+//! model and the LSN it covers, with that record's header. Open loads it in the background
+//! and catches up from there. A missing, corrupt or foreign file, or one from another model,
+//! is rebuilt from the tape. The tape is never changed.
 //!
-//! The builder skips a record hidden when it reads it. A forget it reads later resets the
-//! index and deletes the file, so no vector of forgotten text stays in memory or on disk. The
-//! rebuild skips the hidden records. Once the index stops, by its budget or an error, it is
-//! never saved again, and its file is deleted. A restart then rebuilds it.
+//! No vector of forgotten text stays in memory or on disk:
+//! - The builder skips a record hidden when it reads it.
+//! - A forget it reads later resets the index and deletes the file. The rebuild skips the
+//!   hidden records.
+//! - At drop it saves only if no forget waits in the records it hasn't reached. Else it
+//!   deletes the file.
+//! - Once the index stops, by its budget or an error, it deletes its file and is never saved
+//!   again. It still reads record headers, and a forget clears its vectors.
+//! - With no model, [`crate::Engine::forget`] deletes the file after its ack.
 
 use crate::embed::Embedder;
 use crate::error::lock;
@@ -25,12 +32,12 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// The saved index, in the store's folder.
-pub(crate) const FILE: &str = "VECTORS";
+const FILE: &str = crate::engine::VECTORS_FILE;
 /// Written first, then renamed over [`FILE`].
 const NEXT: &str = "VECTORS.next";
 const MAGIC: &[u8; 8] = b"ATTICVEC";
@@ -39,10 +46,14 @@ const VERSION: u32 = 1;
 const BATCH: u64 = 256;
 /// How long the builder sleeps when it has caught up.
 const IDLE: Duration = Duration::from_millis(20);
-/// Save once this many records were processed since the last save...
+/// Save once at least this many records were processed since the last save...
 const SAVE_RECORDS: u64 = 4096;
-/// ...or once this long passed with any unsaved record.
-const SAVE_EVERY: Duration = Duration::from_secs(30);
+/// ...and at least the vectors held divided by this.
+const SAVE_SHARE: u64 = 10;
+/// How long the builder waits to save again after a save failed.
+const RETRY: Duration = Duration::from_secs(60);
+/// Bytes encoded before each write while saving.
+const SAVE_CHUNK: usize = 1 << 20;
 /// Heap cost charged per vector beyond its codes: LSN, scale and growth slack.
 const ROW_OVERHEAD: usize = 16;
 
@@ -99,6 +110,8 @@ pub(crate) struct Vectors {
     forget_floor: u64,
     /// Records processed since the last save.
     unsaved: u64,
+    /// A stopped index has read every record header up to here for forgets.
+    scanned: u64,
 }
 
 impl Vectors {
@@ -116,6 +129,7 @@ impl Vectors {
             rebuilt: None,
             forget_floor: 0,
             unsaved: 0,
+            scanned: 0,
         }
     }
 
@@ -124,6 +138,18 @@ impl Vectors {
         let (model, dim, budget, rebuilt) =
             (std::mem::take(&mut self.model), self.dim, self.budget, self.rebuilt.take());
         *self = Self { rebuilt, forget_floor, unsaved: 1, ..Self::new(&model, dim, budget) };
+    }
+
+    /// Drops every vector of a stopped index, which stays stopped.
+    fn clear(&mut self, forget_floor: u64) {
+        (self.lsn, self.mark, self.records, self.bytes) = (0, None, 0, 0);
+        self.tenants.clear();
+        self.forget_floor = forget_floor;
+    }
+
+    /// Whether enough records were processed since the last save to write the index again.
+    fn due(&self) -> bool {
+        self.unsaved >= SAVE_RECORDS.max(self.records as u64 / SAVE_SHARE)
     }
 
     /// Adds the record at `lsn`. `vector` is None for a record without text. Returns false
@@ -170,9 +196,20 @@ impl Vectors {
         best.into_iter().map(|found| found.lsn).collect()
     }
 
-    /// The file's bytes: header, tenants, rows, then a CRC32C of all before it.
-    fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(64 + self.bytes);
+    /// Gives `sink` the file's bytes in order, in pieces of about [`SAVE_CHUNK`]: header,
+    /// tenants, rows, then a CRC32C of all before it.
+    fn encode<E>(&self, mut sink: impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
+        let mut out = Vec::with_capacity(SAVE_CHUNK + 64 + self.dim);
+        let mut crc = atticdb_tape::Crc32c::new();
+        let mut flush = |out: &mut Vec<u8>, at_least: usize| {
+            if out.len() < at_least {
+                return Ok(());
+            }
+            crc.update(out);
+            let sent = sink(out);
+            out.clear();
+            sent
+        };
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&VERSION.to_le_bytes());
         out.extend_from_slice(&(self.dim as u32).to_le_bytes());
@@ -200,10 +237,12 @@ impl Vectors {
                 out.extend_from_slice(&scale.to_le_bytes());
                 let codes = &rows.codes[row * self.dim..(row + 1) * self.dim];
                 out.extend(codes.iter().map(|&code| code as u8));
+                flush(&mut out, SAVE_CHUNK)?;
             }
         }
-        out.extend_from_slice(&atticdb_tape::crc32c(&out).to_le_bytes());
-        out
+        flush(&mut out, 0)?;
+        drop(flush);
+        sink(&crc.finish().to_le_bytes())
     }
 
     /// Reads a file [`Vectors::encode`] wrote for `model` and `dim`. The error says why it
@@ -356,17 +395,46 @@ impl Source {
 
     /// Writes the index to [`NEXT`], syncs it and renames it over [`FILE`]. The directory
     /// isn't synced: after a crash an older file, or none, is caught up or rebuilt.
-    fn save(&self, bytes: &[u8]) -> atticdb_tape::Result<()> {
+    ///
+    /// It encodes under the read lock, so searches and stats go on. Only this thread writes
+    /// the index, so nothing waits for the lock meanwhile.
+    fn save(&self, shared: &RwLock<Vectors>) -> atticdb_tape::Result<()> {
         let io = self.io.as_ref();
         let next = self.dir.join(NEXT);
         if io.exists(&next)? {
             io.remove(&next)?;
         }
         let file = io.create(&next)?;
-        let written = io.write_at(file, 0, bytes).and_then(|()| io.sync_data(file));
+        let written = (|| {
+            let poisoned =
+                || atticdb_tape::Error::Io(std::io::ErrorKind::Other, "index lock poisoned".into());
+            let vectors = shared.read().map_err(|_| poisoned())?;
+            let mut at = 0u64;
+            vectors.encode(|bytes| {
+                io.write_at(file, at, bytes)?;
+                at += bytes.len() as u64;
+                Ok::<(), atticdb_tape::Error>(())
+            })?;
+            drop(vectors);
+            io.sync_data(file)
+        })();
         let closed = io.close(file);
         written.and(closed)?;
         io.rename(&next, &self.dir.join(FILE))
+    }
+
+    /// Whether a forget above `floor` is among the durable records from `from` on, and the
+    /// last LSN looked at. Only headers are read, except a forget's.
+    fn forget_above(&self, from: u64, floor: u64) -> Result<(bool, u64), String> {
+        let end = self.reads.durable_lsn();
+        let mut reader = self.reads.reader();
+        for lsn in from.max(floor + 1)..=end {
+            let forget = reader.read_if(lsn, |header| header.kind == Kind::Forget);
+            if forget.map_err(|error| error.to_string())?.is_some() {
+                return Ok((true, lsn));
+            }
+        }
+        Ok((false, end))
     }
 
     /// Deletes the saved index, if any.
@@ -399,17 +467,27 @@ fn read_all(io: &dyn Io, path: &Path) -> atticdb_tape::Result<Vec<u8>> {
 }
 
 /// Embeds every durable record above the index's LSN, in batches. Stops early when `stop`
-/// is set, so a drop never waits for a long rebuild.
-fn catch_up(source: &Source, shared: &Mutex<Vectors>, stop: &AtomicBool) -> Result<(), String> {
-    let poisoned = |_| "vector index lock poisoned".to_owned();
+/// is set, so a drop never waits for a long rebuild. A stopped index only reads headers, and
+/// clears its vectors on a forget.
+fn catch_up(source: &Source, shared: &RwLock<Vectors>, stop: &AtomicBool) -> Result<(), String> {
+    fn poisoned<T>(_: T) -> String {
+        "vector index lock poisoned".to_owned()
+    }
     while !stop.load(Ordering::Acquire) {
-        let (from, floor) = {
-            let vectors = lock(shared).map_err(poisoned)?;
-            if vectors.stopped.is_some() {
-                return Ok(());
-            }
-            (vectors.lsn + 1, vectors.forget_floor)
+        let (from, floor, stopped) = {
+            let vectors = shared.read().map_err(poisoned)?;
+            let from = vectors.lsn.max(vectors.scanned) + 1;
+            (from, vectors.forget_floor, vectors.stopped.is_some())
         };
+        if stopped {
+            let (forget, scanned) = source.forget_above(from, floor)?;
+            let mut vectors = shared.write().map_err(poisoned)?;
+            if forget {
+                vectors.clear(source.reads.durable_lsn());
+            }
+            vectors.scanned = scanned;
+            return Ok(());
+        }
         let end = source.reads.durable_lsn().min(from.saturating_add(BATCH - 1));
         if from > end {
             return Ok(());
@@ -431,7 +509,7 @@ fn catch_up(source: &Source, shared: &Mutex<Vectors>, stop: &AtomicBool) -> Resu
         if forget {
             // Every durable forget is in the forget set by now, so the rebuild skips what
             // they hide. Only a forget above this floor resets again.
-            lock(shared).map_err(poisoned)?.reset(source.reads.durable_lsn());
+            shared.write().map_err(poisoned)?.reset(source.reads.durable_lsn());
             if let Err(error) = source.remove() {
                 eprintln!("atticdb: cannot delete the vector index after a forget: {error}");
             }
@@ -458,9 +536,10 @@ fn catch_up(source: &Source, shared: &Mutex<Vectors>, stop: &AtomicBool) -> Resu
             }
             rows.push((tenant, lsn, mark, vector));
         }
-        let mut vectors = lock(shared).map_err(poisoned)?;
+        let mut vectors = shared.write().map_err(poisoned)?;
         for (tenant, lsn, mark, vector) in rows {
             if !vectors.add(tenant, lsn, mark, vector.as_deref()) {
+                vectors.scanned = vectors.lsn;
                 return Ok(());
             }
         }
@@ -471,7 +550,7 @@ fn catch_up(source: &Source, shared: &Mutex<Vectors>, stop: &AtomicBool) -> Resu
 /// Owns the vector index and the thread that builds and saves it.
 #[derive(Debug)]
 pub(crate) struct VectorIndexer {
-    vectors: Arc<Mutex<Vectors>>,
+    vectors: Arc<RwLock<Vectors>>,
     embedder: Arc<dyn Embedder>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -490,7 +569,7 @@ impl VectorIndexer {
         embedder: Arc<dyn Embedder>,
         budget: usize,
     ) -> std::io::Result<Self> {
-        let vectors = Arc::new(Mutex::new(Vectors::new(embedder.id(), embedder.dim(), budget)));
+        let vectors = Arc::new(RwLock::new(Vectors::new(embedder.id(), embedder.dim(), budget)));
         let stop = Arc::new(AtomicBool::new(false));
         let source = Source { reads, state, io, dir, embedder: embedder.clone() };
         let (shared, stopping) = (vectors.clone(), stop.clone());
@@ -501,7 +580,7 @@ impl VectorIndexer {
 
     /// Runs `f` on the index as it is.
     pub(crate) fn with<T>(&self, f: impl FnOnce(&Vectors) -> T) -> Option<T> {
-        self.vectors.lock().ok().map(|vectors| f(&vectors))
+        self.vectors.read().ok().map(|vectors| f(&vectors))
     }
 
     /// The model that embeds queries.
@@ -513,16 +592,16 @@ impl VectorIndexer {
 /// What the builder does with the file after a catch-up.
 enum Disk {
     Keep,
-    Save(Vec<u8>),
+    Save,
     Remove,
 }
 
-/// The builder thread: load or rebuild, follow the tape, save now and then and at the end.
-/// The index lock is held only to copy state, never across file I/O or sleep.
-fn run(source: &Source, shared: &Mutex<Vectors>, stop: &AtomicBool, budget: usize) {
+/// The builder thread: load or rebuild, follow the tape, save when due and at the end. The
+/// write lock is held only to change the index, never across file I/O or sleep.
+fn run(source: &Source, shared: &RwLock<Vectors>, stop: &AtomicBool, budget: usize) {
     let floor = source.reads.durable_lsn();
     let loaded = source.load(budget);
-    match (shared.lock(), loaded) {
+    match (shared.write(), loaded) {
         (Ok(mut vectors), Ok(saved)) => *vectors = saved,
         (Ok(mut vectors), Err(reason)) => {
             vectors.reset(floor);
@@ -530,45 +609,54 @@ fn run(source: &Source, shared: &Mutex<Vectors>, stop: &AtomicBool, budget: usiz
         }
         (Err(_), _) => return,
     }
-    let mut saved_at = Instant::now();
+    // A stopped index deletes its file once. It is never saved again.
+    let mut removed = false;
+    let mut retry_at = Instant::now();
     loop {
         let stopping = stop.load(Ordering::Acquire);
         if let Err(error) = catch_up(source, shared, stop) {
-            if let Ok(mut vectors) = shared.lock() {
+            if let Ok(mut vectors) = shared.write() {
                 vectors.stopped = Some(error);
             }
         }
-        let disk = {
-            let Ok(mut vectors) = shared.lock() else { return };
-            let unsaved = std::mem::take(&mut vectors.unsaved);
-            if vectors.stopped.is_some() {
-                // A stopped index may hold vectors a later forget hides. Keep none on disk.
-                if unsaved > 0 {
-                    Disk::Remove
-                } else {
-                    Disk::Keep
-                }
-            } else if unsaved >= SAVE_RECORDS
-                || (unsaved > 0 && (stopping || saved_at.elapsed() >= SAVE_EVERY))
-            {
-                Disk::Save(vectors.encode())
-            } else {
-                vectors.unsaved = unsaved;
+        let Ok(vectors) = shared.read() else { return };
+        let (stopped, due, unsaved) = (vectors.stopped.is_some(), vectors.due(), vectors.unsaved);
+        let (from, floor) = (vectors.lsn + 1, vectors.forget_floor);
+        drop(vectors);
+        let disk = if stopped {
+            if removed {
                 Disk::Keep
+            } else {
+                Disk::Remove
             }
+        } else if stopping {
+            // The catch-up was cut short. A forget it didn't reach may hide saved vectors.
+            match source.forget_above(from, floor) {
+                Ok((false, _)) if unsaved > 0 => Disk::Save,
+                Ok((false, _)) => Disk::Keep,
+                Ok((true, _)) | Err(_) => Disk::Remove,
+            }
+        } else if due && Instant::now() >= retry_at {
+            Disk::Save
+        } else {
+            Disk::Keep
         };
         let result = match disk {
             Disk::Keep => Ok(()),
             Disk::Remove => source.remove(),
-            Disk::Save(bytes) => {
-                saved_at = Instant::now();
-                source.save(&bytes)
-            }
+            Disk::Save => source.save(shared),
         };
-        if let Err(error) = result {
-            eprintln!("atticdb: cannot save the vector index: {error}");
-            if let Ok(mut vectors) = shared.lock() {
-                vectors.unsaved = vectors.unsaved.max(1);
+        match (result, disk) {
+            (Ok(()), Disk::Remove) => removed = stopped,
+            (Ok(()), Disk::Save) => {
+                if let Ok(mut vectors) = shared.write() {
+                    vectors.unsaved = vectors.unsaved.saturating_sub(unsaved);
+                }
+            }
+            (Ok(()), Disk::Keep) => {}
+            (Err(error), _) => {
+                eprintln!("atticdb: cannot save or delete the vector index: {error}");
+                retry_at = Instant::now() + RETRY;
             }
         }
         if stopping {
@@ -593,6 +681,17 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
+    fn encoded(vectors: &Vectors) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        vectors
+            .encode(|piece| {
+                bytes.extend_from_slice(piece);
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+        bytes
+    }
+
     fn mark(lsn: u64) -> Mark {
         Mark { kind: Kind::Turn as u8, txn: lsn, commit_time_ns: lsn * 10, tenant: 1 }
     }
@@ -605,7 +704,7 @@ mod tests {
         assert!(vectors.add(2, 3, mark(3), Some(&[0.0, 3.0, 4.0])));
         assert!(vectors.add(1, 4, mark(4), Some(&[0.0, 0.0, 0.0])), "zero isn't indexed");
         assert!(vectors.add(1, 5, mark(5), Some(&[0.6, 0.8, 0.0])));
-        let bytes = vectors.encode();
+        let bytes = encoded(&vectors);
         let loaded = Vectors::decode(&bytes, "m", 3, usize::MAX).unwrap();
         assert_eq!((loaded.lsn, loaded.mark, loaded.records), (5, Some(mark(5)), 3));
         assert_eq!((loaded.forget_floor, loaded.bytes), (5, vectors.bytes));
@@ -646,6 +745,38 @@ mod tests {
         let approx: f32 = query.iter().zip(&codes).map(|(q, &c)| q * f32::from(c)).sum::<f32>();
         assert!((approx * scale - exact).abs() < 0.01, "{} vs {exact}", approx * scale);
         assert_eq!(quantize(&[f32::NAN, 1.0]), None);
+    }
+
+    #[test]
+    fn saves_scale_with_the_index_and_stream_in_chunks() {
+        let mut vectors = Vectors::new("m", 4, usize::MAX);
+        let rows = 3 * SAVE_RECORDS * SAVE_SHARE;
+        for lsn in 1..=rows {
+            let x = lsn as f32;
+            assert!(vectors.add((lsn % 3) as u32, lsn, mark(lsn), Some(&[x, 1.0, -x, 0.5])));
+        }
+        // 122,880 vectors: a save waits for a tenth of them, not 4,096.
+        vectors.unsaved = SAVE_RECORDS;
+        assert!(!vectors.due());
+        vectors.unsaved = rows / SAVE_SHARE;
+        assert!(vectors.due());
+        let mut pieces = 0;
+        let mut bytes = Vec::new();
+        vectors
+            .encode(|piece| {
+                pieces += 1;
+                bytes.extend_from_slice(piece);
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+        assert!(pieces > 2, "about 2.4 MiB comes in 1 MiB pieces, then the CRC");
+        let loaded = Vectors::decode(&bytes, "m", 4, usize::MAX).unwrap();
+        assert_eq!((loaded.lsn, loaded.records), (rows, rows as usize));
+        let query = [1.0, 0.0, -1.0, 0.0];
+        for tenant in 0..3 {
+            let want = vectors.top(tenant, &query, u64::MAX, 5);
+            assert_eq!(loaded.top(tenant, &query, u64::MAX, 5), want, "tenant {tenant}");
+        }
     }
 
     #[test]

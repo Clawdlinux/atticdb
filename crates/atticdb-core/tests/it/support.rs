@@ -83,12 +83,15 @@ pub(crate) use fs::TestDir;
 
 /// A model for hybrid search tests, with no download. Words in the same group share 1
 /// dimension, so "database" and "postgres" match by meaning. Other words hash into the rest.
-/// It counts its calls.
+/// It counts its calls, and [`TestEmbedder::hold`] can stop the next one.
 #[cfg(feature = "semantic")]
 #[derive(Debug)]
 pub(crate) struct TestEmbedder {
     pub(crate) id: String,
     pub(crate) calls: std::sync::atomic::AtomicU64,
+    /// 0 runs calls, 1 holds the next one, 2 is holding one.
+    gate: Mutex<u8>,
+    turn: std::sync::Condvar,
 }
 
 #[cfg(feature = "semantic")]
@@ -97,7 +100,24 @@ impl TestEmbedder {
         [&["database", "postgres", "sqlite"], &["deploy", "release", "ship"], &["cat", "kitten"]];
 
     pub(crate) fn new(id: &str) -> Arc<Self> {
-        Arc::new(Self { id: id.into(), calls: std::sync::atomic::AtomicU64::new(0) })
+        let calls = std::sync::atomic::AtomicU64::new(0);
+        Arc::new(Self { id: id.into(), calls, gate: Mutex::new(0), turn: Default::default() })
+    }
+
+    /// Makes the next call wait inside the model until [`TestEmbedder::release`].
+    pub(crate) fn hold(&self) {
+        *self.gate.lock().unwrap() = 1;
+    }
+
+    /// Waits until a call is held.
+    pub(crate) fn held(&self) {
+        let gate = self.gate.lock().unwrap();
+        drop(self.turn.wait_while(gate, |gate| *gate != 2).unwrap());
+    }
+
+    pub(crate) fn release(&self) {
+        *self.gate.lock().unwrap() = 0;
+        self.turn.notify_all();
     }
 
     pub(crate) fn calls(&self) -> u64 {
@@ -117,6 +137,13 @@ impl atticdb_core::Embedder for TestEmbedder {
 
     fn embed(&self, text: &str) -> Vec<f32> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut gate = self.gate.lock().unwrap();
+        if *gate == 1 {
+            *gate = 2;
+            self.turn.notify_all();
+            gate = self.turn.wait_while(gate, |gate| *gate == 2).unwrap();
+        }
+        drop(gate);
         let mut vector = vec![0.0; 16];
         let lower = text.to_lowercase();
         for word in lower.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() >= 3) {

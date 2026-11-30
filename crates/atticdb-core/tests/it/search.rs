@@ -931,3 +931,19 @@ fn ranked_search_scores_records_above_the_index_watermark() {
     assert_eq!(ranked(&engine, "tenant", r("caroline sunrise")), expected);
     assert_eq!(ranked(&engine, "tenant", r("zebra")), ["s:zebra crossing"], "unseen by the index");
 }
+
+/// An engine without a model can't update a vector index left by one that had it. So a forget
+/// deletes the file after its ack, and no vector of forgotten text stays on disk.
+#[test]
+fn a_forget_deletes_a_vector_index_no_model_maintains() {
+    let io: Arc<dyn atticdb_tape::Io> = Arc::new(SimDisk::new(86));
+    let engine = open(io.clone(), options());
+    say(&engine, &scope("s1"), "we picked postgres");
+    let file = std::path::Path::new("db").join("VECTORS");
+    let handle = io.create(&file).unwrap();
+    io.write_at(handle, 0, b"vectors of every turn").unwrap();
+    io.close(handle).unwrap();
+    let s1 = Selector::Session { agent: "agent".into(), session: "s1".into() };
+    engine.forget("tenant", s1, None, None).unwrap();
+    assert!(!io.exists(&file).unwrap());
+}
