@@ -5,22 +5,29 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, Prefix};
+use std::time::Duration;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetHandleInformation, SetHandleInformation, ERROR_IO_PENDING,
-    ERROR_LOCK_VIOLATION, ERROR_OPERATION_ABORTED, HANDLE, HANDLE_FLAG_INHERIT,
-    INVALID_HANDLE_VALUE,
+    CloseHandle, GetHandleInformation, SetHandleInformation, ERROR_ACCESS_DENIED,
+    ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_IO_PENDING, ERROR_LOCK_VIOLATION,
+    ERROR_NOT_SUPPORTED, ERROR_OPERATION_ABORTED, ERROR_SHARING_VIOLATION, GENERIC_WRITE, HANDLE,
+    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Cryptography::{
     BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FileStandardInfo, GetDiskFreeSpaceExW, GetFileInformationByHandleEx, LockFileEx, MoveFileExW,
-    UnlockFileEx, FILE_STANDARD_INFO, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
-    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    FileRenameInfoEx, FileStandardInfo, GetDiskFreeSpaceExW, GetFileInformationByHandleEx,
+    LockFileEx, MoveFileExW, SetFileInformationByHandle, UnlockFileEx, DELETE,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_RENAME_INFO, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, LOCKFILE_EXCLUSIVE_LOCK,
+    LOCKFILE_FAIL_IMMEDIATELY, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
 };
 use windows_sys::Win32::System::SystemServices::PROCESS_MITIGATION_STRICT_HANDLE_CHECK_POLICY;
 use windows_sys::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetProcessMitigationPolicy, ProcessStrictHandleCheckPolicy,
+};
+use windows_sys::Win32::System::WindowsProgramming::{
+    FILE_RENAME_FLAG_POSIX_SEMANTICS, FILE_RENAME_FLAG_REPLACE_IF_EXISTS,
 };
 use windows_sys::Win32::System::IO::{
     CancelIoEx, GetOverlappedResult, OVERLAPPED, OVERLAPPED_0, OVERLAPPED_0_0,
@@ -118,12 +125,146 @@ pub fn allocated_bytes(file: &File) -> io::Result<u64> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "negative file allocation size"))
 }
 
-/// Renames `from` to `to`, replacing `to` if it exists.
+/// How many times [`rename_write_through`] retries a rename that another handle blocks.
+const RENAME_RETRIES: u32 = 6;
+
+/// The first wait before a retry. Each wait doubles, so 6 retries wait 630 ms in all.
+const RENAME_FIRST_WAIT: Duration = Duration::from_millis(10);
+
+/// Renames `from` to `to`, replacing `to` if it exists. Returns once the rename is on disk.
 ///
-/// Uses `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`.
-/// Write-through makes the call return only after the rename is flushed to disk.
+/// It renames through a handle to `from`, with `FileRenameInfoEx` and POSIX semantics.
+/// Then another handle on `to` doesn't block the replace if it allows delete.
+/// That handle keeps the old file. Scanners and indexers open files this way.
+/// `MoveFileExW` fails with access denied there. See rust-lang/rust#123985.
+/// `FlushFileBuffers` then flushes that handle and the directory that holds `to`.
+/// The new name lives in that directory. Some file systems, such as FAT, refuse a directory
+/// flush. There it is best effort, like the rest of their metadata.
+///
+/// It falls back to `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`.
+/// It does so when `from` can't be opened for the rename, or POSIX renames are missing.
+/// Windows 10 1607 and later have them on NTFS.
+///
+/// A handle that denies delete still blocks the replace. So access denied and sharing
+/// violation errors are retried [`RENAME_RETRIES`] times before they are returned.
 pub fn rename_write_through(from: &Path, to: &Path) -> io::Result<()> {
-    let (from, to) = (wide(from)?, wide(to)?);
+    let (from_wide, to_wide) = (wide(from)?, wide(to)?);
+    let (mut retries, mut wait) = (RENAME_RETRIES, RENAME_FIRST_WAIT);
+    loop {
+        match rename_once(from, &from_wide, &to_wide) {
+            Err(error) if retries > 0 && busy(&error) => {
+                std::thread::sleep(wait);
+                retries -= 1;
+                wait *= 2;
+            }
+            Ok(Some(renamed)) => {
+                renamed.sync_all()?;
+                return flush_parent(to);
+            }
+            Ok(None) => return Ok(()),
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Flushes the directory that holds `path`, so a new name in it is on disk.
+///
+/// Best effort where the file system refuses a directory handle or its flush, as FAT and
+/// exFAT can. Those refusals are access denied, invalid function or invalid parameter.
+/// Any other error is returned.
+fn flush_parent(path: &Path) -> io::Result<()> {
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    match flush_dir(parent) {
+        Err(error)
+            if is(&error, ERROR_ACCESS_DENIED)
+                || is(&error, ERROR_INVALID_FUNCTION)
+                || is(&error, ERROR_INVALID_PARAMETER) =>
+        {
+            Ok(())
+        }
+        flushed => flushed,
+    }
+}
+
+/// Opens `dir` and calls `FlushFileBuffers` on it. Returns every error.
+///
+/// A directory handle needs `FILE_FLAG_BACKUP_SEMANTICS`, and the flush needs write access.
+fn flush_dir(dir: &Path) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .access_mode(GENERIC_WRITE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)?
+        .sync_all()
+}
+
+/// Makes 1 rename attempt. A failed attempt changes nothing.
+///
+/// Returns the handle it renamed through, which still needs a flush.
+/// Returns `None` when `MoveFileExW` did the rename, as that call flushes it.
+fn rename_once(from: &Path, from_wide: &[u16], to_wide: &[u16]) -> io::Result<Option<File>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // DELETE allows the rename and GENERIC_WRITE the flush. The open shares everything,
+    // as MoveFileExW does. With OPEN_REPARSE_POINT a link is renamed, not its target.
+    let opened = std::fs::OpenOptions::new()
+        .access_mode(DELETE | GENERIC_WRITE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(from);
+    let Ok(file) = opened else {
+        return move_file(from_wide, to_wide).map(|()| None);
+    };
+    match posix_rename(&file, to_wide) {
+        Ok(()) => Ok(Some(file)),
+        Err(error) if unsupported(&error) => {
+            drop(file);
+            move_file(from_wide, to_wide).map(|()| None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Renames the file `file` refers to as `to`, replacing any file there with POSIX semantics.
+/// `to` is an absolute, NUL-terminated UTF-16 path, as [`wide`] returns.
+fn posix_rename(file: &File, to: &[u16]) -> io::Result<()> {
+    // FILE_RENAME_INFO ends in a variable-length FileName. windows-sys declares it as
+    // `[u16; 1]`, so the name starts at that field's offset and runs past the struct.
+    // The buffer holds the offset plus 2 bytes per unit of `to`, NUL included.
+    // FileNameLength counts the name's bytes without the NUL.
+    // A Vec of whole zeroed structs has the struct's alignment and no uninitialized bytes.
+    let name_offset = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
+    let size = name_offset + size_of_val(to);
+    let too_long = || io::Error::new(io::ErrorKind::InvalidInput, "path too long to rename to");
+    let size_u32 = u32::try_from(size).map_err(|_| too_long())?;
+    let name_bytes = u32::try_from(size_of_val(to).saturating_sub(2)).map_err(|_| too_long())?;
+    let mut buf = vec![FILE_RENAME_INFO::default(); size.div_ceil(size_of::<FILE_RENAME_INFO>())];
+    buf[0].Anonymous.Flags = FILE_RENAME_FLAG_POSIX_SEMANTICS | FILE_RENAME_FLAG_REPLACE_IF_EXISTS;
+    buf[0].FileNameLength = name_bytes;
+    let info = buf.as_mut_ptr();
+    // SAFETY: `info` comes from the whole buffer, which spans at least `size` bytes. So the
+    // `to.len()` units from `name_offset` fit. The offset is a field offset in a struct
+    // aligned to at least 2, so the u16 writes are aligned. `to` is a separate allocation.
+    unsafe {
+        info.byte_add(name_offset).cast::<u16>().copy_from_nonoverlapping(to.as_ptr(), to.len());
+    }
+    // SAFETY: `file` keeps the handle open. `info` points at `size` initialized bytes in `buf`,
+    // which outlives the call. The call only reads them.
+    let ok = unsafe {
+        SetFileInformationByHandle(file.as_raw_handle(), FileRenameInfoEx, info.cast(), size_u32)
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Renames with `MoveFileExW`. Both arguments are NUL-terminated UTF-16 paths.
+/// Write-through makes the call return only after the rename is flushed to disk.
+fn move_file(from: &[u16], to: &[u16]) -> io::Result<()> {
     // SAFETY: both arguments are NUL-terminated UTF-16 strings that outlive the call.
     let ok = unsafe {
         MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
@@ -132,6 +273,18 @@ pub fn rename_write_through(from: &Path, to: &Path) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Errors another handle on a file can cause. They clear once that handle closes.
+fn busy(error: &io::Error) -> bool {
+    is(error, ERROR_ACCESS_DENIED) || is(error, ERROR_SHARING_VIOLATION)
+}
+
+/// Errors from an OS or file system without `FileRenameInfoEx` or POSIX renames.
+fn unsupported(error: &io::Error) -> bool {
+    is(error, ERROR_INVALID_PARAMETER)
+        || is(error, ERROR_NOT_SUPPORTED)
+        || is(error, ERROR_INVALID_FUNCTION)
 }
 
 /// Fills `buf` from the system preferred random number generator.
@@ -440,6 +593,77 @@ mod tests {
         assert_eq!(std::fs::read(&to).unwrap(), b"new");
         assert!(!from.try_exists().unwrap());
         assert!(rename_write_through(&from, &to).is_err());
+    }
+
+    fn open_shared(path: &Path, share: u32) -> File {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(share).open(path).unwrap()
+    }
+
+    /// Scanners and indexers open files with full share flags. That must not block a replace.
+    #[test]
+    fn rename_write_through_replaces_a_target_held_open_with_full_sharing() {
+        let dir = TestDir::new();
+        let (from, to) = (dir.0.join("from"), dir.0.join("to"));
+        std::fs::write(&from, b"new").unwrap();
+        std::fs::write(&to, b"old").unwrap();
+        let mut holder = open_shared(&to, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+        rename_write_through(&from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+        assert!(!from.try_exists().unwrap());
+        let mut held = String::new();
+        holder.read_to_string(&mut held).unwrap();
+        assert_eq!(held, "old", "the holder keeps the replaced file");
+    }
+
+    /// A holder without FILE_SHARE_DELETE blocks the replace until it closes.
+    #[test]
+    fn rename_write_through_retries_while_a_holder_denies_delete() {
+        let dir = TestDir::new();
+        let (from, to) = (dir.0.join("from"), dir.0.join("to"));
+        std::fs::write(&from, b"new").unwrap();
+        std::fs::write(&to, b"old").unwrap();
+        let holder = open_shared(&to, FILE_SHARE_READ | FILE_SHARE_WRITE);
+        let closer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(holder);
+        });
+        rename_write_through(&from, &to).unwrap();
+        closer.join().unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+        assert!(!from.try_exists().unwrap());
+    }
+
+    /// A holder that never closes makes the replace fail after the retries, with nothing moved.
+    #[test]
+    fn rename_write_through_gives_up_on_a_holder_that_stays() {
+        let dir = TestDir::new();
+        let (from, to) = (dir.0.join("from"), dir.0.join("to"));
+        std::fs::write(&from, b"new").unwrap();
+        std::fs::write(&to, b"old").unwrap();
+        let holder = open_shared(&to, FILE_SHARE_READ | FILE_SHARE_WRITE);
+        let error = rename_write_through(&from, &to).unwrap_err();
+        assert!(busy(&error), "{error:?}");
+        drop(holder);
+        assert_eq!(std::fs::read(&to).unwrap(), b"old");
+        assert_eq!(std::fs::read(&from).unwrap(), b"new");
+    }
+
+    /// On NTFS the parent flush must really run, not fall into the best-effort path.
+    #[test]
+    fn rename_write_through_flushes_the_parent_directory() {
+        let dir = TestDir::new();
+        flush_dir(&dir.0).unwrap();
+        let missing = flush_dir(&dir.0.join("missing")).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound, "{missing:?}");
+        // A bare file name flushes the current directory.
+        flush_parent(Path::new("name")).unwrap();
+        let (from, to) = (dir.0.join("from"), dir.0.join("to"));
+        std::fs::write(&from, b"new").unwrap();
+        std::fs::write(&to, b"old").unwrap();
+        rename_write_through(&from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+        assert!(!from.try_exists().unwrap());
     }
 
     #[test]
