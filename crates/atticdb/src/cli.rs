@@ -65,7 +65,7 @@ pub const USAGE: &str = "usage:
   It writes facts.md only when at least 1 fact is left. Forgotten turns show as placeholders.
   Forgotten facts are left out.
   studio serves a read-only page on 127.0.0.1 and opens it. With --allow-forget it can also forget
-  sessions and fact keys. It runs until Ctrl-C.
+  sessions and fact keys, and edit a fact as a new revision. It runs until Ctrl-C.
   setup finds VS Code, Copilot CLI, Claude Code, Codex, Gemini CLI, Antigravity, Claude Desktop,
   Cursor and Windsurf. It asks which to connect and shows the plan. Then it connects them and checks each.
   See atticdb setup --help.

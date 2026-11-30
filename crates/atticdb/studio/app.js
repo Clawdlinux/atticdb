@@ -1,6 +1,6 @@
 'use strict';
 // AtticDB studio: a read-only page over the studio bridge on 127.0.0.1. Started with --allow-forget, it can also
-// forget sessions and fact keys, after a confirm step.
+// forget sessions and fact keys, after a confirm step, and edit a fact's value as a new revision.
 // Every store value (content, keys, agent and session names) is untrusted text. It reaches the page only
 // through text nodes and attribute values: never as markup, never in a class, tag or attribute name, and
 // in a URL only as a query parameter built with URLSearchParams.
@@ -246,7 +246,7 @@ const infoReady = api('info').then((info) => {
   byId('scope-store').textContent = Object.hasOwn(STORE_NAME, info.store) ? STORE_NAME[info.store] : info.store;
   // a line may break before any slash of the path
   if (info.home) put(byId('scope-path'), info.home.split('/').map((part, i) => (i ? [h('wbr'), '/' + part] : part)));
-  byId('version').textContent = `atticdb ${info.version}. ${info.forget === true ? 'Forget is on.' : 'Read only.'}`;
+  byId('version').textContent = `atticdb ${info.version}. ${info.forget === true ? 'Forget and edit are on.' : 'Read only.'}`;
   return info;
 }, () => null);
 
@@ -418,6 +418,82 @@ function forgetControls({ label, noun, screen, title, later, items }) {
       button.focus({ preventScroll: true });
     },
   };
+}
+
+// ---------- edit: a fact's new value as a new revision, also only with --allow-forget ----------
+// The studio takes a body of at most 64 KiB. A bigger value is for `atticdb fact set`.
+const WRITE_BYTES = 65536;
+// Set right before the redraw a save asks for. The fact screen for that key shows the message.
+let afterEdit = null;
+function editError(r) {
+  if (outcomeOf(r) === 'unknown') return 'The answer was lost, so it may be saved. Save again to send the same request.';
+  if (r.status === 401) return 'This link is out of date. Open the link atticdb studio printed.';
+  if (r.status === 413 || r.error === 'too_large') return 'This value is too big for studio. Use atticdb fact set.';
+  if (r.error === 'store_unreachable') return "Couldn't reach the store. Nothing was saved.";
+  return `The store answered ${r.error || 'with an error'}${r.message ? ': ' + r.message : ''}. Nothing was saved.`;
+}
+// Swaps the current value for a box holding it. Save sends the text with the LSN the page read as if_lsn, so the
+// store refuses it when the key changed since. The page then shows the new value and keeps the text in the box.
+function openEditor(body, key, cur) {
+  const id = renderId;
+  let base = { lsn: cur.lsn, content: cur.content };
+  // the request of a save whose answer was lost: the same text on the same LSN resends it with the same retry key
+  let pending = null;
+  let saving = false;
+  const box = h('textarea', { class: 'edit-box', rows: String(Math.min(16, Math.max(4, cur.content.split('\n').length + 1))), spellcheck: 'false', 'aria-label': 'New value for ' + key });
+  box.value = cur.content;
+  const save = h('button', { class: 'btn primary', type: 'button' }, 'Save');
+  const cancel = h('button', { class: 'btn', type: 'button', on: { click: redraw } }, 'Cancel');
+  const status = h('p', { class: 'edit-status', role: 'status' });
+  put(body, h('div', { class: 'editor' }, box,
+    h('p', { class: 'chart-note' }, 'Saving writes a new revision as studio. The old value stays in the revisions below.'),
+    h('div', { class: 'edit-actions' }, save, cancel), status));
+  box.focus();
+  save.addEventListener('click', async () => {
+    if (saving) return;
+    const content = box.value;
+    if (base && content === base.content) { status.textContent = 'No change to save.'; return; }
+    const ifLsn = base ? base.lsn : 0;
+    const same = pending && pending.content === content && pending.if_lsn === ifLsn;
+    const idem_key = same ? pending.idem_key : retryKey();
+    // No meta: a double can't hold a u64 such as a file ref's modified_ns, so the studio copies meta from the store.
+    const req = { idem_key, key, content, if_lsn: ifLsn };
+    if (new TextEncoder().encode(JSON.stringify(req)).length > WRITE_BYTES) { status.textContent = editError({ status: 413 }); return; }
+    pending = { idem_key, content, if_lsn: ifLsn };
+    saving = true;
+    save.setAttribute('aria-disabled', 'true');
+    status.textContent = 'Saving...';
+    let r;
+    try { r = await post('fact', req); } catch (err) {
+      if (!(err instanceof ApiError)) throw err;
+      r = { outcome: err.code === 'offline' ? 'unknown' : 'not_sent', error: err.code, status: err.status, message: err.detail };
+    }
+    if (id !== renderId) return;
+    saving = false;
+    save.removeAttribute('aria-disabled');
+    if (outcomeOf(r) !== 'unknown') pending = null;
+    if (outcomeOf(r) === 'committed') {
+      const hid = r.redacted && typeof r.redacted === 'object' ? Object.values(r.redacted).reduce((a, b) => a + b, 0) : 0;
+      afterEdit = { key, message: `Saved a new revision at LSN ${r.lsn}.${hid ? ` Hid ${count(hid, 'secret')} before saving.` : ''}` };
+      render(false);
+      return;
+    }
+    if (r.error !== 'conflict') { status.textContent = editError(r); return; }
+    // Someone else wrote the key. Show what it holds now, and save on top of that only when asked again.
+    let now;
+    try { now = (await api('v1/facts/get', { key })).fact; } catch (err) {
+      if (!(err instanceof ApiError)) throw err;
+      if (id !== renderId) return;
+      status.textContent = "This fact changed after the page loaded, so nothing was saved. Couldn't read the new value. Cancel to load it.";
+      return;
+    }
+    if (id !== renderId) return;
+    base = now ? { lsn: now.lsn, content: now.content } : null;
+    put(status, 'This fact changed after the page loaded, so nothing was saved. ',
+      now ? ['It now reads ', h('q', null, preview(now.content)), ', set by ', nameOf(now.agent), ' ', whenWords(now.commit_time_ns), '. ']
+        : 'It has no value now. ',
+      'Your text is still in the box. Save again to replace that, or Cancel to load it.');
+  });
 }
 
 // ---------- records: a turn or a fact revision as one row ----------
@@ -1251,9 +1327,17 @@ async function factScreen(main, p) {
     later: 'Revisions written after this page loaded stay visible.',
     items: () => (pin === null ? null : [{ id: JSON.stringify(['key', key]), name: code(key), selector: { key }, upTo: pin }]),
   }) : null;
+  const edit = canForget(info) ? h('button', { class: 'btn', type: 'button', 'aria-disabled': 'true' }, 'Edit') : null;
+  const editStatus = h('p', { class: 'forget-status', role: 'status' });
+  const saved = afterEdit && afterEdit.key === key ? afterEdit.message : null;
+  afterEdit = null;
   if (forget) {
-    now.el.before(h('div', { class: 'toolbar' }, forget.button, forget.status));
+    now.el.before(h('div', { class: 'toolbar' }, edit, forget.button, forget.status, editStatus));
     forget.placed();
+  }
+  if (saved) {
+    editStatus.textContent = saved;
+    edit.focus({ preventScroll: true });
   }
   // 1 read, so the current value, a delete and the revisions all come from the same snapshot of the store
   let hist;
@@ -1264,12 +1348,22 @@ async function factScreen(main, p) {
   }
   if (id !== renderId) return;
   const list = hist.revisions;
-  if (!list.length) { empty(now.body, ['No fact has the key ', code(key), '.']); revs.el.remove(); note(finding, 'No such fact.'); if (forget) forget.button.remove(); return; }
+  if (!list.length) { empty(now.body, ['No fact has the key ', code(key), '.']); revs.el.remove(); note(finding, 'No such fact.'); if (forget) forget.button.remove(); if (edit) edit.remove(); return; }
   // the newest revision is the current value, unless it is a delete or forgotten
   const last = list[0];
   const cur = last.deleted || last.redacted === true ? null : last;
   pin = last.lsn;
   if (forget) forget.enable(last.redacted !== true);
+  // Only a current value is edited. A deleted or forgotten key has none.
+  if (edit && cur) {
+    edit.removeAttribute('aria-disabled');
+    edit.addEventListener('click', () => {
+      if (edit.getAttribute('aria-disabled') === 'true') return;
+      edit.setAttribute('aria-disabled', 'true');
+      editStatus.textContent = '';
+      openEditor(now.body, key, cur);
+    });
+  } else if (edit) edit.remove();
   // truncated: the store lists only its newest revisions, at most 16 and 8 MiB of them. The log keeps every one.
   const shown = `${count(list.length, 'revision')}${hist.truncated ? ' shown' : ''}`;
   const line = (label, ...v) => h('span', null, label, ' ', h('b', null, v));

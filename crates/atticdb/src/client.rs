@@ -1060,7 +1060,7 @@ fn describe(reply: &Value) -> String {
 }
 
 /// Hides secrets in a write's `content` and `meta` strings. Returns what it hid.
-fn redact(object: &mut Value) -> Counts {
+pub(crate) fn redact(object: &mut Value) -> Counts {
     let (redactor, mut hidden) = (Redactor::from_env(), Counts::new());
     for field in ["content", "meta"] {
         if let Some(value) = object.get_mut(field) {
@@ -1357,7 +1357,7 @@ fn tool_error(text: String) -> Value {
 }
 
 /// Percent-encodes a query value.
-fn encode(text: &str) -> String {
+pub(crate) fn encode(text: &str) -> String {
     text.bytes()
         .map(|byte| match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
