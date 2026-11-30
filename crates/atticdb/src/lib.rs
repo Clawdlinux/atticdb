@@ -23,6 +23,7 @@ pub mod listen;
 pub mod mcp;
 pub mod ops;
 pub mod outcome;
+pub mod pause;
 mod platform;
 mod redact;
 pub mod serve;

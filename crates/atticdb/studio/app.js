@@ -1,6 +1,7 @@
 'use strict';
 // AtticDB studio: a read-only page over the studio bridge on 127.0.0.1. Started with --allow-forget, it can also
-// forget sessions and fact keys, after a confirm step, and edit a fact's value as a new revision.
+// forget sessions and fact keys, after a confirm step, edit a fact's value as a new revision, and flip the switches
+// that pause an app's capture.
 // Every store value (content, keys, agent and session names) is untrusted text. It reaches the page only
 // through text nodes and attribute values: never as markup, never in a class, tag or attribute name, and
 // in a URL only as a query parameter built with URLSearchParams.
@@ -246,7 +247,7 @@ const infoReady = api('info').then((info) => {
   byId('scope-store').textContent = Object.hasOwn(STORE_NAME, info.store) ? STORE_NAME[info.store] : info.store;
   // a line may break before any slash of the path
   if (info.home) put(byId('scope-path'), info.home.split('/').map((part, i) => (i ? [h('wbr'), '/' + part] : part)));
-  byId('version').textContent = `atticdb ${info.version}. ${info.forget === true ? 'Forget and edit are on.' : 'Read only.'}`;
+  byId('version').textContent = `atticdb ${info.version}. ${info.forget === true ? 'Forget, edit and pause are on.' : 'Read only.'}`;
   return info;
 }, () => null);
 
@@ -783,7 +784,12 @@ async function showBlock(body, repo, copyInto, more) {
   }
   if (id !== renderId) return null;
   if (b.block === null) {
-    empty(body, ['A new chat in ', h('b', null, repo), ' starts with no memory block. Agents add one by saving facts under ', code(`repo/${repo}/`), ' or turns in session ', h('b', null, repo), '.']);
+    // The block is empty while every app is paused, whatever memory holds.
+    let all = null;
+    try { all = (await api('v1/pause')).all; } catch (err) { if (!(err instanceof ApiError)) throw err; }
+    if (id !== renderId) return null;
+    if (all) empty(body, ['Capture is paused for every app, so a new chat starts with no memory block. ', h('a', { class: 'link', href: href('apps') }, 'Resume it on Apps'), '.']);
+    else empty(body, ['A new chat in ', h('b', null, repo), ' starts with no memory block. Agents add one by saving facts under ', code(`repo/${repo}/`), ' or turns in session ', h('b', null, repo), '.']);
     return b;
   }
   const cut = b.block.endsWith('\n(more in atticdb)');
@@ -881,6 +887,189 @@ async function storeLine(line) {
     if (id !== renderId) return;
     put(line, head, h('p', null, statsRefused(err) ? STATS_REFUSED : errorShort(err)));
   }
+}
+
+// 1b. Apps: what each app saved lately, and its pause switch
+// Where a record came from, read from what the store keeps. Claude Code's PostCompact hook saves a turn with
+// meta.kind compact-summary. Studio writes as agent studio. Every other write is an MCP tool call, or a shell verb
+// such as atticdb append, which takes the same path as agent mcp. A fact under file/ is a file ref.
+const PAUSE_KEYS = 'atticdb/pause/';
+function sourceOf(rec) {
+  if (rec.redacted === true) return null;
+  if (rec.kind === 'turn') return rec.meta && rec.meta.kind === 'compact-summary' ? ['Hook', 'PostCompact'] : rec.agent === 'studio' ? ['Studio', null] : ['MCP tool', 'memory_append'];
+  if (rec.agent === 'studio') return ['Studio', 'edit'];
+  return ['MCP tool', rec.key.startsWith('file/') ? 'file_ref' : 'fact_set'];
+}
+function sourceRow(rec, words) {
+  const row = recordRow(rec, words);
+  const src = sourceOf(rec);
+  const meta = row.querySelector('.rec-meta');
+  if (src && meta) meta.prepend(...[h('span', { class: 'pill' }, src[0]), ' ', src[1] ? [code(src[1]), ' · '] : []].flat());
+  return row;
+}
+// The retry key of a switch whose answer was lost, so pressing it again resends the same request.
+const pendingPauses = new Map();
+// Set right before the redraw a switch asks for. The Apps screen shows the message and focuses that switch.
+let afterPause = null;
+function pauseError(r) {
+  if (outcomeOf(r) === 'unknown') return 'The answer was lost, so the switch may have flipped. Press it again to send the same request.';
+  if (r.status === 401) return 'This link is out of date. Open the link atticdb studio printed.';
+  if (r.error === 'store_unreachable') return "Couldn't reach the store. Nothing changed.";
+  return `The store answered ${r.error || 'with an error'}${r.message ? ': ' + r.message : ''}. Nothing changed.`;
+}
+// A Pause or Resume button for 1 switch: { agent } or { all: true }. `on` says whether it is paused now.
+function pauseButton(target, on, label, status) {
+  const id = renderId;
+  const button = h('button', { class: 'btn', type: 'button', 'aria-pressed': String(on), 'aria-label': `${on ? 'Resume' : 'Pause'} ${label}` }, on ? 'Resume' : 'Pause');
+  const sid = JSON.stringify(target);
+  button.addEventListener('click', async () => {
+    if (button.getAttribute('aria-disabled') === 'true') return;
+    const paused = !on;
+    const pending = pendingPauses.get(sid);
+    const idem_key = pending && pending.paused === paused ? pending.idem_key : retryKey();
+    pendingPauses.set(sid, { idem_key, paused });
+    button.setAttribute('aria-disabled', 'true');
+    status.textContent = paused ? 'Pausing...' : 'Resuming...';
+    let r;
+    try { r = await post('pause', { ...target, paused, idem_key }); } catch (err) {
+      if (!(err instanceof ApiError)) throw err;
+      r = { outcome: err.code === 'offline' ? 'unknown' : 'not_sent', error: err.code, status: err.status, message: err.detail };
+    }
+    if (id !== renderId) return;
+    if (outcomeOf(r) !== 'unknown') pendingPauses.delete(sid);
+    button.removeAttribute('aria-disabled');
+    if (outcomeOf(r) !== 'committed') { status.textContent = pauseError(r); return; }
+    const message = paused
+      ? `Paused ${label}. The store refuses its writes, and its chat-start hook loads nothing.`
+      : `Resumed ${label}. Its writes and its chat-start block are back.`;
+    afterPause = { sid, message };
+    render(false);
+  });
+  button.dataset.switch = sid;
+  return button;
+}
+async function appsScreen(main) {
+  const id = renderId;
+  const finding = titleRow(main, 'Apps');
+  const toolbar = h('div', { class: 'toolbar' });
+  const status = h('p', { class: 'forget-status', role: 'status' });
+  const table = card('Capture by app', h('span', { class: 'card-note' }));
+  const strip = h('div', { class: 'agents', role: 'group', 'aria-label': 'Show one app' });
+  const list = h('ol', { class: 'recs' });
+  const saves = card('Saved lately', h('span', { class: 'card-note' }, 'Newest first. Hook, MCP tool or studio, read from each record.'), 'wide');
+  saves.body.append(listHead(), list);
+  main.append(toolbar, table.el, strip, saves.el);
+  busy(table.body, 4);
+  busy(list, 6);
+  const info = await infoReady;
+  if (id !== renderId) return;
+  let pauses;
+  let records;
+  let sessions;
+  try {
+    [pauses, records, sessions] = await Promise.all([
+      api('v1/pause').catch((err) => { if (err instanceof ApiError && err.status === 404) return null; throw err; }),
+      newestRecords(500),
+      allSessions(),
+    ]);
+  } catch (err) {
+    if (id !== renderId) return;
+    failed(table.body, err); failed(list, err); strip.remove(); say(finding, errorShort(err));
+    return;
+  }
+  if (id !== renderId) return;
+  records = (records || []).filter((r) => !(r.kind === 'fact' && r.key.startsWith(PAUSE_KEYS)));
+  const titles = new Map(((info && info.apps) || []).map((a) => [a.agent, a.title]));
+  // Every known app, every agent that wrote, and every switch that is on, in that order.
+  const apps = new Map();
+  const app = (agent) => {
+    if (!apps.has(agent)) apps.set(agent, { agent, title: titles.get(agent) || null, saves: 0, hook: 0, mcp: 0, studio: 0, last: null, sessions: 0, turns: 0, paused: null });
+    return apps.get(agent);
+  };
+  for (const agent of titles.keys()) app(agent);
+  for (const r of records) {
+    const a = app(r.agent);
+    const src = sourceOf(r);
+    a.saves++;
+    if (src) a[src[0] === 'Hook' ? 'hook' : src[0] === 'Studio' ? 'studio' : 'mcp']++;
+    if (!a.last && r.redacted !== true) a.last = r;
+  }
+  for (const s of sessions.rows) { const a = app(s.agent); a.sessions++; a.turns += s.turns; }
+  const all = pauses && pauses.all ? pauses.all : null;
+  for (const p of (pauses && pauses.apps) || []) app(p.agent).paused = p;
+  const rows = [...apps.values()];
+  const paused = rows.filter((a) => a.paused);
+  const writers = rows.filter((a) => a.saves);
+  const can = canForget(info) && pauses !== null;
+  const after = afterPause;
+  afterPause = null;
+
+  // The switch for every app, then a line on what the switches do.
+  const since = (p) => [' since ', timeCell(p.since_ns), p.by ? [' by ', h('span', { class: 'who' }, nameOf(p.by))] : null];
+  if (pauses === null) toolbar.append(h('p', { class: 'muted' }, 'This store is older than pause switches. Restart its server to get them.'));
+  else {
+    toolbar.append(h('span', null, all ? [h('span', { class: 'pill paused' }, 'Paused'), ' Every app', since(all)] : [h('span', { class: 'dot' }), 'Capture is on for every app']));
+    if (can) toolbar.append(pauseButton({ all: true }, Boolean(all), 'every app', status));
+    toolbar.append(status);
+  }
+  if (!can && pauses !== null) {
+    toolbar.append(h('p', { class: 'forget-status' }, 'To flip a switch here, start studio with ', code('atticdb studio --allow-forget'),
+      '. Or run ', code('atticdb pause <app>'), ' and ', code('atticdb resume <app>'), ' in a shell.'));
+  }
+  put(table.head.querySelector('.card-note'), `Saves counted in the newest ${count(records.length, 'record')}`);
+  const head = h('tr', null, h('th', null, 'App'), h('th', { class: 'n' }, 'Saves'), h('th', { class: 'n' }, 'Hook'), h('th', { class: 'n' }, 'MCP tool'),
+    h('th', null, 'Last save'), h('th', null, 'Capture'), can ? h('th', null, h('span', { class: 'sr' }, 'Switch')) : null);
+  const where = (r) => (r.kind === 'fact'
+    ? ['fact ', h('a', { href: href('fact', { key: r.key }) }, code(r.key))]
+    : ['session ', h('a', { href: href('session', { agent: r.agent, session: r.session, seq: r.seq }) }, nameOf(r.session))]);
+  const body = h('tbody', null, rows.map((a) => {
+    const state = a.paused || all
+      ? [h('span', { class: 'pill paused' }, 'Paused'), a.paused ? since(a.paused) : ' with every app']
+      : 'On';
+    const button = can ? pauseButton({ agent: a.agent }, Boolean(a.paused), a.agent, status) : null;
+    return h('tr', null,
+      h('td', null, a.title ? [a.title, ' ', code(a.agent)] : code(nameOf(a.agent))),
+      h('td', { class: 'n' }, n(a.saves)), h('td', { class: a.hook ? 'n' : 'n zero' }, n(a.hook)), h('td', { class: a.mcp ? 'n' : 'n zero' }, n(a.mcp)),
+      h('td', null, a.last ? [timeCell(a.last.commit_time_ns), ' in ', where(a.last)]
+        : h('span', { class: 'muted' }, a.turns ? `None in these records. ${count(a.turns, 'turn')} in ${count(a.sessions, 'session')}.` : 'No saves yet')),
+      h('td', null, state), can ? h('td', { class: 'n' }, button) : null);
+  }));
+  put(done(table.body), h('table', { class: 'apps' }, h('thead', null, head), body),
+    h('p', { class: 'chart-note' }, 'A paused app gets no chat-start block, and the store refuses its writes with a message that says how to resume. ',
+      'VS Code and Copilot CLI share 1 hook, so either one paused empties it. Shell verbs write as ', code('mcp'), '.'));
+
+  const pausedNames = paused.map((a) => a.agent);
+  if (all) say(finding, 'Capture is paused for every app. The store refuses every write, and no chat starts with memory.');
+  else if (paused.length) say(finding, `Capture is paused for ${pausedNames.join(', ')}. ${count(writers.length, 'app')} saved in the newest ${count(records.length, 'record')}.`);
+  else if (writers.length) say(finding, `${count(writers.length, 'app')} saved in the newest ${count(records.length, 'record')}. Capture is on for every app.`);
+  else note(finding, 'No app has saved anything yet. Capture is on for every app.');
+  if (after) {
+    status.textContent = after.message;
+    main.querySelector(`[data-switch="${CSS.escape(after.sid)}"]`)?.focus({ preventScroll: true });
+  }
+
+  // The newest saves, by app.
+  let agent = null;
+  const paint = () => {
+    const shown = records.filter((r) => agent === null || r.agent === agent);
+    put(saves.heading, agent === null ? 'Saved lately' : ['Saved lately by ', nameOf(agent)]);
+    if (!shown.length) { empty(list, ['Nothing saved yet.']); return; }
+    put(done(list), ...shown.slice(0, 100).map((r) => sourceRow(r)));
+  };
+  const cells = [[null, 'All apps', records.length], ...writers.map((a) => [a.agent, a.agent, a.saves])];
+  const buttons = cells.map(([key, label, saved]) => {
+    const b = h('button', { class: 'agent', type: 'button', 'aria-pressed': String(key === agent) },
+      h('span', { class: 'agent-name' }, key === null ? label : nameOf(label)),
+      h('span', { class: 'agent-value' }, fig(n(saved)), saved === 1 ? 'save' : 'saves'));
+    b.addEventListener('click', () => {
+      agent = key;
+      buttons.forEach((x, i) => x.setAttribute('aria-pressed', String(cells[i][0] === agent)));
+      paint();
+    });
+    return b;
+  });
+  if (writers.length) put(done(strip), buttons); else strip.remove();
+  paint();
 }
 
 // 2. Log: every record, newest first by LSN, with tabs by kind
@@ -1623,7 +1812,7 @@ async function healthScreen(main) {
 }
 
 // ---------- router ----------
-const SCREENS = new Map([['', overview], ['log', logScreen], ['sessions', sessionsScreen], ['session', sessionScreen], ['facts', factsScreen],
+const SCREENS = new Map([['', overview], ['apps', appsScreen], ['log', logScreen], ['sessions', sessionsScreen], ['session', sessionScreen], ['facts', factsScreen],
   ['fact', factScreen], ['search', searchScreen], ['chat-start', chatStartScreen], ['health', healthScreen]]);
 const NAV = new Map([['', 'overview'], ['session', 'sessions'], ['fact', 'facts']]);
 let renderId = 0;
