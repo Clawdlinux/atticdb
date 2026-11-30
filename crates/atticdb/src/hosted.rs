@@ -162,13 +162,22 @@ fn envelope(body: &[u8]) -> Result<Value, Response> {
     }
 }
 
-/// 202 with no body for no reply. 400 for a parse or envelope error, else 200.
+/// 202 with no body for no reply. 400 for a parse or envelope error, else 200. A body holds
+/// the send budget until it's written, as window bodies do. The caller holds an
+/// [`MCP_PARSERS`] slot, so at most 2 replies wait for that budget. They wait with no time
+/// limit: a tool call may have committed, so 503 `busy` would be wrong. The budget is first
+/// come, first served, so only takes queued before this one hold it up. Windows and exports
+/// ahead give up or get room within 5 s. Every share is freed within the 30 s write timeout.
+/// The other `/mcp` reply may be ahead too. So a reply waits at most about 5 + 30 + 30 = 65 s.
+/// All that time it holds its slot and its session's lock.
 fn answer(reply: Option<Value>) -> Response {
     let Some(reply) = reply else {
         return Response::text(202, "text/plain", String::new());
     };
     let invalid = matches!(reply["error"]["code"].as_i64(), Some(-32700 | -32600));
-    Response::json(if invalid { 400 } else { 200 }, &reply)
+    let response = Response::json(if invalid { 400 } else { 200 }, &reply);
+    drop(reply);
+    api::hold(response, Duration::MAX)
 }
 
 /// A transport-level refusal: nothing ran.
@@ -194,6 +203,48 @@ mod tests {
 
     fn value(sessions: &Sessions<u32>, id: &str, tenant: &str, now: Instant) -> Option<u32> {
         sessions.get(id, tenant, now).map(|value| *value.lock().unwrap())
+    }
+
+    /// A fresh in-memory store.
+    fn store() -> Arc<Engine> {
+        use atticdb_core::EngineOptions;
+        use atticdb_tape::{SimDisk, SystemClock};
+        let disk = Arc::new(SimDisk::new(4));
+        let opened = Engine::open_with(disk, Arc::new(SystemClock), "db", EngineOptions::default());
+        Arc::new(opened.unwrap())
+    }
+
+    /// A reply outlives its parse slot while the connection writes it. So its bytes hold
+    /// the send budget that window bodies take, until it's dropped.
+    #[test]
+    fn replies_hold_the_send_budget_for_their_bytes() {
+        let (engine, sessions) = (store(), Sessions::new(64, 4096, SESSION_IDLE));
+        let post = |id: Option<&str>, message: Value| {
+            let headers: Vec<_> = id.map(|id| ("mcp-session-id", id)).into_iter().collect();
+            let head = Head::for_test("POST", "/mcp", &headers);
+            mcp(&sessions, &engine, "a", &head, message.to_string().as_bytes())
+        };
+        let init =
+            post(None, json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}));
+        assert_eq!((init.status, init.held()), (200, init.body.len()), "initialize");
+        let id = init.headers[0].1.clone();
+        let ready =
+            post(Some(&id), json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        assert_eq!((ready.status, ready.held()), (202, 0), "no body holds nothing");
+        let call = |tool: &str, args: Value| {
+            let params = json!({"name": tool, "arguments": args});
+            post(
+                Some(&id),
+                json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": params}),
+            )
+        };
+        let content = "x".repeat(1 << 20);
+        let set = call("fact_set", json!({"key": "repo/big", "content": content}));
+        assert_eq!((set.status, set.held()), (200, set.body.len()), "fact_set");
+        let got = call("fact_get", json!({"key": "repo/big"}));
+        assert_eq!(got.status, 200);
+        assert!(got.body.len() > 2 << 20, "text and structuredContent: {}", got.body.len());
+        assert_eq!(got.held(), got.body.len(), "fact_get");
     }
 
     #[test]
@@ -255,11 +306,7 @@ mod tests {
     /// A call waiting on 1 busy session must not hold up another tenant's call.
     #[test]
     fn a_busy_session_does_not_stall_other_tenants() {
-        use atticdb_core::EngineOptions;
-        use atticdb_tape::{SimDisk, SystemClock};
-        let disk = Arc::new(SimDisk::new(4));
-        let opened = Engine::open_with(disk, Arc::new(SystemClock), "db", EngineOptions::default());
-        let engine = Arc::new(opened.unwrap());
+        let engine = store();
         let sessions = Sessions::new(MAX_SESSIONS_PER_TENANT, MAX_SESSIONS, SESSION_IDLE);
         let id = sessions.insert("a", Hosted::new(engine.clone(), "a"), Instant::now()).unwrap();
         let session = sessions.get(&id, "a", Instant::now()).unwrap();

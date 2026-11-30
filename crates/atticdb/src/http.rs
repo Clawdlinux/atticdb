@@ -7,12 +7,13 @@
 //! with the body unread.
 
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// A byte stream with timeouts, implemented for TCP and Unix sockets.
@@ -209,6 +210,12 @@ impl Response {
             body["message"] = json!(message);
         }
         Self::json(status, &body)
+    }
+
+    /// The [`Budget`] bytes this response holds until it's dropped.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        self._held.as_ref().map_or(0, |held| held.1)
     }
 }
 
@@ -539,10 +546,19 @@ pub(crate) fn owned(headers: &[(&'static str, &str)]) -> Vec<(&'static str, Stri
 
 /// A shared limit on what is in flight, such as parses or response bytes. A taker waits
 /// for room. One that exceeds the whole limit goes alone, when nothing else is held.
+/// Takers go first come, first served: a take that fits still waits behind an older waiter.
+/// So a waiter is held up only by what was taken before it, never by later takes.
 pub(crate) struct Budget {
-    used: Mutex<usize>,
+    queue: Mutex<Queue>,
     freed: Condvar,
     limit: usize,
+}
+
+struct Queue {
+    used: usize,
+    next: u64,
+    /// Tickets of takes still waiting. The oldest goes next.
+    waiting: BTreeSet<u64>,
 }
 
 /// A share of a [`Budget`], given back on drop.
@@ -550,26 +566,47 @@ pub(crate) struct Held(&'static Budget, usize);
 
 impl Budget {
     pub(crate) const fn new(limit: usize) -> Self {
-        Self { used: Mutex::new(0), freed: Condvar::new(), limit }
+        let queue = Queue { used: 0, next: 0, waiting: BTreeSet::new() };
+        Self { queue: Mutex::new(queue), freed: Condvar::new(), limit }
     }
 
-    /// Takes `amount`, waiting up to `wait` for room. `None` when the wait runs out.
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes `amount`, waiting up to `wait` for room and for every older take. `None` when
+    /// the wait runs out. A take that gives up leaves no gap in the queue.
     pub(crate) fn take(&'static self, amount: usize, wait: Duration) -> Option<Held> {
-        let used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
-        let full = |used: &mut usize| *used > 0 && used.saturating_add(amount) > self.limit;
-        let waited = self.freed.wait_timeout_while(used, wait, full);
-        let (mut used, waited) = waited.unwrap_or_else(PoisonError::into_inner);
+        let mut queue = self.lock();
+        let ticket = queue.next;
+        queue.next += 1;
+        queue.waiting.insert(ticket);
+        let blocked = |queue: &mut Queue| {
+            let full = queue.used > 0 && queue.used.saturating_add(amount) > self.limit;
+            full || queue.waiting.first() != Some(&ticket)
+        };
+        let waited = self.freed.wait_timeout_while(queue, wait, blocked);
+        let (mut queue, waited) = waited.unwrap_or_else(PoisonError::into_inner);
+        queue.waiting.remove(&ticket);
+        // The next ticket is now the oldest, and may fit.
+        self.freed.notify_all();
         if waited.timed_out() {
             return None;
         }
-        *used += amount;
+        queue.used += amount;
         Some(Held(self, amount))
+    }
+
+    /// How many takes are waiting.
+    #[cfg(all(test, unix))]
+    fn waiting(&self) -> usize {
+        self.lock().waiting.len()
     }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        *self.0.used.lock().unwrap_or_else(PoisonError::into_inner) -= self.1;
+        self.0.lock().used -= self.1;
         self.0.freed.notify_all();
     }
 }
@@ -994,6 +1031,18 @@ mod tests {
         thread::sleep(short);
         drop(alone);
         assert!(waiter.join().unwrap(), "a waiter gets room once it is freed");
+
+        // First come, first served: a later take that fits waits behind an older waiter.
+        let held = BUDGET.take(6, short).unwrap();
+        let big = thread::spawn(|| BUDGET.take(8, Duration::from_secs(10)));
+        while BUDGET.waiting() == 0 {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(BUDGET.take(4, short).is_none(), "4 fits beside 6 but waits behind the 8");
+        drop(held);
+        let big = big.join().unwrap();
+        assert!(big.is_some(), "the older waiter got room first");
+        assert!(BUDGET.take(2, short).is_some(), "the timed-out 4 left no gap in the queue");
     }
 
     fn vocabulary() -> impl Strategy<Value = Vec<u8>> {

@@ -672,7 +672,13 @@ fn send<T>(result: Result<T, EngineError>, build: impl FnOnce(T) -> Value) -> Re
     let body = build(read);
     let response = Response::json(200, &body);
     drop(body);
-    match SENDING.take(response.body.len(), SEND_WAIT) {
+    hold(response, SEND_WAIT)
+}
+
+/// `response` with its body's share of [`SENDING`], held until it's dropped after its
+/// write. 503 `busy` when none frees up within `wait`.
+pub(crate) fn hold(response: Response, wait: Duration) -> Response {
+    match SENDING.take(response.body.len(), wait) {
         Some(held) => Response { _held: Some(held), ..response },
         None => busy(),
     }
@@ -685,10 +691,7 @@ pub fn export(engine: &Engine, tenant: &str, target: &str) -> Response {
     if response.status != 200 {
         return response;
     }
-    match SENDING.take(response.body.len(), SEND_WAIT) {
-        Some(held) => Response { _held: Some(held), ..response },
-        None => busy(),
-    }
+    hold(response, SEND_WAIT)
 }
 
 /// `GET /v1/facts/get?key=`, `GET /v1/facts/history?key=&max_bytes=&before=` and

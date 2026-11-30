@@ -14,7 +14,7 @@ use crate::outcome::{self, Attempt, Merge, Outcome};
 use crate::redact::{Counts, Redactor};
 use atticdb_core::Engine;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -38,6 +38,8 @@ const OLDER_SERVER: &str = "the running AtticDB server is older than this client
 const CONFLICT: &str = "conflict: this fact changed, or you haven't read it in this chat yet. \
     Nothing was written. Its current value is below. Merge it with your change and call \
     fact_set again.";
+/// Most fact keys a guarded client remembers an LSN for (D120).
+const SEEN_CAP: usize = 10_000;
 /// What `atticdb forget` prints after its receipt line. Its usage says it too.
 const FORGET_HIDES: &str =
     "Content is hidden from normal AtticDB reads. It stays on disk until purge ships (#159).";
@@ -53,7 +55,49 @@ pub(crate) struct Client {
     transport: Transport,
     /// The LSN of each fact key this connection last read or wrote, 0 for no value. `None`
     /// keeps `fact_set` last-write-wins, as the shell verbs need. See [`Client::guard_facts`].
-    seen: Option<HashMap<String, u64>>,
+    seen: Option<Seen>,
+}
+
+/// The last seen LSN of at most [`SEEN_CAP`] fact keys. Past the cap the least recently used
+/// key goes. A key not here sends `if_lsn` 0, so its next write conflicts once and the retry
+/// commits (D107, D120).
+#[derive(Default)]
+struct Seen {
+    /// Key to its LSN and the tick of its last use.
+    lsns: HashMap<Arc<str>, (u64, u64)>,
+    /// Keys by the tick of their last use, oldest first.
+    order: BTreeMap<u64, Arc<str>>,
+    tick: u64,
+}
+
+impl Seen {
+    fn get(&self, key: &str) -> u64 {
+        self.lsns.get(key).map_or(0, |(lsn, _)| *lsn)
+    }
+
+    fn insert(&mut self, key: &str, lsn: u64) {
+        self.tick += 1;
+        let key = match self.lsns.remove_entry(key) {
+            Some((key, (_, used))) => {
+                self.order.remove(&used);
+                key
+            }
+            None => Arc::from(key),
+        };
+        self.order.insert(self.tick, key.clone());
+        self.lsns.insert(key, (lsn, self.tick));
+        if self.lsns.len() > SEEN_CAP {
+            if let Some((_, oldest)) = self.order.pop_first() {
+                self.lsns.remove(&oldest);
+            }
+        }
+    }
+
+    fn remove(&mut self, key: &str) {
+        if let Some((_, used)) = self.lsns.remove(key) {
+            self.order.remove(&used);
+        }
+    }
 }
 
 /// Where a client's requests go.
@@ -498,7 +542,7 @@ impl Client {
     /// Makes `fact_set` write a key only at the LSN this connection last saw, 0 for a key it
     /// never read. A changed key is a conflict that shows the current value (D107).
     pub(crate) fn guard_facts(&mut self) {
-        self.seen = Some(HashMap::new());
+        self.seen = Some(Seen::default());
     }
 
     /// Records `lsn` as the last seen revision of `key`, when facts are guarded. A key with
@@ -507,16 +551,16 @@ impl Client {
     fn remember(&mut self, key: &str, lsn: &Value) {
         if let Some(seen) = &mut self.seen {
             match lsn.as_u64().filter(|lsn| *lsn != 0) {
-                Some(lsn) => seen.insert(key.to_owned(), lsn),
+                Some(lsn) => seen.insert(key, lsn),
                 None => seen.remove(key),
-            };
+            }
         }
     }
 
     /// How many keys [`Client::remember`] holds.
     #[cfg(test)]
     pub(crate) fn seen_len(&self) -> usize {
-        self.seen.as_ref().map_or(0, HashMap::len)
+        self.seen.as_ref().map_or(0, |seen| seen.lsns.len())
     }
 
     /// Runs the operation `name` with the arguments `args`. Returns its tool result:
@@ -580,7 +624,7 @@ impl Client {
             Err(message) => return tool_error(message),
         };
         if let Some(seen) = &self.seen {
-            body["if_lsn"] = json!(seen.get(&key).copied().unwrap_or(0));
+            body["if_lsn"] = json!(seen.get(&key));
         }
         let hidden = if delete { Counts::new() } else { redact(&mut body) };
         let target = if delete { "/v1/facts/delete" } else { "/v1/facts/put" };
@@ -1417,15 +1461,25 @@ mod tests {
         );
     }
 
-    /// A client with guarded fact writes on a fresh in-memory store.
-    fn guarded() -> Client {
+    /// A fresh in-memory store.
+    fn store() -> Arc<Engine> {
         use atticdb_core::EngineOptions;
         use atticdb_tape::{SimDisk, SystemClock};
         let disk = Arc::new(SimDisk::new(4));
         let opened = Engine::open_with(disk, Arc::new(SystemClock), "db", EngineOptions::default());
-        let mut client = Client::local(Arc::new(opened.unwrap()), "a".into());
+        Arc::new(opened.unwrap())
+    }
+
+    /// A client with guarded fact writes on `engine` as tenant `a`.
+    fn guarded_on(engine: Arc<Engine>) -> Client {
+        let mut client = Client::local(engine, "a".into());
         client.guard_facts();
         client
+    }
+
+    /// A client with guarded fact writes on a fresh in-memory store.
+    fn guarded() -> Client {
+        guarded_on(store())
     }
 
     fn committed(client: &mut Client, args: Value, case: &str) {
@@ -1446,6 +1500,69 @@ mod tests {
         committed(&mut client, json!({"key": "repo/k", "delete": true}), "delete");
         assert_eq!(client.seen_len(), 0, "a delete leaves no current value to remember");
         committed(&mut client, json!({"key": "repo/k", "content": "two"}), "set after delete");
+    }
+
+    /// Paging through more keys than the cap keeps `seen` at the cap, least recently used
+    /// out first. An evicted key reads as never seen: its write conflicts once, and the retry
+    /// commits, as D107 recovers (D120).
+    #[test]
+    fn seen_keeps_at_most_the_cap_of_recent_keys() {
+        let engine = store();
+        let key = |i: usize| format!("repo/{i:05}");
+        // 8 writers, so group commit batches the fill.
+        std::thread::scope(|scope| {
+            for first in 0..8 {
+                let engine = &engine;
+                scope.spawn(move || {
+                    for i in (first..SEEN_CAP + 100).step_by(8) {
+                        let fact = atticdb_core::NewFact {
+                            key: key(i),
+                            content: b"v".to_vec(),
+                            meta: Vec::new(),
+                            agent: "w".into(),
+                        };
+                        engine.fact_put("a", fact, None, None).unwrap();
+                    }
+                });
+            }
+        });
+        let mut client = guarded_on(engine);
+        let (mut after, mut listed) = (None::<String>, 0);
+        loop {
+            let mut args = json!({"prefix": "repo/", "limit": 200});
+            if let Some(after) = &after {
+                args["after"] = json!(after);
+            }
+            let page = client.call("fact_list", &args).unwrap();
+            let facts = page["structuredContent"]["facts"].as_array().unwrap();
+            listed += facts.len();
+            assert!(client.seen_len() <= SEEN_CAP, "{} after {listed}", client.seen_len());
+            match page["structuredContent"]["next"].as_str() {
+                Some(next) => after = Some(next.to_owned()),
+                None => break,
+            }
+        }
+        assert_eq!(listed, SEEN_CAP + 100, "every key was listed");
+        assert_eq!(client.seen_len(), SEEN_CAP, "the first 100 keys were evicted");
+
+        let set = |client: &mut Client, i: usize| {
+            client.call("fact_set", &json!({"key": key(i), "content": "new"})).unwrap()
+        };
+        // Key 100 is the oldest kept. Reading it again makes key 101 the oldest.
+        let read = client.call("fact_get", &json!({"key": key(100)})).unwrap();
+        assert_eq!(read["content"][0]["text"], "v", "{read}");
+        let kept = set(&mut client, SEEN_CAP + 99);
+        assert_eq!(kept["structuredContent"]["committed"], true, "a kept key writes: {kept}");
+        let evicted = set(&mut client, 0);
+        assert_eq!(evicted["isError"], true, "an evicted key sends if_lsn 0: {evicted}");
+        let text = evicted["content"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("conflict:") && text.contains("\nv\n"), "{text}");
+        let retry = set(&mut client, 0);
+        assert_eq!(retry["structuredContent"]["committed"], true, "the retry commits: {retry}");
+        assert_eq!(client.seen_len(), SEEN_CAP, "the conflict read evicted key 101");
+        let refreshed = set(&mut client, 100);
+        assert_eq!(refreshed["structuredContent"]["committed"], true, "{refreshed}");
+        assert_eq!(set(&mut client, 101)["isError"], true, "key 101 was the least recently used");
     }
 
     #[test]
