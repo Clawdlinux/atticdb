@@ -192,12 +192,18 @@ Each check prints 1 line: `ok`, or the problem and what to do. They run in this 
   Doctor never creates the home, its config, a token or `data/`.
   `atticdb.json` must be a regular file and `data/` a directory, not symlinks. Else it fails and skips them too.
   An existing home gets the owner and mode checks that setup uses, with the same message. If it fails them, the server and app checks are skipped.
+  Doctor must also read the home and `data/`, and be allowed to write both. It checks with `access(2)` and writes nothing.
+  Else it fails with `<path> can't be read: <error>` or `<path> can't be written: <error>`, then the fix.
+  The fix: in a sandbox, allow read and write access to the home, as in [Copilot CLI's sandbox](#copilot-clis-sandbox). Else fix its permissions.
+  The server and app checks are then skipped.
 - **Free space:** the bytes free on the home's disk, against the store's floor. The floor is the smaller of 1 GiB and 5% of the disk.
   Below the floor, writes stop, so the check fails. Below 2x the floor, it warns.
 - **Filesystem:** it warns on NFS, SMB, CIFS or FUSE. Locks and syncs may not hold there.
 - **Synced folder:** it warns when the home is in iCloud Drive, in `~/Library/CloudStorage`, or in a `Dropbox`, `OneDrive` or `Google Drive` folder.
 - **Server and store:** the store must answer `fact_list`. This reads as any AtticDB read does.
   So it may start the home's server, which writes its own files in `data/`.
+  When the OS denies access, with `os error 1` or `os error 13`, the line adds the fix.
+  In a sandbox, allow read and write access to the server's socket and its directory. By default that is the home's `data/`.
   - **server version:** the version the server's `/healthz` gives must be this binary's.
     Else it fails with `server version: <v>, this binary is <w>: stop pid <pid>. The next AtticDB call starts this binary's server.`
     A server too old to send a version shows `unknown`. A server keeps running old code after its binary is replaced.
@@ -227,17 +233,49 @@ Each check prints 1 line: `ok`, or the problem and what to do. They run in this 
   Notes the plan gives, such as another app on another home, print as `note:` lines.
 
   The fix for parts and binary is `atticdb setup --harness <name>` or `atticdb connect <name>`.
-- **Sandboxes:** a note that agents in a sandbox need read and write access to the home. Doctor runs outside any sandbox, so it can't check one.
+- **Sandboxes:** a note that agents in a sandbox need read and write access to the home.
+  Doctor checks a sandbox only when it runs inside it. So run `atticdb doctor` from the agent's shell there.
+  App checks may fail there, as the sandbox may hide the apps' config. The home and server lines are the ones that count.
 - **Update notice:** last, and only when a newer release is out. It never changes the exit code. See [Update check](#update-check).
-
-Copilot CLI's sandbox needs the home in its read and write paths, or AtticDB can't reach its memory there.
-In Copilot CLI, run `/sandbox`, and on the Filesystem tab add the home under User-configured paths as Read/Write: `~/Library/Application Support/atticdb` on macOS, `~/.local/share/atticdb` on Linux, or your `ATTICDB_HOME`.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Every check is ok or warns. Apps that aren't found don't count |
 | 1 | A check failed, a part would change, or the home isn't set up |
 | 2 | A usage error, such as an unknown app name |
+
+### Copilot CLI's sandbox
+
+Copilot CLI's command sandbox is off by default. Turned on, it runs shell commands, the hook and local MCP servers in a sandbox.
+By default that sandbox can't reach the AtticDB home. We checked this with Copilot CLI 1.0.105, running its 1.0.117 package, on macOS:
+
+- **Home not allowed:** the hook prints `{}`, so no memory block. Its stderr says `<home>/data: cannot sync: Operation not permitted (os error 1)`.
+  The MCP server fails too: `MCP server failed to initialize inside the sandbox`, with the same error.
+- **Home read-only:** still both fail. The socket connect is denied: `no trusted server: <home>/data/atticdb.sock: Operation not permitted (os error 1)`.
+- **`sandboxMcpServers: false`:** the tools work, as the MCP server runs outside. The hook still runs inside and prints `{}`.
+- **Home read and write:** the hook prints the memory block and the tools work.
+
+So add the home to `readwritePaths`, in `settings.json` in `$COPILOT_HOME`, else `~/.copilot`:
+
+```json
+{
+  "sandbox": {
+    "enabled": true,
+    "userPolicy": {
+      "filesystem": {
+        "readwritePaths": ["/Users/me/Library/Application Support/atticdb"]
+      }
+    }
+  }
+}
+```
+
+Use the home's absolute path: `~/Library/Application Support/atticdb` on macOS, `~/.local/share/atticdb` on Linux, or your `ATTICDB_HOME`.
+`atticdb doctor` prints it on its Home line. Keep your other `sandbox` keys. The interactive `/sandbox` dialog edits the same settings.
+Then run `atticdb doctor` from the agent's shell. Its Home and Server and store lines should say `ok`.
+
+A server started from inside the sandbox ends with the process that started it. So each sandboxed session may start its own.
+A server already running outside, started by any AtticDB call, is shared by every session.
 
 ## `atticdb upgrade`
 

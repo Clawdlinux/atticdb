@@ -125,7 +125,13 @@ fn check(harnesses: Option<Vec<Harness>>) -> u8 {
             }
         }
     }
-    let checked = crate::home::check_existing();
+    let checked = crate::home::check_existing().and_then(|()| {
+        if odd.is_empty() {
+            reachable(&dir)
+        } else {
+            Ok(())
+        }
+    });
     let home_ok = checked.is_ok() && odd.is_empty();
     match checked {
         Ok(()) if !odd.is_empty() => checks.line(&what, Err(odd.join("; "))),
@@ -147,7 +153,7 @@ fn check(harnesses: Option<Vec<Harness>>) -> u8 {
     match checked {
         Ok(()) => println!("Server and store: ok"),
         Err(why) => {
-            println!("Server and store: {why}");
+            println!("Server and store: {}", server_failure(why));
             checks.failed = true;
         }
     }
@@ -524,10 +530,59 @@ fn synced(path: &Path, user: Option<&Path>) -> Option<&'static str> {
     found.or_else(|| text.contains("/OneDrive - ").then_some("OneDrive"))
 }
 
-/// Prints the sandbox note. Doctor runs outside any sandbox, so it can't check one.
+/// Checks that this process can read and write the home `dir` and its `data/`, as the hook
+/// and the server must. A sandbox that blocks the home fails here, and so do bad permissions.
+/// A `data/` that doesn't exist yet is left to the caller. It writes nothing.
+fn reachable(dir: &Path) -> Result<(), String> {
+    for path in [dir.to_owned(), dir.join("data")] {
+        match std::fs::read_dir(&path) {
+            Err(error) if error.kind() == ErrorKind::NotFound && path != dir => continue,
+            Err(error) => {
+                return Err(blocked(dir, &format!("{} can't be read: {error}", path.display())))
+            }
+            Ok(_) => {}
+        }
+        // A sandbox's denial shows in access(2) too, on macOS and on Linux's read-only mounts.
+        #[cfg(unix)]
+        {
+            use rustix::fs::Access;
+            if let Err(error) = rustix::fs::access(&path, Access::WRITE_OK | Access::EXEC_OK) {
+                let error = std::io::Error::from(error);
+                return Err(blocked(dir, &format!("{} can't be written: {error}", path.display())));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `what` went wrong in the home `dir`, and the fix.
+fn blocked(dir: &Path, what: &str) -> String {
+    format!(
+        "{what}. In a sandbox, allow read and write access to {}. In Copilot CLI that is \
+         sandbox.userPolicy.filesystem.readwritePaths. Else fix its permissions",
+        dir.display()
+    )
+}
+
+/// What doctor says after a failed server check `why`. When the OS denied access, as a
+/// sandbox does, it adds the fix.
+fn server_failure(why: String) -> String {
+    let denied = ["(os error 1)", "(os error 13)"].iter().any(|code| why.contains(code));
+    if cfg!(unix) && denied {
+        return format!(
+            "{why}. In a sandbox, allow read and write access to the server's socket and its \
+             directory, by default the home's data/"
+        );
+    }
+    why
+}
+
+/// Prints the sandbox note. Doctor checks a sandbox only when it runs inside it.
 fn sandboxes(dir: Option<&PathBuf>) {
     let dir = dir.map_or_else(|| "the atticdb home".into(), |dir| dir.display().to_string());
     println!("Sandboxes:\n  Agents in a sandbox need read and write access to {dir}.");
+    println!("  To check a sandbox, run atticdb doctor from the agent's shell in it.");
+    println!("  App checks may fail there, as the sandbox may hide the apps' config.");
 }
 
 #[cfg(test)]
@@ -562,6 +617,22 @@ mod tests {
         for (found, what, result) in rows {
             assert_eq!(version_line(&found, "1.2.0"), (what.to_owned(), result), "{found:?}");
         }
+    }
+
+    /// A server or socket this process may not reach, as in a sandbox, gets the fix. Other
+    /// failures don't.
+    #[test]
+    fn blocked_server_lines() {
+        let fix = ". In a sandbox, allow read and write access to the server's socket and its \
+                   directory, by default the home's data/";
+        let sock = "no trusted server in time (/h/data/atticdb.sock: ";
+        for error in ["Operation not permitted (os error 1)", "Permission denied (os error 13)"] {
+            let why = format!("{sock}{error}), see /h/data/serve.log");
+            let wanted = if cfg!(unix) { format!("{why}{fix}") } else { why.clone() };
+            assert_eq!(server_failure(why), wanted);
+        }
+        let why = format!("{sock}Connection refused (os error 61)), see /h/data/serve.log");
+        assert_eq!(server_failure(why.clone()), why);
     }
 
     /// The store line: MB with 1 decimal place, the segment size in MiB, or why it is unknown.
