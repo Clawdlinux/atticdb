@@ -200,6 +200,11 @@ pub enum SearchOrder {
     /// the top hits, with no `next`. Hits come from the walked newest records, plus as many
     /// indexed ones as `visits` allows, in score order.
     Relevance,
+    /// Relevance order fused with vector similarity by reciprocal rank fusion (D121). A hit
+    /// needs no query word: it can match by meaning. Needs [`crate::EngineOptions::embedder`],
+    /// else `InvalidInput`. Records the vector index hasn't reached yet rank by words only.
+    #[cfg(feature = "semantic")]
+    Hybrid,
 }
 /// A search: every word of `query` must appear, ignoring case, in a record. In relevance
 /// order, at least 1 of its query words.
@@ -498,6 +503,22 @@ pub struct Metrics {
     pub forgotten_fact_keys: usize,
     /// `(tenant, LSN)` pairs LSN-list forgets hold, inert ones included.
     pub forgotten_lsns: usize,
+    /// Every record at or below this LSN is in the vector index. 0 without a model.
+    #[cfg(feature = "semantic")]
+    pub vector_index_lsn: u64,
+    /// Vectors the index holds.
+    #[cfg(feature = "semantic")]
+    pub vector_index_records: usize,
+    /// Approximate memory the vector index holds.
+    #[cfg(feature = "semantic")]
+    pub vector_index_bytes: usize,
+    /// Why the vector index stopped growing, if it did: `off`, its memory budget, or an error.
+    #[cfg(feature = "semantic")]
+    pub vector_index_stopped: Option<String>,
+    /// Why this open rebuilt the vector index from the tape instead of loading `VECTORS`,
+    /// such as `no index file` or `corrupt index file`. None after a clean load.
+    #[cfg(feature = "semantic")]
+    pub vector_index_rebuilt: Option<String>,
 }
 
 /// Writer availability. Reads retain the last durable view.
@@ -511,10 +532,21 @@ pub enum Health {
     Poisoned,
 }
 
+/// How many word and vector candidates hybrid search fuses, from each list.
+#[cfg(feature = "semantic")]
+const FUSE_DEPTH: usize = 100;
+/// Reciprocal rank fusion's `k`. 60 is the value its paper uses.
+#[cfg(feature = "semantic")]
+const RRF_K: f64 = 60.0;
+
 /// Durable session storage. Drop joins the checkpoint worker before closing the tape.
 pub struct Engine {
     /// Declared first so its thread stops before the tape it reads is dropped.
     indexer: crate::search_index::Indexer,
+    /// The vector index behind hybrid search, when a model is set. Its thread also reads the
+    /// tape, so it stops first too.
+    #[cfg(feature = "semantic")]
+    vectors: Option<crate::vector_index::VectorIndexer>,
     /// See [`EngineOptions::search_walk_first`].
     walk_first: u64,
     /// Decoded recent turns for `window`, checked on every hit.
@@ -650,8 +682,26 @@ impl Engine {
             inline,
         )
         .map_err(atticdb_tape::Error::from)?;
+        // Like the word index, it starts after recovery, so a rebuild skips hidden records.
+        #[cfg(feature = "semantic")]
+        let vectors = match opts.embedder.clone() {
+            Some(embedder) => Some(
+                crate::vector_index::VectorIndexer::start(
+                    tape.durable_reads(),
+                    state.clone(),
+                    io.clone(),
+                    dir.clone(),
+                    embedder,
+                    opts.vector_index_bytes,
+                )
+                .map_err(atticdb_tape::Error::from)?,
+            ),
+            None => None,
+        };
         Ok(Self {
             indexer,
+            #[cfg(feature = "semantic")]
+            vectors,
             walk_first: opts.search_walk_first,
             hot: crate::hot_cache::HotCache::new(opts.hot_cache_bytes),
             worker,
@@ -1526,6 +1576,13 @@ impl Engine {
         if query.order == SearchOrder::Relevance {
             return self.search_ranked(tenant, query);
         }
+        #[cfg(feature = "semantic")]
+        if query.order == SearchOrder::Hybrid {
+            if self.vectors.is_none() {
+                return Err(EngineError::rejected(ErrorKind::InvalidInput));
+            }
+            return self.search_ranked(tenant, query);
+        }
         let words: Vec<String> = query.query.split_whitespace().map(str::to_lowercase).collect();
         let stems: Vec<Option<String>> = words.iter().map(|word| singular(word)).collect();
         if words.is_empty() {
@@ -1656,6 +1713,9 @@ impl Engine {
             header.tenant_id == id && matches!(header.kind, Kind::Turn | Kind::Fact)
         };
         let (mut visited, mut reader) = (0usize, self.tape.reader());
+        // The lowest LSN the walk read. Hybrid search reads records at or above it for free.
+        #[cfg(feature = "semantic")]
+        let mut walked_floor = top + 1;
         let mut ranked: Vec<Candidate> =
             scores.into_iter().map(|(lsn, score)| Candidate { score, lsn }).collect();
         let from_index = ranked.len();
@@ -1667,6 +1727,10 @@ impl Engine {
                 break;
             }
             visited += 1;
+            #[cfg(feature = "semantic")]
+            {
+                walked_floor = lsn;
+            }
             let Some(frame) = reader.read_if(lsn, mine)? else { continue };
             let got = std::cell::Cell::new(None);
             let found = |fields: &[&[u8]]| {
@@ -1687,6 +1751,31 @@ impl Engine {
             ranked.truncate(remaining);
         }
         ranked.extend(walked);
+        #[cfg(feature = "semantic")]
+        if query.order == SearchOrder::Hybrid {
+            // Every candidate is read through the same checks. One the walk didn't read costs
+            // a visit, as in relevance order. A vector candidate needs no query word.
+            let (mut hits, mut bytes) = (Vec::new(), 0usize);
+            for lsn in self.fuse(id, &query.query, top, ranked) {
+                if lsn < walked_floor {
+                    if visited == query.visits {
+                        continue;
+                    }
+                    visited += 1;
+                }
+                let Some(frame) = reader.read_if(lsn, mine)? else { continue };
+                let Some((hit, size)) = self.search_pick(&frame, |_| true)? else { continue };
+                bytes = bytes.saturating_add(size);
+                if bytes > query.max_bytes && !hits.is_empty() {
+                    break;
+                }
+                hits.push(hit);
+                if hits.len() == query.limit {
+                    break;
+                }
+            }
+            return Ok(SearchPage { hits, next: None });
+        }
         // Heapify once. Only order the candidates we need to read.
         let mut ranked = BinaryHeap::from(ranked);
         let (mut hits, mut bytes) = (Vec::new(), 0usize);
@@ -1712,6 +1801,37 @@ impl Engine {
             }
         }
         Ok(SearchPage { hits, next: None })
+    }
+
+    /// The word ranking fused with the vector ranking for `text`, best first. Each list gives
+    /// its top [`FUSE_DEPTH`]. A record scores `1 / (RRF_K + rank)` per list it is in, rank
+    /// from 1. Ties go newest first. The constants are the usual ones, fixed before LoCoMo ran.
+    #[cfg(feature = "semantic")]
+    fn fuse(&self, id: u32, text: &str, top: u64, mut words: Vec<Candidate>) -> Vec<u64> {
+        words.sort_unstable_by(|a, b| b.cmp(a));
+        words.truncate(FUSE_DEPTH);
+        let words: Vec<u64> = words.into_iter().map(|found| found.lsn).collect();
+        // The query is embedded before the index lock is taken.
+        let nearest = self.vectors.as_ref().and_then(|vectors| {
+            let query = vectors.embedder().embed(text);
+            vectors.with(|index| index.top(id, &query, top + 1, FUSE_DEPTH))
+        });
+        let mut fused: HashMap<u64, f64> = HashMap::new();
+        for list in [words, nearest.unwrap_or_default()] {
+            for (rank, lsn) in list.into_iter().enumerate() {
+                *fused.entry(lsn).or_insert(0.0) += 1.0 / (RRF_K + rank as f64 + 1.0);
+            }
+        }
+        let mut fused: Vec<Candidate> =
+            fused.into_iter().map(|(lsn, score)| Candidate { score, lsn }).collect();
+        fused.sort_unstable_by(|a, b| b.cmp(a));
+        fused.into_iter().map(|found| found.lsn).collect()
+    }
+
+    /// Whether this engine has a model, so [`SearchOrder::Hybrid`] works.
+    #[cfg(feature = "semantic")]
+    pub fn semantic(&self) -> bool {
+        self.vectors.is_some()
     }
 
     /// Reads 1 search candidate as a hit with its size, or None. A hidden turn is never
@@ -2227,6 +2347,16 @@ impl Engine {
             .with(|index| (index.lsn, index.bytes, index.terms, index.stopped.clone()))
             .ok_or_else(|| EngineError::rejected(ErrorKind::Poisoned))?;
         let hot = self.hot.counts();
+        #[cfg(feature = "semantic")]
+        let vectors = match &self.vectors {
+            Some(vectors) => vectors
+                .with(|index| {
+                    let (lsn, records, bytes) = (index.lsn, index.records, index.bytes);
+                    (lsn, records, bytes, index.stopped.clone(), index.rebuilt.clone())
+                })
+                .ok_or_else(|| EngineError::rejected(ErrorKind::Poisoned))?,
+            None => (0, 0, 0, Some("off".to_owned()), None),
+        };
         let state = lock(&self.state)?;
         Ok(Metrics {
             durable_lsn: self.tape.durable_lsn(),
@@ -2267,6 +2397,16 @@ impl Engine {
             forgotten_sessions: state.forgets.sessions.len(),
             forgotten_fact_keys: state.forgets.keys.len(),
             forgotten_lsns: state.forgets.lsns.len(),
+            #[cfg(feature = "semantic")]
+            vector_index_lsn: vectors.0,
+            #[cfg(feature = "semantic")]
+            vector_index_records: vectors.1,
+            #[cfg(feature = "semantic")]
+            vector_index_bytes: vectors.2,
+            #[cfg(feature = "semantic")]
+            vector_index_stopped: vectors.3,
+            #[cfg(feature = "semantic")]
+            vector_index_rebuilt: vectors.4,
         })
     }
 }

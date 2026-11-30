@@ -157,6 +157,7 @@ Session counts, `facts`, `fact_revisions` and `compressed_turns` still count hid
 `forgotten_sessions`, `forgotten_fact_keys` and `forgotten_lsns` count the set.
 The hot cache drops covered entries after the ack, for hygiene only.
 In-memory index tokens stay until the next restart. The rebuild at open skips hidden records. Search still never returns a hidden record.
+The vector index resets on a forget instead, so its file never holds a forgotten record's vector.
 
 Checkpoints write tag 6 forget retry entries, in tag 5's layout with an empty scope.
 Tag 7 holds a session cutoff and tag 8 a fact-key cutoff. Tag 9 holds up to 1,024 LSNs of 1 tenant.
@@ -251,6 +252,20 @@ A query word has no whitespace, so a match lies inside 1 whitespace-delimited to
 - **Token lookup:** per 3-byte window, the ids of the tokens holding it, as delta postings. A word of 3 bytes or more intersects its 2 rarest windows and checks each token with `contains`. Shorter words scan the dictionary.
 - **Check:** every visited record goes through the same read and match as a full walk. So in newest order, a stale, partial or stopped index changes cost, never results. Ranked order shows only visible hits too. But its order uses `N` and `df` from the index. So it can change while the index catches up, and after a restart drops forgotten records from them. `search_with_the_index_equals_a_full_scan` compares every page and cursor. The engine simulation compares search with its oracle after crashes and mode changes.
 - **Bounds:** it stops growing at `search_index_bytes` (512 MiB). `0` turns it off. After a restart it rebuilds from LSN 1, and until then search walks what it doesn't cover.
+
+## Vector index
+
+With the `semantic` feature and `EngineOptions::embedder` set, `SearchOrder::Hybrid` fuses relevance order with vector similarity (D121).
+The feature adds no dependency. Without it, none of this code is built.
+
+- **Model:** any `Embedder`: an id, a dimension and `embed(text)`. The id names the weights. A new id rebuilds the index. Tests use a small offline model.
+- **Build:** a background thread reads durable records in LSN order, like the word index. It embeds turn content, or fact key and content. No lock is held while it embeds. It never runs on the writer.
+- **Storage:** per tenant, ascending LSNs, each with a unit vector as `dim` signed bytes and an `f32` scale. Search scans a tenant's vectors exactly (D3).
+- **File:** the thread saves `VECTORS` every 4,096 records, every 30 s with any change, and at drop. It writes `VECTORS.next`, syncs it and renames it. The directory isn't synced. After a crash an older file, or none, is caught up or rebuilt.
+- **Load:** open never waits. The thread loads `VECTORS` and checks its CRC32C, model id, dimension, LSN, and the header of the record at that LSN. Any failure rebuilds from LSN 1. `Metrics::vector_index_rebuilt` says why: `no index file`, `corrupt index file`, `another model`, `index ahead of the tape` or `index from another tape`.
+- **Fusion:** the top 100 of relevance order and the 100 nearest vectors below the snapshot. A record scores `1 / (60 + rank)` per list. Ties go to the newer record. Each candidate passes `search_pick`, as in the other orders. A record read by the word walk costs no extra visit.
+- **Forgets:** the builder skips records hidden when it reads them. A durable forget above the index's forget floor resets the index and deletes `VECTORS`. The rebuild skips what it hides. So no vector of forgotten text stays in memory or on disk.
+- **Bounds:** it stops growing at `vector_index_bytes` (256 MiB). A stopped index is never saved, and its file is deleted. A restart rebuilds it.
 
 ## Hot cache
 

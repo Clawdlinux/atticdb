@@ -7,7 +7,9 @@ pub const USAGE: &str = "usage:
   atticdb init --config <path> --tenant <name>
   atticdb serve --config <path> [--data-dir <dir>] [--listen <addr>|none] [--unix-socket <path>]
                [--unix-socket-group <gid or name>] [--exit-on-poison] [--log-requests]
+               [--semantic-model <dir>]
   atticdb recover --truncate-at <lsn> --data-dir <dir>
+  atticdb model fetch [--dir <dir>]
   atticdb stats --url unix:///path | --data-dir <dir>
   atticdb load --url unix:///path|http://127.0.0.1:<port> [--token-file <path>] [--writers <n>]
               [--turns <n>] [--batch <n>] [--size <bytes>] [--think <ms>]
@@ -28,8 +30,8 @@ pub const USAGE: &str = "usage:
                 [--tenant <name>] [--token-file <path>] [--no-open] [--allow-forget]
   atticdb append <connect> --content <text> [--role user|assistant|tool]
   atticdb recent <connect> [--n <n>] [--max-bytes <n>]
-  atticdb search <connect> --query <words> [--order relevance|newest] [--limit <n>]
-                [--before <lsn>] [--max-bytes <n>]
+  atticdb search <connect> --query <words> [--order relevance|newest|hybrid]
+                [--limit <n>] [--before <lsn>] [--max-bytes <n>]
   atticdb fact set <connect> --key <key> (--content <text> | --delete)
   atticdb fact get <connect> --key <key>
   atticdb fact history <connect> --key <key> [--before <lsn>] [--max-bytes <n>]
@@ -58,6 +60,8 @@ pub const USAGE: &str = "usage:
   append, recent, search, fact and file print one JSON line. They exit 1 when nothing was written,
   3 when a write may or may not be saved.
   search ranks by relevance. --order newest needs every word and pages with --before.
+  --order hybrid also finds notes by meaning. The server needs semantic_model set.
+  model fetch downloads the model for hybrid search, in builds with the semantic feature.
   tree prints fact keys as a tree of / segments, with counts and the newest change date.
   With no <prefix>, --depth defaults to 2. --content adds each value's first line. --json
   prints 1 JSON line. Deleted and forgotten keys never show.
@@ -508,7 +512,8 @@ mod tests {
             "[--unix-socket-group <gid or name>] [--exit-on-poison] [--log-requests]"
         );
         assert_eq!(lines[2].len() - lines[2].trim_start().len(), 15 + 7, "{text}");
-        assert_eq!(lines[3], "  more:  atticdb --help");
+        assert_eq!(lines[3].trim_start(), "[--semantic-model <dir>]");
+        assert_eq!(lines[4], "  more:  atticdb --help");
     }
 
     #[test]
@@ -556,8 +561,9 @@ mod tests {
         assert_eq!(
             command_usage("search").as_deref(),
             Some(
-                "usage: atticdb search <connect> --query <words> [--order relevance|newest] \
-                 [--limit <n>]\n                     [--before <lsn>] [--max-bytes <n>]\n"
+                "usage: atticdb search <connect> --query <words> [--order \
+                 relevance|newest|hybrid]\n                     [--limit <n>] [--before <lsn>] \
+                 [--max-bytes <n>]\n"
             )
         );
         let serve = command_usage("serve").unwrap_or_default();

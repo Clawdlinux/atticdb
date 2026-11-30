@@ -284,7 +284,7 @@ pub(crate) fn download(url: &str, file: &Path) -> Result<(), String> {
 /// The body at `url`, by `curl -q -fsSL --max-time <max_time> <url>`, at most `max` bytes. It
 /// fails for a `url` that isn't http or https. It also fails when curl is missing or fails,
 /// or for a longer body.
-fn get(url: &str, max_time: &str, max: u64) -> Result<Vec<u8>, String> {
+pub(crate) fn get(url: &str, max_time: &str, max: u64) -> Result<Vec<u8>, String> {
     // Anything else could be a file URL, or read by curl as an option.
     if !url.starts_with("https://") && !url.starts_with("http://") {
         return Err("the URL is not http or https".into());

@@ -12,9 +12,9 @@ use std::process::ExitCode;
 
 /// Commands that use the home. A relative `ATTICDB_HOME` fails them with exit 2, so none falls
 /// back to the default home. The hooks exit 0 for it, as for any error.
-const HOME_COMMANDS: [&str; 16] = [
+const HOME_COMMANDS: [&str; 17] = [
     "mcp", "connect", "setup", "doctor", "studio", "append", "recent", "search", "fact", "tree",
-    "file", "forget", "export", "upgrade", "pause", "resume",
+    "file", "forget", "export", "upgrade", "pause", "resume", "model",
 ];
 
 /// Flags of every command that talks to a server as a tenant. The first 5 pick the store.
@@ -64,11 +64,22 @@ fn main() -> ExitCode {
             "init" => flags(rest, &["--config", "--tenant"], &[]).and_then(init),
             "serve" => flags(
                 rest,
-                &["--config", "--data-dir", "--listen", "--unix-socket", "--unix-socket-group"],
+                &[
+                    "--config",
+                    "--data-dir",
+                    "--listen",
+                    "--unix-socket",
+                    "--unix-socket-group",
+                    "--semantic-model",
+                ],
                 &["--exit-on-poison", "--log-requests"],
             )
             .and_then(serve),
             "recover" => flags(rest, &["--truncate-at", "--data-dir"], &[]).and_then(recover),
+            "model" => match rest.split_first() {
+                Some((verb, rest)) if verb == "fetch" => flags(rest, &["--dir"], &[]).map(model),
+                _ => None,
+            },
             "stats" => flags(rest, &["--url", "--data-dir"], &[]).and_then(stats),
             "load" => {
                 let valued = [
@@ -328,9 +339,23 @@ fn serve(mut flags: HashMap<String, String>) -> Option<u8> {
     config.data_dir = flags.remove("--data-dir").map(PathBuf::from).or(config.data_dir);
     config.unix_socket = flags.remove("--unix-socket").map(PathBuf::from).or(config.unix_socket);
     config.unix_socket_group = flags.remove("--unix-socket-group").or(config.unix_socket_group);
+    config.semantic_model =
+        flags.remove("--semantic-model").map(PathBuf::from).or(config.semantic_model);
     let (poison, requests) =
         (flags.contains_key("--exit-on-poison"), flags.contains_key("--log-requests"));
     Some(atticdb::serve::start(config, poison, requests))
+}
+
+/// `atticdb model fetch [--dir <dir>]`. Only a build with the `semantic` feature has a model.
+#[cfg(feature = "semantic")]
+fn model(flags: HashMap<String, String>) -> u8 {
+    atticdb::semantic::fetch(flags.get("--dir").map(Path::new))
+}
+
+#[cfg(not(feature = "semantic"))]
+fn model(_: HashMap<String, String>) -> u8 {
+    eprintln!("atticdb: this build has no semantic search. Build it with --features semantic");
+    2
 }
 
 fn recover(mut flags: HashMap<String, String>) -> Option<u8> {

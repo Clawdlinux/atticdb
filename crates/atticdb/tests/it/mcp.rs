@@ -1144,12 +1144,26 @@ fn memory_search_ranks_by_default() {
     }
     let tools = a.request("tools/list", json!({}))["result"]["tools"].clone();
     let tool = tools.as_array().unwrap().iter().find(|t| t["name"] == "memory_search").unwrap();
-    let order = json!({"type": "string", "enum": ["relevance", "newest"], "default": "relevance"});
+    // Only a build that can load a model offers hybrid order.
+    let orders = if cfg!(feature = "semantic") {
+        json!(["relevance", "newest", "hybrid"])
+    } else {
+        json!(["relevance", "newest"])
+    };
+    let order = json!({"type": "string", "enum": orders, "default": "relevance"});
     assert_eq!(tool["inputSchema"]["properties"]["order"], order, "{tool}");
     let described = "Find past turns and facts by words, across every session and agent. By \
         default it ranks by relevance: a hit holds any query word, and rarer words count more. \
         Pass a whole question if you like. order=newest needs every word and returns newest \
         first, with before for paging. Use it when you don't know the fact key or the session.";
+    let described = match cfg!(feature = "semantic") {
+        true => format!(
+            "{described} order=hybrid also finds notes by meaning, such as a question about \
+             \"the database\" finding a note that says \"Postgres\". It needs the server's \
+             semantic_model set."
+        ),
+        false => described.to_owned(),
+    };
     assert_eq!(tool["description"], described);
 
     let question = "When did Melanie paint a sunrise?";
@@ -1167,7 +1181,7 @@ fn memory_search_ranks_by_default() {
         let bad = a.call("memory_search", json!({"query": question, "order": order}));
         assert_eq!(
             (&bad["isError"], text(&bad)),
-            (&json!(true), "order must be relevance or newest")
+            (&json!(true), "order must be relevance, hybrid or newest")
         );
     }
     let page = a.call("memory_search", json!({"query": "melanie", "order": "newest", "limit": 2}));
@@ -1200,7 +1214,7 @@ fn memory_search_ranks_by_default() {
     let page: Value = serde_json::from_str(&out).unwrap();
     assert!(page["next"].is_u64(), "{out}");
     let (out, err) = shell(&["--query", "melanie", "--order", "oldest"], 2);
-    assert!(out.is_empty() && err.contains("--order must be relevance or newest"), "{err}");
+    assert!(out.is_empty() && err.contains("--order must be relevance, newest or hybrid"), "{err}");
     assert_eq!(a.close().0.code(), Some(0), "{}", a.process.stderr());
 }
 

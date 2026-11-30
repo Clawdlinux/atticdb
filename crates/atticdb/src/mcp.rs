@@ -366,6 +366,20 @@ fn tools() -> Value {
             tool["annotations"] = json!({"title": title, "readOnlyHint": read_only,
                 "destructiveHint": destructive, "openWorldHint": false});
         }
+        // Only a build that can load a model offers hybrid order.
+        #[cfg(feature = "semantic")]
+        if tool["name"] == "memory_search" {
+            if let Some(orders) = tool["inputSchema"]["properties"]["order"]["enum"].as_array_mut()
+            {
+                orders.push(json!("hybrid"));
+            }
+            let text = tool["description"].as_str().unwrap_or_default().to_owned();
+            tool["description"] = json!(format!(
+                "{text} order=hybrid also finds notes by meaning, such as a question about \
+                 \"the database\" finding a note that says \"Postgres\". It needs the server's \
+                 semantic_model set."
+            ));
+        }
     }
     list
 }

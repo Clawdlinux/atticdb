@@ -539,6 +539,9 @@ fn try_start(config: Config, exit_on_poison: bool, log_requests: bool) -> Result
     if let Some(mib) = config.search_index_mib {
         options.search_index_bytes = (mib as usize).saturating_mul(1 << 20);
     }
+    if let Some(dir) = &config.semantic_model {
+        options = semantic(options, dir).map_err(fail)?;
+    }
     // Only a new store takes it. An existing one keeps the size in its MANIFEST.
     if let Some(mib) = config.segment_mib {
         options.tape.segment_size = mib << 20;
@@ -617,6 +620,20 @@ pub(crate) fn lock_holder(dir: &Path) -> Option<String> {
     };
     let mut holder = String::new();
     (held && file.read_to_string(&mut holder).is_ok()).then_some(holder)
+}
+
+/// Loads the model for hybrid search. It runs before the engine opens, so a bad model folder
+/// stops the start and never reaches the store.
+#[cfg(feature = "semantic")]
+fn semantic(mut options: EngineOptions, dir: &Path) -> Result<EngineOptions, String> {
+    let model = crate::semantic::StaticModel::load(dir)?;
+    options.embedder = Some(Arc::new(model));
+    Ok(options)
+}
+
+#[cfg(not(feature = "semantic"))]
+fn semantic(_: EngineOptions, _: &Path) -> Result<EngineOptions, String> {
+    Err("semantic_model needs an atticdb built with --features semantic".into())
 }
 
 #[cfg(feature = "fault-inject")]

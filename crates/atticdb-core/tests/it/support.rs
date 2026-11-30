@@ -80,3 +80,51 @@ mod fs {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/support.rs"));
 }
 pub(crate) use fs::TestDir;
+
+/// A model for hybrid search tests, with no download. Words in the same group share 1
+/// dimension, so "database" and "postgres" match by meaning. Other words hash into the rest.
+/// It counts its calls.
+#[cfg(feature = "semantic")]
+#[derive(Debug)]
+pub(crate) struct TestEmbedder {
+    pub(crate) id: String,
+    pub(crate) calls: std::sync::atomic::AtomicU64,
+}
+
+#[cfg(feature = "semantic")]
+impl TestEmbedder {
+    const GROUPS: [&[&str]; 3] =
+        [&["database", "postgres", "sqlite"], &["deploy", "release", "ship"], &["cat", "kitten"]];
+
+    pub(crate) fn new(id: &str) -> Arc<Self> {
+        Arc::new(Self { id: id.into(), calls: std::sync::atomic::AtomicU64::new(0) })
+    }
+
+    pub(crate) fn calls(&self) -> u64 {
+        self.calls.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+#[cfg(feature = "semantic")]
+impl atticdb_core::Embedder for TestEmbedder {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn dim(&self) -> usize {
+        16
+    }
+
+    fn embed(&self, text: &str) -> Vec<f32> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut vector = vec![0.0; 16];
+        let lower = text.to_lowercase();
+        for word in lower.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() >= 3) {
+            let group = Self::GROUPS.iter().position(|group| group.contains(&word));
+            let dim =
+                group.unwrap_or_else(|| 3 + word.bytes().map(usize::from).sum::<usize>() % 13);
+            vector[dim] += if group.is_some() { 4.0 } else { 1.0 };
+        }
+        vector
+    }
+}
