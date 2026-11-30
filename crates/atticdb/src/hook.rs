@@ -274,10 +274,13 @@ fn facts(
             }
         }
         let Value::String(next) = &page["next"] else { break };
-        // U+10FFFF is the largest char, so this is after every key under `skip` but those
-        // that hold it right there. Those few still get left out above.
-        args["after"] = match skip {
-            Some(skip) if next.starts_with(skip) => json!(format!("{skip}\u{10FFFF}")),
+        // U+10FFFF is the largest char, so the jump is after every key under `skip` but those
+        // that hold it right there. Those few still get left out above. A `next` already past
+        // the jump is kept, so paging always moves forward.
+        let jump =
+            skip.filter(|skip| next.starts_with(skip)).map(|skip| format!("{skip}\u{10FFFF}"));
+        args["after"] = match jump {
+            Some(jump) if *next < jump => json!(jump),
             _ => json!(next),
         };
     }
