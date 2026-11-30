@@ -43,6 +43,19 @@ Ranges span 3 fresh pairs of 100K-turn stores. The common query's median p95 fel
 There was no clear speed change on 1K turns. On LoCoMo, all 1,536 ranked hit lists matched at the same index state.
 These are before-and-after AtticDB timings, not a new comparison with SQLite.
 
+## Azure L8s_v3, 2026-11-30
+
+Same script on the bench VM: Linux 7.0.0-1017-azure, Rust 1.99.1, `cargo build --release --locked`. Stores sat under `$HOME` on the OS disk. The baseline is `b322cf5` again. The candidate is `f025efe`, so it holds every change since, not only the heap. p95 medians over 3 fresh pairs, with their ranges, in ms:
+
+| Query | 100K baseline | 100K `f025efe` | 1K baseline | 1K `f025efe` |
+|---|---:|---:|---:|---:|
+| Common term, 10 hits | 7.740 (7.562-7.883) | 5.273 (5.245-5.348) | 0.345 (0.328-0.348) | 0.348 (0.320-0.350) |
+| Mixed scores, 10 hits | 8.989 (8.668-9.039) | 6.524 (6.289-6.648) | 0.279 (0.275-0.284) | 0.269 (0.255-0.270) |
+| Selective term, 10 hits | 0.204 (0.194-0.215) | 0.206 (0.203-0.210) | 0.142 (0.140-0.152) | 0.150 (0.144-0.155) |
+| Mixed scores, 100 hits | 9.348 (9.130-9.426) | 7.028 (6.854-7.051) | 0.712 (0.710-0.729) | 0.707 (0.704-0.716) |
+
+At 100K turns the common query's p95 fell 32%, close to the 24% the M4 showed. At 1K the ranges overlap. The VM is about 1.7x to 1.9x slower than the M4 here. Hybrid search wasn't timed: this script starts stores with no `--semantic-model`, and it needs a build with the `semantic` feature.
+
 # M1 append baseline
 
 Measured on 2026-10-18. These are local development numbers, not G1 results.

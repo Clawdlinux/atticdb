@@ -68,7 +68,7 @@ def main():
     for col, (disk, name) in enumerate(DISKS):
         data, n, run = medians(HERE / f"h2h-{disk}.tsv")
         reps.add(n)
-        runs.append(f"{name} {run}")
+        runs.append(f"{name}: {run}")
         stalls.append(f"{data[(16, 'sqlite')][4] / 1e6:.1f} s on {name}")
         for row, (metric, label) in enumerate(METRICS):
             x, y = pad + col * (w + pad), 80 + row * (h + 2 * pad)
