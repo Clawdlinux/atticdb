@@ -1,6 +1,6 @@
 //! `atticdb setup`'s import of the repo's own instruction files: AGENTS.md, CLAUDE.md and
 //! `.github/copilot-instructions.md`. Each section under a heading becomes 1 fact,
-//! `repo/<repo>/<file>/<heading path>`. Setup shows the plan first, writes on Apply, and never
+//! `repo/<repo>/imported/<file>/<heading path>`. Setup shows the plan first, writes on Apply, and never
 //! edits the files. It changes only facts it set itself, and deletes none (D125).
 
 use crate::client::HomeReader;
@@ -127,10 +127,16 @@ fn text(path: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "it is not UTF-8".into())
 }
 
-/// `repo/<repo>/<segment>/<slug>/...`, with `-2`, `-3` and so on after a key already in
-/// `keys`. The new key goes in `keys`.
+/// The subtree of `repo`'s imported facts. The chat-start block lists the repo's other facts
+/// before these.
+pub(crate) fn imported(repo: &str) -> String {
+    format!("repo/{repo}/imported/")
+}
+
+/// `repo/<repo>/imported/<segment>/<slug>/...`, with `-2`, `-3` and so on after a key already
+/// in `keys`. The new key goes in `keys`.
 fn key(repo: &str, segment: &str, path: &[String], keys: &mut HashSet<String>) -> String {
-    let mut key = format!("repo/{repo}/{segment}");
+    let mut key = format!("{}{segment}", imported(repo));
     for heading in path {
         key = format!("{key}/{}", slug(heading));
     }
@@ -287,7 +293,7 @@ impl Plan {
         let n = self.sections.len();
         let s = if n == 1 { "" } else { "s" };
         let files = list(&self.files);
-        format!("Import {n} section{s} of {files} as facts under repo/{}/? [Y/n] ", self.repo)
+        format!("Import {n} section{s} of {files} as facts under {}? [Y/n] ", imported(&self.repo))
     }
 
     /// Prints 1 line per section to set, with its key and first line, then 1 per skip, then
@@ -295,7 +301,8 @@ impl Plan {
     pub(crate) fn show(&self) {
         if !self.files.is_empty() {
             let files = list(&self.files);
-            println!("Facts from {files}, under repo/{}/. The files stay as they are:", self.repo);
+            let under = imported(&self.repo);
+            println!("Facts from {files}, under {under}. The files stay as they are:");
         }
         for section in &self.sections {
             println!("  {}: {}", section.key, first_line(&section.content));
@@ -425,16 +432,16 @@ mod tests {
         let path = |p: &[&str]| p.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert_eq!(
             key("r", "agents-md", &path(&["Build & Test!"]), &mut keys),
-            "repo/r/agents-md/build-test"
+            "repo/r/imported/agents-md/build-test"
         );
         assert_eq!(
             key("r", "agents-md", &path(&["build test"]), &mut keys),
-            "repo/r/agents-md/build-test-2"
+            "repo/r/imported/agents-md/build-test-2"
         );
         assert_eq!(
             key("r", "agents-md", &path(&["🚀", "Über"]), &mut keys),
-            "repo/r/agents-md/section/über"
+            "repo/r/imported/agents-md/section/über"
         );
-        assert_eq!(key("r", "agents-md", &[], &mut keys), "repo/r/agents-md");
+        assert_eq!(key("r", "agents-md", &[], &mut keys), "repo/r/imported/agents-md");
     }
 }

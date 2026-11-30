@@ -217,11 +217,11 @@ The root is the first dir up with `.git`, and `<repo>` is the name the chat-star
 A worktree uses its main checkout's name.
 It never edits the files.
 
-Each section under a `#` heading becomes 1 fact: `repo/<repo>/<file>/<heading path>`.
+Each section under a `#` heading becomes 1 fact: `repo/<repo>/imported/<file>/<heading path>`.
 `<file>` is `agents-md`, `claude-md` or `copilot-instructions-md`.
 The heading path is each heading's slug, lower case with `-` for spaces and symbols.
 The file segment keeps a `## Testing` in AGENTS.md apart from 1 in CLAUDE.md.
-Text before the first heading goes in `repo/<repo>/<file>`.
+Text before the first heading goes in `repo/<repo>/imported/<file>`.
 A file whose first heading is its only `#` heading has a title, which is left out of the keys.
 Headings inside fenced code don't count.
 2 headings with the same slug get `-2`, `-3` and so on.
@@ -233,7 +233,7 @@ Some sections are skipped, and the plan says why:
 - One over 4,096 bytes. Split it under more headings.
 - One that holds a secret, by the same check as [Secrets](#secrets).
 
-It asks `Import <n> sections of <files> as facts under repo/<repo>/? [Y/n]` after the notes question.
+It asks `Import <n> sections of <files> as facts under repo/<repo>/imported/? [Y/n]` after the notes question.
 Then the plan shows each key with its first line, each skip, and the counts.
 It writes only after `Apply?`, or with `--yes`. `--no-import` skips the import.
 
@@ -248,7 +248,8 @@ A rerun is safe:
 
 Apply prints `Facts:`, 1 line per key added, updated or kept, then the counts.
 A failed write makes the exit code 1.
-The chat-start block lists the first 50 facts under `repo/<repo>/` in key order, each cut to 300 characters.
+Imports sit in their own subtree so they never crowd out your other repo facts.
+The chat-start block lists those first, then fills its 50 slots with imports. See [`atticdb hook session-start`](#atticdb-hook-session-start).
 
 | Exit code | Meaning |
 |---|---|
@@ -1110,6 +1111,8 @@ The repo comes from `cwd` by the rule in `atticdb mcp` above, so a worktree gets
 It reads the home like `atticdb mcp` with no flags, and starts the server if needed. It ignores `ATTICDB_TOKEN`.
 Its reads share a 3 s budget from the hook's start. A read with under 2 s left fails at once.
 It lists facts under `user/` and under `repo/<repo>/`, 50 each, in key order.
+Under `repo/<repo>/`, the facts setup imported, under `repo/<repo>/imported/`, come last.
+It lists the other facts first, then fills the slots left with imports. So an import of 60 sections can't push out a decision.
 It reads the last 5 turns of session `<repo>` for each app's agent and `mcp`. Then it keeps the newest 5.
 The app agents are `vscode-copilot`, `copilot`, `claude-code`, `codex`, `gemini`, `antigravity`, `claude-desktop`, `cursor` and `windsurf`.
 `mcp` is the agent of the shell verbs, so a note from `atticdb append` shows too.
@@ -1240,7 +1243,7 @@ With `--allow-forget`, `POST /api/forget`, `POST /api/fact` and `POST /api/pause
 | `GET /api/v1/sessions`, `records`, `window`, `search`, `facts/list`, `facts/get`, `facts/history` | The store's `GET /v1/...` with the same query, sent with the token. Its status and body come back unchanged |
 | `GET /api/v1/pause` | The store's `GET /v1/pause`, sent with the token |
 | `GET /api/v1/stats`, `GET /api/metrics` | The store's `/v1/stats` and `/metrics`. A TCP store refuses them, and that answer comes back |
-| `GET /api/block?repo=<name>` | `{"repo", "block": <text> or null, "chars", "max": 6000, "from", "facts_per_prefix": 50}`: the session-start hook's block for that repo, built by the hook's code. `from` lists the key prefixes it read facts from, `["user/", "repo/<name>/"]`, at most `facts_per_prefix` each. It is `[]` when `block` is null. Only on the home, else 404 `not_home`. `repo` is 1 to 255 bytes and the only parameter, else 400 `invalid_input`. A failed read is 502 `store_unreachable` |
+| `GET /api/block?repo=<name>` | `{"repo", "block": <text> or null, "chars", "max": 6000, "from", "facts_per_prefix": 50}`: the session-start hook's block for that repo, built by the hook's code. `from` lists the key prefixes it read facts from, `["user/", "repo/<name>/"]`, at most `facts_per_prefix` each. Under `repo/<name>/`, the imported subtree `repo/<name>/imported/` comes last and shares that cap. It is `[]` when `block` is null. Only on the home, else 404 `not_home`. `repo` is 1 to 255 bytes and the only parameter, else 400 `invalid_input`. A failed read is 502 `store_unreachable` |
 | `GET /api/info` | `{"version", "tenant", "store": "home", "data_dir" or "url", "home": <path> or null, "forget": true or false, "apps": [{"agent", "title"}]}`. `tenant` is null when the token came from a token file or `ATTICDB_TOKEN`. `forget` is true only with `--allow-forget`. `apps` lists the agent of each app `connect` wires up, then `mcp` for the shell verbs |
 | `POST /api/forget` | Only with `--allow-forget`. See below |
 | `POST /api/fact` | Only with `--allow-forget`. Writes 1 fact revision. See below |

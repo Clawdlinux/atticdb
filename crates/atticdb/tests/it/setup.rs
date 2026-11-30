@@ -1395,13 +1395,13 @@ fn setup_imports_repo_files_as_facts() {
         setup(&home, &repo, &empty, env, &args, stdin)
     };
     let plan = "Facts from AGENTS.md, CLAUDE.md and .github/copilot-instructions.md, under \
-                repo/myrepo/. The files stay as they are:\n  \
-                repo/myrepo/agents-md: Use pnpm, not npm.\n  \
-                repo/myrepo/agents-md/testing: Run `pnpm test` before you push.\n  \
-                repo/myrepo/agents-md/testing/layout: Tests live next to the code.\n  \
-                repo/myrepo/claude-md: Read AGENTS.md first.\n  \
-                repo/myrepo/claude-md/testing: Use the fake clock.\n  \
-                repo/myrepo/copilot-instructions-md: Prefer small PRs.\n  \
+                repo/myrepo/imported/. The files stay as they are:\n  \
+                repo/myrepo/imported/agents-md: Use pnpm, not npm.\n  \
+                repo/myrepo/imported/agents-md/testing: Run `pnpm test` before you push.\n  \
+                repo/myrepo/imported/agents-md/testing/layout: Tests live next to the code.\n  \
+                repo/myrepo/imported/claude-md: Read AGENTS.md first.\n  \
+                repo/myrepo/imported/claude-md/testing: Use the fake clock.\n  \
+                repo/myrepo/imported/copilot-instructions-md: Prefer small PRs.\n  \
                 skip AGENTS.md \"Deploy\": it looks like it holds a secret (github-token)\n  \
                 skip CLAUDE.md \"Big\": 5000 bytes, over the 4096-byte cap\n  \
                 6 to set, 2 skipped. Setup changes only facts it set, and deletes none.\n";
@@ -1414,7 +1414,7 @@ fn setup_imports_repo_files_as_facts() {
     // A terminal that says no to the import gets no facts block. A no to Apply writes nothing.
     let terminal = [("ATTICDB_SETUP_INTERACTIVE", "1")];
     let import = "Import 6 sections of AGENTS.md, CLAUDE.md and .github/copilot-instructions.md \
-                  as facts under repo/myrepo/? [Y/n] ";
+                  as facts under repo/myrepo/imported/? [Y/n] ";
     let (code, out, err) = run(&[], &terminal, "\nn\n");
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(out.contains(&format!("{import}Plan:\n")), "{out}");
@@ -1426,18 +1426,18 @@ fn setup_imports_repo_files_as_facts() {
     let (code, out, err) = run(&["--yes", "--no-import"], &[], "");
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(!out.contains("Facts"), "{out}");
-    assert!(fact_at(&home, &repo, &empty, "repo/myrepo/agents-md").is_null());
+    assert!(fact_at(&home, &repo, &empty, "repo/myrepo/imported/agents-md").is_null());
 
     let (code, out, err) = run(&["--yes"], &[], "");
     assert_eq!(code, Some(0), "{out}{err}");
-    let applied = "\nFacts:\n  repo/myrepo/agents-md: added\n  \
-                   repo/myrepo/agents-md/testing: added\n  \
-                   repo/myrepo/agents-md/testing/layout: added\n  \
-                   repo/myrepo/claude-md: added\n  repo/myrepo/claude-md/testing: added\n  \
-                   repo/myrepo/copilot-instructions-md: added\n  \
+    let applied = "\nFacts:\n  repo/myrepo/imported/agents-md: added\n  \
+                   repo/myrepo/imported/agents-md/testing: added\n  \
+                   repo/myrepo/imported/agents-md/testing/layout: added\n  \
+                   repo/myrepo/imported/claude-md: added\n  repo/myrepo/imported/claude-md/testing: added\n  \
+                   repo/myrepo/imported/copilot-instructions-md: added\n  \
                    6 added, 0 updated, 0 unchanged, 0 kept.\nChecks:\n";
     assert!(out.contains(applied), "{out}");
-    let testing = fact_at(&home, &repo, &empty, "repo/myrepo/agents-md/testing");
+    let testing = fact_at(&home, &repo, &empty, "repo/myrepo/imported/agents-md/testing");
     let content = "Run `pnpm test` before you push.\n\n```sh\n# not a heading\npnpm test\n```";
     assert_eq!(testing["content"], content);
     assert_eq!(testing["agent"], "setup");
@@ -1445,11 +1445,13 @@ fn setup_imports_repo_files_as_facts() {
         testing["meta"],
         json!({"kind": "import", "source": "AGENTS.md", "heading": "Testing"})
     );
-    let layout = fact_at(&home, &repo, &empty, "repo/myrepo/agents-md/testing/layout");
+    let layout = fact_at(&home, &repo, &empty, "repo/myrepo/imported/agents-md/testing/layout");
     assert_eq!(layout["meta"]["heading"], "Testing > Layout");
-    for key in
-        ["repo/myrepo/agents-md/deploy", "repo/myrepo/agents-md/empty", "repo/myrepo/claude-md/big"]
-    {
+    for key in [
+        "repo/myrepo/imported/agents-md/deploy",
+        "repo/myrepo/imported/agents-md/empty",
+        "repo/myrepo/imported/claude-md/big",
+    ] {
         assert!(fact_at(&home, &repo, &empty, key).is_null(), "{key}");
     }
 
@@ -1459,32 +1461,35 @@ fn setup_imports_repo_files_as_facts() {
         assert_eq!(code, Some(0), "{out}{err}");
     };
     set(&["set", "--key", "repo/myrepo/rule", "--content", "mine"]);
-    set(&["set", "--key", "repo/myrepo/claude-md/testing", "--content", "my own"]);
-    set(&["set", "--key", "repo/myrepo/copilot-instructions-md", "--delete"]);
+    set(&["set", "--key", "repo/myrepo/imported/claude-md/testing", "--content", "my own"]);
+    set(&["set", "--key", "repo/myrepo/imported/copilot-instructions-md", "--delete"]);
     let agents = std::fs::read_to_string(&files[0]).unwrap();
     std::fs::write(&files[0], agents.replace("before you push", "before you merge")).unwrap();
     let before = [read_all()[0].clone(), before[1].clone(), before[2].clone()];
 
     let (code, out, err) = run(&["--yes"], &[], "");
     assert_eq!(code, Some(0), "{out}{err}");
-    let applied = "\nFacts:\n  repo/myrepo/agents-md/testing: updated\n  \
-                   repo/myrepo/claude-md/testing: kept, as mcp changed it\n  \
-                   repo/myrepo/copilot-instructions-md: kept, as mcp deleted it\n  \
+    let applied = "\nFacts:\n  repo/myrepo/imported/agents-md/testing: updated\n  \
+                   repo/myrepo/imported/claude-md/testing: kept, as mcp changed it\n  \
+                   repo/myrepo/imported/copilot-instructions-md: kept, as mcp deleted it\n  \
                    0 added, 1 updated, 3 unchanged, 2 kept.\nChecks:\n";
     assert!(out.contains(applied), "{out}");
-    let testing = fact_at(&home, &repo, &empty, "repo/myrepo/agents-md/testing");
+    let testing = fact_at(&home, &repo, &empty, "repo/myrepo/imported/agents-md/testing");
     assert!(testing["content"].as_str().unwrap().starts_with("Run `pnpm test` before you merge."));
-    assert_eq!(fact_at(&home, &repo, &empty, "repo/myrepo/claude-md/testing")["content"], "my own");
+    assert_eq!(
+        fact_at(&home, &repo, &empty, "repo/myrepo/imported/claude-md/testing")["content"],
+        "my own"
+    );
     assert_eq!(fact_at(&home, &repo, &empty, "repo/myrepo/rule")["content"], "mine");
 
     // Same files, no new revision.
     let (code, out, err) = run(&["--yes"], &[], "");
     assert_eq!(code, Some(0), "{out}{err}");
-    let applied = "\nFacts:\n  repo/myrepo/claude-md/testing: kept, as mcp changed it\n  \
-                   repo/myrepo/copilot-instructions-md: kept, as mcp deleted it\n  \
+    let applied = "\nFacts:\n  repo/myrepo/imported/claude-md/testing: kept, as mcp changed it\n  \
+                   repo/myrepo/imported/copilot-instructions-md: kept, as mcp deleted it\n  \
                    0 added, 0 updated, 4 unchanged, 2 kept.\nChecks:\n";
     assert!(out.contains(applied), "{out}");
-    let args = ["history", "--key", "repo/myrepo/agents-md"];
+    let args = ["history", "--key", "repo/myrepo/imported/agents-md"];
     let (code, out, err) = atticdb("fact", &home, &repo, &empty, &[], &args, "");
     assert_eq!(code, Some(0), "{out}{err}");
     let history: Value = serde_json::from_str(&out).unwrap();
@@ -1499,8 +1504,8 @@ fn setup_imports_repo_files_as_facts() {
     let args = ["--dry-run", "--yes", "--harness", "cursor"];
     let (code, out, err) = setup(&home, &other, &empty, &[], &args, "");
     assert_eq!(code, Some(0), "{out}{err}");
-    let plan = "Facts from AGENTS.md, under repo/linked/. The files stay as they are:\n  \
-                repo/linked/agents-md: Use pnpm.\n  \
+    let plan = "Facts from AGENTS.md, under repo/linked/imported/. The files stay as they are:\n  \
+                repo/linked/imported/agents-md: Use pnpm.\n  \
                 skip CLAUDE.md: it is the same file as AGENTS.md\n  \
                 1 to set, 1 skipped.";
     assert!(out.contains(plan), "{out}");

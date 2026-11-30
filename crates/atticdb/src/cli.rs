@@ -82,7 +82,7 @@ pub const USAGE: &str = "usage:
   setup finds VS Code, Copilot CLI, Claude Code, Codex, Gemini CLI, Antigravity, Claude Desktop,
   Cursor and Windsurf. It asks which to connect and shows the plan. Then it connects them and checks each.
   It also offers to import the repo's AGENTS.md, CLAUDE.md and .github/copilot-instructions.md
-  as facts under repo/<repo>/, 1 per section. The files stay as they are.
+  as facts under repo/<repo>/imported/, 1 per section. The files stay as they are.
   See atticdb setup --help.
   doctor checks the install. It writes nothing but the daily update check's cache. See
   atticdb doctor --help.

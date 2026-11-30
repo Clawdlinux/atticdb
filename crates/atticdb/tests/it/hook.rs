@@ -387,6 +387,35 @@ fn session_start_prints_the_same_block_on_the_same_memory() {
     assert_eq!(block, json!(header("myrepo") + &lines));
 }
 
+/// Facts setup imported, under `repo/<repo>/imported/`, come after the repo's other facts. 60
+/// imports can't push out a decision that sorts after them. They fill the slots left.
+#[test]
+fn session_start_puts_imported_facts_last() {
+    let dir = Dir::new();
+    let home = dir.0.join("h");
+    std::fs::create_dir_all(home.join("r/.git")).unwrap();
+    let _holders = Holders(vec![data_dir(&home)]);
+    for n in 0..60 {
+        let key = format!("repo/r/imported/agents-md/s{n:02}");
+        seed(&home, &["fact", "set", "--key", &key, "--content", &format!("import {n}")]);
+    }
+    seed(&home, &["fact", "set", "--key", "repo/r/build", "--content", "make"]);
+    seed(&home, &["fact", "set", "--key", "repo/r/zz-decision", "--content", "use pnpm"]);
+    let out: Value = serde_json::from_str(&hook(&home, &cwd(&home.join("r")), 0, &[]).0).unwrap();
+    let block = out["additionalContext"].as_str().unwrap();
+    let (build, decision) =
+        (fact_date(&home, "repo/r/build"), fact_date(&home, "repo/r/zz-decision"));
+    let first = format!(
+        "\nThis repo (r):\n- repo/r/build ({build}): make\n\
+         - repo/r/zz-decision ({decision}): use pnpm\n- repo/r/imported/agents-md/s00 ("
+    );
+    assert!(block.contains(&first), "{block}");
+    let imported: Vec<&str> =
+        block.lines().filter(|line| line.starts_with("- repo/r/imported/")).collect();
+    assert_eq!(imported.len(), 48, "{block}");
+    assert!(imported[47].starts_with("- repo/r/imported/agents-md/s47 ("), "{block}");
+}
+
 /// The block's second line names the other sessions with notes, each once, though 2 agents
 /// hold notes in `other`.
 #[test]

@@ -42,7 +42,7 @@ and Windsurf.
 It asks which to connect, and shows the plan.
 Then it connects them, checks each one, and says what to do next.
 It also offers to import the sections of this repo's AGENTS.md, CLAUDE.md and
-.github/copilot-instructions.md as facts under repo/<repo>/. The files stay as they are.
+.github/copilot-instructions.md as facts under repo/<repo>/imported/. The files stay as they are.
 
   --yes             take every default, and don't ask Apply?
   --harness <list>  connect these apps, a comma list of copilot, vscode, claude-code, codex,

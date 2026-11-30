@@ -130,7 +130,7 @@ def repo(home):
     return path
 
 
-IMPORT = "Import 2 sections of AGENTS.md as facts under repo/rp/? [Y/n] "
+IMPORT = "Import 2 sections of AGENTS.md as facts under repo/rp/imported/? [Y/n] "
 
 
 def agents_md(repo):
@@ -144,10 +144,10 @@ def test_setup_imports_repo_rules_after_a_yes(home, repo):
     code, out, missed = setup(home, answers, cwd=repo)
     assert missed == [], out
     assert code == 0, out
-    order = [out.index(text) for text in (NOTES, IMPORT, "Plan:\n", "  repo/rp/agents-md: Use pnpm",
+    order = [out.index(text) for text in (NOTES, IMPORT, "Plan:\n", "  repo/rp/imported/agents-md: Use pnpm",
                                           APPLY, "Applying:\n", "\nFacts:\n", "Checks:\n")]
     assert order == sorted(order), out
-    assert "\n  repo/rp/agents-md/testing: added\n" in out, out
+    assert "\n  repo/rp/imported/agents-md/testing: added\n" in out, out
     assert "\n  2 added, 0 updated, 0 unchanged, 0 kept.\n" in out, out
     assert agents_md(repo) == before
 
@@ -158,5 +158,5 @@ def test_setup_imports_nothing_after_a_no(home, repo):
     code, out, missed = setup(home, answers, cwd=repo)
     assert missed == [], out
     assert code == 0, out
-    assert "repo/rp/agents-md" not in out and "Facts" not in out, out
+    assert "repo/rp/imported/agents-md" not in out and "Facts" not in out, out
     assert agents_md(repo) == before
