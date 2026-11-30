@@ -393,7 +393,7 @@ Send `Authorization: Bearer <token>`. The token picks the tenant. On TCP the `Ho
 | `POST /v1/facts/delete` | `{"key", "idem_key"}`, plus optional `"agent"` and `"if_lsn"` | `{"outcome": "committed", "deduplicated", "txn", "lsn"}` |
 | `POST /v1/forget` | `{"idem_key"}` plus exactly 1 of `"session": {"agent", "session"}`, `"key"` or `"lsns": [n, ...]` (1 to 1,024). Optional `up_to_lsn` | `{"outcome": "committed", "deduplicated", "txn", "lsn", "cutoff"}` |
 | `GET /v1/pause` | No query | `{"all": <switch> or null, "apps": [{"agent", "by", "since_ns", "lsn"}]}`. A switch is `{"by", "since_ns", "lsn"}`: who turned it on, when, and the fact's LSN. Only switches that are on show, apps in byte order. See [Pause](#atticdb-pause-and-atticdb-resume) |
-| `POST /v1/pause` | `{"paused": true or false, "idem_key"}` plus `"agent"` (1 to 255 bytes) or `"all": true`. Optional `"by"`, 1 to 255 bytes, written as the fact's agent | `{"outcome": "committed", "changed", "deduplicated", "txn", "lsn"}`. A switch already in that state writes nothing: `"changed": false` and the current `lsn` or null |
+| `POST /v1/pause` | `{"paused": true or false, "idem_key"}` plus `"agent"` (1 to 255 bytes) or `"all": true`. Optional `"by"`, 1 to 255 bytes, written as the fact's agent | `{"outcome": "committed", "changed", "deduplicated", "txn", "lsn", "paused"}`. A switch already in that state writes nothing: `"changed": false` and the current `lsn` or null. `paused` is the switch now. A retry that gets its original receipt reads the switch again, since it may have flipped after the first try. A failed read makes it null |
 | `GET /v1/export` | `?format=markdown`, optional `max_bytes=B` (64 KiB to 8 MiB, default 1 MiB). Later pages pass back `next` as `at`, then `after_key`, or `after_agent`, `after_session` and `after_seq`, then `skip` and `offset` | `{"format": "markdown", "at", "chunks": [{"path", "offset", "markdown"}], "next"}`. `next` is null on the last page |
 | `POST /mcp` | 1 JSON-RPC message, MCP Streamable HTTP. Every message after `initialize` sends `Mcp-Session-Id`. Optional `MCP-Protocol-Version` | 1 JSON-RPC response. `initialize` also sets `Mcp-Session-Id`. A notification or a response gets 202 with no body. See [Hosted MCP](#hosted-mcp-post-mcp) |
 | `GET /healthz` | No token | `{"status": "ok" or "read_only", "instance", "version"}`. 503 with `"poisoned"` |
@@ -413,6 +413,7 @@ Send `Authorization: Bearer <token>`. The token picks the tenant. On TCP the `Ho
 - Records walks the tenant's turns and fact revisions newest first, each as written. Superseded values and deletes show too: it is the log, not the current state. A delete has `"deleted": true` and empty content. `max_bytes` counts agent, session, key, content and meta bytes. The first record always comes back, even over `max_bytes`.
 - Records and search share 1 walk. Every LSN it passes counts toward the 1,000,000 visits, including other tenants' records and records it skips. So a page can be empty while `next` is set. Go on until `next` is null. The walk reads only the header of a record it skips, with no CRC check. No separate CRC covers a header. So a flipped bit in a record's tenant or kind can drop it from records and search with no error. `window`, the fact reads and `atticdb verify` read whole records and still report it.
 - While a pause switch is on, appends and fact writes of that agent are 403 `paused` with a `message`, and nothing is written. The switch for every app covers every agent, an empty one included. A failed switch read refuses the write too.
+- The switches are checked after the retry key's lookup, right before the write. So a retry of a write that committed before the pause gets its original receipt, never `paused`.
 - Fact writes and forgets of a key under `atticdb/pause/` are 403 `reserved`. Only `POST /v1/pause` writes those keys.
 - Forget hides the tenant's records at or below `cutoff`: `up_to_lsn` when given and lower, else the forget's own LSN. So later writes still show. It is durable before the reply, and a retry with the same `idem_key` returns the same receipt.
 - Content is hidden from normal AtticDB reads. It stays on disk until purge ships (#159).
@@ -434,7 +435,7 @@ Write errors. Every body carries `outcome`:
 | 400 | `invalid_input` | `not_committed` |
 | 401 | `unauthorized` | `not_committed` |
 | 403 | `forbidden_host` | `not_committed` |
-| 403 | `paused`, with `message` | `not_committed`. The app's capture is paused. A retry is refused the same way until a resume |
+| 403 | `paused`, with `message` | `not_committed`. The app's capture is paused. A retry with a new key is refused the same way until a resume |
 | 403 | `reserved`, with `message` | `not_committed`. The key holds a pause switch |
 | 409 | `idempotency_conflict` | `not_committed` |
 | 413 | `too_large` | `not_committed` for an oversized body. The engine's outcome for a batch over 4 MiB or 1,024 turns |
@@ -629,7 +630,9 @@ atticdb resume               # turns off the switch for every app. Apps paused o
 ```
 
 `atticdb pause [<app>] [<store flags>]` turns on a pause switch. `atticdb resume` turns it off.
-`<app>` is a name `connect` takes, mapped to its agent, so `vscode` is `vscode-copilot`. Any other name is the agent name itself.
+`<app>` is a name `connect` takes, mapped to the agent its MCP entry passes, so `vscode` is `vscode-copilot`. Any other name is the agent name itself.
+A switch matches 1 agent name exactly. Use the name the Apps screen in studio shows.
+A hosted MCP session's agent comes from the app's `clientInfo.name`, so VS Code on `POST /mcp` writes as `visual-studio-code`. Pause that name, not `vscode`.
 With no `<app>`, it flips the switch for every app. That one is separate from each app's own.
 It takes `--url`, `--data-dir`, `--config`, `--tenant`, `--token-file` and `--retry-deadline`. With none, it uses the home.
 
@@ -644,6 +647,9 @@ Only `POST /v1/pause` writes those keys. Fact writes and forgets under `atticdb/
 Anything that holds the token can still call `POST /v1/pause`. An agent that runs shell commands could run `atticdb resume`.
 A `forget lsns` naming a switch's LSN hides it, which turns it off.
 
+The agent name is what the writer says it is. It comes from `--agent` in the app's MCP entry, from `clientInfo.name` on hosted MCP, from the `agent` field of an HTTP write, or from a shell verb's `--agent`.
+So a pause stops an app's configured channels: its MCP entry, its hooks and its hosted session. It can't stop a program that holds the token and writes under another name on purpose. Pause every app for that, or take the token away.
+
 It prints 2 lines: what changed, then every switch that is on now.
 
 ```text
@@ -651,7 +657,7 @@ capture paused for claude-code
 paused now: claude-code
 ```
 
-A switch already in that state adds ` (no change)` to the first line. `paused now:` lists `every app` first, then agents, or says `nothing`.
+A switch already in that state adds ` (no change)` to the first line. When a retry got its first try's receipt and the switch has flipped since, it adds ` by an earlier try, but the switch may have changed since`. `paused now:` lists `every app` first, then agents, or says `nothing`.
 A server older than pauses answers 404, so it says to restart the server and writes nothing.
 Exit 0, 1 when nothing changed because of an error, 2 for a bad flag, 3 when the switch may or may not have flipped.
 
@@ -1153,6 +1159,7 @@ Each edit logs 1 stderr line with its outcome, never the key or the value.
 `POST /api/pause` takes `{"idem_key": "<32 hex>", "paused": true or false}` plus `"agent": "<name>"` or `"all": true`.
 Anything else is 400 `invalid_input`, `by` included. The studio sends it as `POST /v1/pause` with its token, by `studio`.
 The answer is the store's body, or `not_sent` or `unknown` as for a forget.
+When its `paused` differs from what the page asked, the page says an earlier try went through, but the switch may have changed since, and to reload.
 Each logs 1 stderr line, `pause every app`, `pause 1 app`, `resume every app` or `resume 1 app`, and the outcome. Never the agent name.
 A store read has 10 s, connect included. Past that it answers 504 `store_timeout`.
 A store it cannot reach answers 502 `store_unreachable`, with a `message`.
