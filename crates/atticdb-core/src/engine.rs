@@ -686,6 +686,23 @@ impl Engine {
         turns: Vec<NewTurn>,
         idem_key: Option<&str>,
     ) -> Result<Appended> {
+        match self.append_gated(scope, turns, idem_key, || false)? {
+            Some(appended) => Ok(appended),
+            None => unreachable!("the gate never refuses"),
+        }
+    }
+
+    /// [`Engine::append`], with `refuse` asked once the write would go to the tape: after a
+    /// retry key missed its receipt. When it answers true, nothing is written and this returns
+    /// `Ok(None)`. A retry of a committed key gets its original receipt, and `refuse` is never
+    /// asked. A server's capture pause runs here, so a lost answer can still be retried.
+    pub fn append_gated(
+        &self,
+        scope: &Scope,
+        turns: Vec<NewTurn>,
+        idem_key: Option<&str>,
+        refuse: impl FnOnce() -> bool,
+    ) -> Result<Option<Appended>> {
         if scope.tenant.len() > 255 || turns.is_empty() {
             return Err(EngineError::rejected(ErrorKind::InvalidInput));
         }
@@ -704,9 +721,10 @@ impl Engine {
             .map(|(id, digest)| (dedup::Scope::Session(scope.session.clone()), id, digest));
         let (tenant, _creation) = match self.start(&scope.tenant, retry)? {
             Start::Cached(Committed::Durable { txn, last_lsn, reply, .. }) => {
-                return self.receipt(turns.len() as u64, txn, last_lsn, &reply, true);
+                return self.receipt(turns.len() as u64, txn, last_lsn, &reply, true).map(Some);
             }
-            Start::Write(tenant, creation) => (tenant, creation),
+            Start::Write(_, _, false) if refuse() => return Ok(None),
+            Start::Write(tenant, creation, _) => (tenant, creation),
         };
         let records = |payloads: Vec<Vec<u8>>| {
             let mut records = Vec::with_capacity(payloads.len() + 1);
@@ -758,7 +776,9 @@ impl Engine {
                 Err(error) => return Err(error),
                 Ok(Committed::Durable { txn, last_lsn, reply, .. }) => {
                     self.compressed_turns.fetch_add(compressed, Ordering::Relaxed);
-                    return self.receipt(turns.len() as u64, txn, last_lsn, &reply, false);
+                    return self
+                        .receipt(turns.len() as u64, txn, last_lsn, &reply, false)
+                        .map(Some);
                 }
             }
         }
@@ -766,12 +786,14 @@ impl Engine {
     }
 
     /// Answers a covered retry from published state, else resolves the tenant.
-    /// An unknown tenant holds the creation guard until the write returns.
+    /// An unknown tenant holds the creation guard until the write returns. `Write` says whether
+    /// the retry key has a receipt not yet published, which the tape then answers.
     fn start(
         &self,
         tenant: &str,
         retry: Option<(dedup::Scope, &str, Digest)>,
     ) -> Result<Start<'_>> {
+        let mut covered = false;
         {
             let state = lock(&self.state)?;
             let id = state.tenants.get(tenant);
@@ -788,14 +810,15 @@ impl Engine {
                     if last_lsn <= self.tape.durable_lsn() {
                         return Ok(Start::Cached(committed));
                     }
+                    covered = true;
                 }
             }
             if id.is_some() {
-                return Ok(Start::Write(id, None));
+                return Ok(Start::Write(id, None, covered));
             }
         }
         let guard = lock(&self.tenant_creation)?;
-        Ok(Start::Write(lock(&self.state)?.tenants.get(tenant), Some(guard)))
+        Ok(Start::Write(lock(&self.state)?.tenants.get(tenant), Some(guard), covered))
     }
 
     /// Stores a fact revision. It supersedes the key's current value by LSN.
@@ -810,7 +833,10 @@ impl Engine {
         idem_key: Option<&str>,
         if_lsn: Option<u64>,
     ) -> Result<FactWritten> {
-        self.write_fact(tenant, fact, false, idem_key, if_lsn)
+        match self.write_fact(tenant, fact, false, idem_key, if_lsn, || false)? {
+            Some(written) => Ok(written),
+            None => unreachable!("the gate never refuses"),
+        }
     }
 
     /// Writes a tombstone. The key then has no current value. A tombstone keeps its key slot.
@@ -823,7 +849,26 @@ impl Engine {
         if_lsn: Option<u64>,
     ) -> Result<FactWritten> {
         let fact = NewFact { key: key.into(), content: vec![], meta: vec![], agent: agent.into() };
-        self.write_fact(tenant, fact, true, idem_key, if_lsn)
+        match self.write_fact(tenant, fact, true, idem_key, if_lsn, || false)? {
+            Some(written) => Ok(written),
+            None => unreachable!("the gate never refuses"),
+        }
+    }
+
+    /// [`Engine::fact_put`], or [`Engine::fact_delete`] with `tombstone`, gated like
+    /// [`Engine::append_gated`]: `refuse` is asked after a retry key missed its receipt, and
+    /// before `if_lsn` is checked. When it answers true, nothing is written and this returns
+    /// `Ok(None)`.
+    pub fn fact_write_gated(
+        &self,
+        tenant: &str,
+        fact: NewFact,
+        tombstone: bool,
+        idem_key: Option<&str>,
+        if_lsn: Option<u64>,
+        refuse: impl FnOnce() -> bool,
+    ) -> Result<Option<FactWritten>> {
+        self.write_fact(tenant, fact, tombstone, idem_key, if_lsn, refuse)
     }
 
     fn write_fact(
@@ -833,7 +878,8 @@ impl Engine {
         tombstone: bool,
         idem_key: Option<&str>,
         if_lsn: Option<u64>,
-    ) -> Result<FactWritten> {
+        refuse: impl FnOnce() -> bool,
+    ) -> Result<Option<FactWritten>> {
         if tenant.len() > 255 {
             return Err(EngineError::rejected(ErrorKind::InvalidInput));
         }
@@ -841,7 +887,8 @@ impl Engine {
         let retry = idem_key.zip(digest).map(|(id, digest)| (dedup::Scope::Fact(key), id, digest));
         let (committed, cached) = match self.start(tenant, retry)? {
             Start::Cached(committed) => (committed, true),
-            Start::Write(id, _creation) => {
+            Start::Write(_, _, false) if refuse() => return Ok(None),
+            Start::Write(id, _creation, _) => {
                 let mut records = Vec::with_capacity(2);
                 if id.is_none() {
                     records.push(RecordInput {
@@ -862,7 +909,7 @@ impl Engine {
                 (committed, false)
             }
         };
-        self.fact_written(committed, cached)
+        self.fact_written(committed, cached).map(Some)
     }
 
     fn fact_written(&self, committed: Committed, cached: bool) -> Result<FactWritten> {
@@ -915,7 +962,7 @@ impl Engine {
         let retry = idem_key.zip(digest).map(|(id, digest)| (dedup::Scope::Forget, id, digest));
         let (committed, cached) = match self.start(tenant, retry)? {
             Start::Cached(committed) => (committed, true),
-            Start::Write(id, _creation) => {
+            Start::Write(id, _creation, _) => {
                 let mut records = Vec::with_capacity(2);
                 if id.is_none() {
                     records.push(RecordInput {
@@ -2260,7 +2307,9 @@ impl SimAppend<'_> {
 
 enum Start<'a> {
     Cached(Committed),
-    Write(Option<u32>, Option<std::sync::MutexGuard<'a, ()>>),
+    /// The tenant's id, the creation guard, and whether the retry key has a receipt that
+    /// isn't published yet.
+    Write(Option<u32>, Option<std::sync::MutexGuard<'a, ()>>, bool),
 }
 
 /// Encodes a fact payload and its retry digest. Returns the key for the retry scope.

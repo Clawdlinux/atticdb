@@ -93,6 +93,11 @@ Reads never fall back to an older revision.
 `if_lsn` makes a write conditional on the key's current LSN. `0` means no current value.
 The writer checks it at prepare, after the retry lookup, against writes staged in its group and then the published index.
 A mismatch returns `ErrorKind::Conflict` with `Outcome::NotCommitted`. Nothing is written.
+
+`append_gated` and `fact_write_gated` take a `refuse` closure. It runs once a write would reach the tape: after the retry lookup missed, and before `if_lsn` is checked.
+When it returns true, nothing is written and the call returns `Ok(None)`. A retry of a committed key gets its original receipt, and `refuse` never runs.
+Neither does it run for a retry key whose first write is still being published. The tape answers that one.
+The server's capture pause uses it, so a retry after a pause never gets a false "nothing was written".
 A write staged earlier in the same group can cause the conflict and then fail its sync.
 An immediate re-read can then show the LSN that conflicted. Read again and retry.
 `if_lsn` is not part of the retry identity. A retry with the same key and payload returns the original receipt.

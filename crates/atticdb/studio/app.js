@@ -939,9 +939,12 @@ function pauseButton(target, on, label, status) {
     if (outcomeOf(r) !== 'unknown') pendingPauses.delete(sid);
     button.removeAttribute('aria-disabled');
     if (outcomeOf(r) !== 'committed') { status.textContent = pauseError(r); return; }
-    const message = paused
-      ? `Paused ${label}. The store refuses its writes, and its chat-start hook loads nothing.`
-      : `Resumed ${label}. Its writes and its chat-start block are back.`;
+    // A retry gets the first try's receipt, and the switch may have flipped after it. `paused` is the switch now.
+    const message = r.paused !== paused
+      ? `An earlier try of this switch went through, but the switch may have changed since. Reload to see it.`
+      : paused
+        ? `Paused ${label}. The store refuses its writes, and its chat-start hook loads nothing.`
+        : `Resumed ${label}. Its writes and its chat-start block are back.`;
     afterPause = { sid, message };
     render(false);
   });

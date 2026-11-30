@@ -267,8 +267,15 @@ pub fn pause_command(paused: bool, app: Option<&str>, flags: HashMap<String, Str
         return if text.starts_with("unknown:") { 3 } else { 1 };
     }
     let verb = if paused { "paused" } else { "resumed" };
-    let same = if result["structuredContent"]["changed"] == false { " (no change)" } else { "" };
-    println!("capture {verb} for {}{same}", agent.unwrap_or("every app"));
+    let receipt = &result["structuredContent"];
+    // A retry gets the first try's receipt, and the switch may have flipped after it.
+    let since = " by an earlier try, but the switch may have changed since";
+    let note = match (&receipt["changed"], &receipt["paused"]) {
+        (Value::Bool(false), _) => " (no change)",
+        (_, now) if *now != json!(paused) => since,
+        _ => "",
+    };
+    println!("capture {verb} for {}{note}", agent.unwrap_or("every app"));
     match structured(client.pauses()) {
         Ok(state) => println!("paused now: {}", paused_now(&state)),
         Err(error) => eprintln!("atticdb: {error}"),
@@ -1234,6 +1241,7 @@ fn committed(reply: &Value, target: &str) -> Value {
     }
     if target == "/v1/pause" {
         structured["changed"] = json!(reply["changed"] != false);
+        structured["paused"] = reply["paused"].clone();
     }
     let text = match number {
         Value::Null => "committed, receipt unavailable".into(),

@@ -415,14 +415,21 @@ pub fn append(engine: &Engine, tenant: &str, body: Vec<u8>) -> Response {
     drop((slot, body));
     match parsed {
         Ok((agent, session, key, turns)) => {
-            if let Some(refused) = pause::refuse(engine, tenant, &agent) {
-                return refused;
-            }
             let scope = Scope { tenant: tenant.to_owned(), agent, session };
             let seen: Vec<(usize, u64)> =
                 turns.iter().map(|t| (t.content.len(), hash(&t.content))).collect();
             let started = std::time::Instant::now();
-            let result = engine.append(&scope, turns, Some(&key));
+            // After the retry key's lookup, so a retry of a committed write gets its receipt.
+            let mut refused = None;
+            let gate = || {
+                refused = pause::refuse(engine, tenant, &scope.agent);
+                refused.is_some()
+            };
+            let result = match engine.append_gated(&scope, turns, Some(&key), gate) {
+                Ok(Some(appended)) => Ok(appended),
+                Ok(None) => return refused.unwrap_or_else(|| unreachable!("refused without why")),
+                Err(error) => Err(error),
+            };
             let elapsed = started.elapsed();
             // Dedup and lost receipts tell nothing about new turns.
             let fresh = result.as_ref().is_ok_and(|receipt| !receipt.deduplicated);
@@ -488,13 +495,16 @@ pub fn fact_write(engine: &Engine, tenant: &str, body: Vec<u8>, delete: bool) ->
     if pause::reserved(&fact.key) {
         return pause::refuse_reserved();
     }
-    if let Some(refused) = pause::refuse(engine, tenant, &fact.agent) {
-        return refused;
-    }
-    let result = if delete {
-        engine.fact_delete(tenant, &fact.key, &fact.agent, Some(&key), if_lsn)
-    } else {
-        engine.fact_put(tenant, fact, Some(&key), if_lsn)
+    let agent = fact.agent.clone();
+    let mut refused = None;
+    let gate = || {
+        refused = pause::refuse(engine, tenant, &agent);
+        refused.is_some()
+    };
+    let result = match engine.fact_write_gated(tenant, fact, delete, Some(&key), if_lsn, gate) {
+        Ok(Some(written)) => Ok(written),
+        Ok(None) => return refused.unwrap_or_else(|| unreachable!("refused without why")),
+        Err(error) => Err(error),
     };
     let receipt =
         |w: FactWritten| json!({"deduplicated": w.deduplicated, "txn": w.txn, "lsn": w.lsn});

@@ -1065,9 +1065,24 @@ fn pause_stops_capture_until_resume() {
     assert!(block(Some("claude-code")).0.unwrap().contains("first note"));
     assert_eq!(state("at first"), (None, vec![]));
 
+    // Writes whose answers get lost. Each retry after the pause gets its original receipt.
+    let kept_turn = json!({"agent": "claude-code", "session": "app", "idem_key": "kept-turn",
+                           "turns": [{"role": "assistant", "content": "kept"}]});
+    let kept_fact = json!({"agent": "claude-code", "key": "repo/app/kept", "content": "kept",
+                           "idem_key": "kept-fact"});
+    let kept = [("/v1/append", &kept_turn), ("/v1/facts/put", &kept_fact)].map(|(target, body)| {
+        let (status, receipt) = call("POST", target, Some(body));
+        assert_eq!((status, &receipt["deduplicated"]), (200, &json!(false)), "{receipt}");
+        (target, body, receipt)
+    });
+
     // 1 app paused from the shell. The server refuses its writes, MCP and HTTP alike, and its
     // hook prints `{}` and says why on stderr. Its PostCompact hook writes nothing.
     printed(&["pause", "claude-code"], "capture paused for claude-code\npaused now: claude-code\n");
+    for (target, body, mut receipt) in kept {
+        receipt["deduplicated"] = json!(true);
+        assert_eq!(call("POST", target, Some(body)), (200, receipt), "a retry of {target}");
+    }
     assert_eq!(state("claude-code"), (None, vec![(json!("claude-code"), json!("cli"))]));
     refused(&mut claude, "claude-code", PAUSED_CLAUDE);
     let refusal = json!({"outcome": "not_committed", "error": "paused", "message": PAUSED_CLAUDE});
@@ -1097,7 +1112,8 @@ fn pause_stops_capture_until_resume() {
     let recent = ["recent", "--agent", "claude-code", "--session", "app"];
     let (_, out, _) = shell(&recent);
     let turns = serde_json::from_str::<Value>(&out).unwrap()["turns"].clone();
-    assert_eq!(turns.as_array().unwrap().len(), 1, "nothing written while paused: {turns}");
+    let contents: Vec<&Value> = turns.as_array().unwrap().iter().map(|t| &t["content"]).collect();
+    assert_eq!(contents, [&json!("first note"), &json!("kept")], "nothing written while paused");
     assert_eq!(call("GET", "/v1/facts/get?key=repo%2Fapp%2Fx", None).1, json!({"fact": null}));
 
     // No write route touches a switch: not a fact write, not a forget, from any agent.
@@ -1131,8 +1147,9 @@ fn pause_stops_capture_until_resume() {
     for (case, changed) in [("pause all", true), ("its retry", false)] {
         let reply = studio.pause(case, &all);
         let result = reply.json();
-        let found = (reply.status, &result["outcome"], &result["changed"]);
-        assert_eq!(found, (200, &json!("committed"), &json!(changed)), "{case}: {result}");
+        let found = (reply.status, &result["outcome"], &result["changed"], &result["paused"]);
+        let wanted = (200, &json!("committed"), &json!(changed), &json!(true));
+        assert_eq!(found, wanted, "{case}: {result}");
     }
     let both = vec![(json!("claude-code"), json!("cli"))];
     assert_eq!(state("every app"), (Some("studio".to_owned()), both.clone()));
@@ -1147,11 +1164,16 @@ fn pause_stops_capture_until_resume() {
     let preview = studio.get("/api/block?repo=app", true).json();
     assert_eq!(preview["block"], Value::Null, "{preview}");
     printed(&["resume"], "capture resumed for every app\npaused now: claude-code\n");
+    // The first pause's retry now gets its old receipt, and says the switch is off.
+    let reply = studio.pause("a stale retry", &all);
+    let result = reply.json();
+    let found = (&result["outcome"], &result["deduplicated"], &result["paused"]);
+    assert_eq!(found, (&json!("committed"), &json!(true), &json!(false)), "{result}");
     assert_eq!(state("every app resumed"), (None, both));
     saved(&mut copilot, "copilot, resumed", "copilot again");
     refused(&mut claude, "claude-code, still paused", PAUSED_CLAUDE);
     let logged = "atticdb studio: pause every app: committed\n";
-    wait_for("the pause line", || studio.process.stderr().matches(logged).count() == 2);
+    wait_for("the pause line", || studio.process.stderr().matches(logged).count() == 3);
 
     // VS Code and Copilot CLI share 1 hook, so either one paused empties it.
     printed(

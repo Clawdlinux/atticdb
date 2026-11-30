@@ -142,7 +142,9 @@ pub fn state(engine: &Engine, tenant: &str) -> Response {
 /// `POST /v1/pause`: `{"agent": <name>}` or `{"all": true}`, with `"paused"`, an optional
 /// `"by"` and `"idem_key"`. A switch already in that state is left as is: the answer is
 /// committed with `"changed": false`, so a retry of a lost answer reads the same. Else on
-/// writes a value as `by`, and off a delete, under the retry key.
+/// writes a value as `by`, and off a delete, under the retry key. Every committed answer has
+/// `"paused"`: the switch now. A retry that got its original receipt reads the switch again,
+/// since it may have flipped since. A failed read makes it null.
 pub fn set(engine: &Engine, tenant: &str, body: Vec<u8>) -> Response {
     let parsed = serde_json::from_slice(&body).map_err(|_| "body must be JSON".to_owned());
     let (agent, paused, by, idem) = match parsed.and_then(parse) {
@@ -164,27 +166,34 @@ pub fn set(engine: &Engine, tenant: &str, body: Vec<u8>) -> Response {
         return Response::json(
             200,
             &json!({"outcome": "committed", "changed": false, "deduplicated": false,
-                    "lsn": lsn}),
+                    "lsn": lsn, "paused": paused}),
         );
     }
     let written = if paused {
         let what = agent.as_deref().map_or("every app".to_owned(), str::to_owned);
         let content = format!("Capture is paused for {what}.").into_bytes();
-        let fact = NewFact { key, content, meta: Vec::new(), agent: by };
+        let fact = NewFact { key: key.clone(), content, meta: Vec::new(), agent: by };
         engine.fact_put(tenant, fact, Some(&idem), None)
     } else {
         engine.fact_delete(tenant, &key, &by, Some(&idem), None)
     };
     match written {
-        Ok(written) => Response::json(
-            200,
-            &json!({"outcome": "committed", "changed": true, "deduplicated": written.deduplicated,
-                    "txn": written.txn, "lsn": written.lsn}),
-        ),
+        Ok(written) => {
+            let now = match written.deduplicated {
+                true => engine.fact_get(tenant, &key).map(|fact| fact.is_some()).ok(),
+                false => Some(paused),
+            };
+            Response::json(
+                200,
+                &json!({"outcome": "committed", "changed": true,
+                        "deduplicated": written.deduplicated, "txn": written.txn,
+                        "lsn": written.lsn, "paused": now}),
+            )
+        }
         Err(error) if error.outcome == atticdb_tape::Outcome::Committed => Response::json(
             200,
             &json!({"outcome": "committed", "changed": true, "receipt": null,
-                    "error": api::classify(&error.kind).1}),
+                    "error": api::classify(&error.kind).1, "paused": paused}),
         ),
         Err(error) => {
             let (status, name) = api::classify(&error.kind);
