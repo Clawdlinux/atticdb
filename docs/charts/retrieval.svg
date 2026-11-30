@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1090" height="465" viewBox="0 0 1090 465" role="img" aria-labelledby="t d" font-family="Helvetica, Arial, sans-serif" fill="#222">
+<title id="t">Evidence recall at equal budgets: AtticDB vs SQLite FTS5</title>
+<desc id="d">Grouped bars. All (1,536) at 1 KiB: hybrid 54.9%, ranked 54.1%, SQLite 51.9%; All (1,536) at 2 KiB: hybrid 63.6%, ranked 60.6%, SQLite 58.7%; Temporal (321) at 1 KiB: hybrid 64.5%, ranked 63.5%, SQLite 62.0%; Temporal (321) at 2 KiB: hybrid 72.4%, ranked 70.7%, SQLite 69.2%</desc>
+<rect width="1090" height="465" fill="white"/>
+<text x="30" y="30" font-size="17" font-weight="700">Evidence recall at equal budgets: AtticDB vs SQLite FTS5</text>
+<text x="60" y="70" font-size="14" font-weight="600">All 1,536 questions, byte budget</text>
+<line x1="60" y1="320.0" x2="310" y2="320.0" stroke="#e3e3e3"/>
+<text x="54" y="324.0" font-size="10" fill="#444" text-anchor="end">0%</text>
+<line x1="60" y1="265.0" x2="310" y2="265.0" stroke="#e3e3e3"/>
+<text x="54" y="269.0" font-size="10" fill="#444" text-anchor="end">25%</text>
+<line x1="60" y1="210.0" x2="310" y2="210.0" stroke="#e3e3e3"/>
+<text x="54" y="214.0" font-size="10" fill="#444" text-anchor="end">50%</text>
+<line x1="60" y1="155.0" x2="310" y2="155.0" stroke="#e3e3e3"/>
+<text x="54" y="159.0" font-size="10" fill="#444" text-anchor="end">75%</text>
+<line x1="60" y1="100.0" x2="310" y2="100.0" stroke="#e3e3e3"/>
+<text x="54" y="104.0" font-size="10" fill="#444" text-anchor="end">100%</text>
+<line x1="60" y1="320" x2="310" y2="320" stroke="#999"/>
+<text x="122.5" y="336" font-size="11" text-anchor="middle">1 KiB</text>
+<rect x="72.5" y="201.0" width="30.0" height="119.0" fill="#e4572e"/>
+<text x="87.5" y="197.0" font-size="11" text-anchor="middle">54.1</text>
+<rect x="105.8" y="199.2" width="30.0" height="120.8" fill="#a33a1a"/>
+<text x="120.8" y="195.2" font-size="11" text-anchor="middle">54.9</text>
+<rect x="139.2" y="205.8" width="30.0" height="114.2" fill="#76b041"/>
+<text x="154.2" y="201.8" font-size="11" text-anchor="middle">51.9</text>
+<text x="247.5" y="336" font-size="11" text-anchor="middle">2 KiB</text>
+<rect x="197.5" y="186.7" width="30.0" height="133.3" fill="#e4572e"/>
+<text x="212.5" y="182.7" font-size="11" text-anchor="middle">60.6</text>
+<rect x="230.8" y="180.1" width="30.0" height="139.9" fill="#a33a1a"/>
+<text x="245.8" y="176.1" font-size="11" text-anchor="middle">63.6</text>
+<rect x="264.2" y="190.9" width="30.0" height="129.1" fill="#76b041"/>
+<text x="279.2" y="186.9" font-size="11" text-anchor="middle">58.7</text>
+<text x="390" y="70" font-size="14" font-weight="600">321 temporal questions</text>
+<line x1="390" y1="320.0" x2="640" y2="320.0" stroke="#e3e3e3"/>
+<text x="384" y="324.0" font-size="10" fill="#444" text-anchor="end">0%</text>
+<line x1="390" y1="265.0" x2="640" y2="265.0" stroke="#e3e3e3"/>
+<text x="384" y="269.0" font-size="10" fill="#444" text-anchor="end">25%</text>
+<line x1="390" y1="210.0" x2="640" y2="210.0" stroke="#e3e3e3"/>
+<text x="384" y="214.0" font-size="10" fill="#444" text-anchor="end">50%</text>
+<line x1="390" y1="155.0" x2="640" y2="155.0" stroke="#e3e3e3"/>
+<text x="384" y="159.0" font-size="10" fill="#444" text-anchor="end">75%</text>
+<line x1="390" y1="100.0" x2="640" y2="100.0" stroke="#e3e3e3"/>
+<text x="384" y="104.0" font-size="10" fill="#444" text-anchor="end">100%</text>
+<line x1="390" y1="320" x2="640" y2="320" stroke="#999"/>
+<text x="452.5" y="336" font-size="11" text-anchor="middle">1 KiB</text>
+<rect x="402.5" y="180.3" width="30.0" height="139.7" fill="#e4572e"/>
+<text x="417.5" y="176.3" font-size="11" text-anchor="middle">63.5</text>
+<rect x="435.8" y="178.1" width="30.0" height="141.9" fill="#a33a1a"/>
+<text x="450.8" y="174.1" font-size="11" text-anchor="middle">64.5</text>
+<rect x="469.2" y="183.6" width="30.0" height="136.4" fill="#76b041"/>
+<text x="484.2" y="179.6" font-size="11" text-anchor="middle">62.0</text>
+<text x="577.5" y="336" font-size="11" text-anchor="middle">2 KiB</text>
+<rect x="527.5" y="164.5" width="30.0" height="155.5" fill="#e4572e"/>
+<text x="542.5" y="160.5" font-size="11" text-anchor="middle">70.7</text>
+<rect x="560.8" y="160.7" width="30.0" height="159.3" fill="#a33a1a"/>
+<text x="575.8" y="156.7" font-size="11" text-anchor="middle">72.4</text>
+<rect x="594.2" y="167.8" width="30.0" height="152.2" fill="#76b041"/>
+<text x="609.2" y="163.8" font-size="11" text-anchor="middle">69.2</text>
+<text x="720" y="70" font-size="14" font-weight="600">All questions, top k turns</text>
+<line x1="720" y1="320.0" x2="1060" y2="320.0" stroke="#e3e3e3"/>
+<text x="714" y="324.0" font-size="10" fill="#444" text-anchor="end">0%</text>
+<line x1="720" y1="265.0" x2="1060" y2="265.0" stroke="#e3e3e3"/>
+<text x="714" y="269.0" font-size="10" fill="#444" text-anchor="end">25%</text>
+<line x1="720" y1="210.0" x2="1060" y2="210.0" stroke="#e3e3e3"/>
+<text x="714" y="214.0" font-size="10" fill="#444" text-anchor="end">50%</text>
+<line x1="720" y1="155.0" x2="1060" y2="155.0" stroke="#e3e3e3"/>
+<text x="714" y="159.0" font-size="10" fill="#444" text-anchor="end">75%</text>
+<line x1="720" y1="100.0" x2="1060" y2="100.0" stroke="#e3e3e3"/>
+<text x="714" y="104.0" font-size="10" fill="#444" text-anchor="end">100%</text>
+<line x1="720" y1="320" x2="1060" y2="320" stroke="#999"/>
+<text x="776.7" y="336" font-size="11" text-anchor="middle">top 5</text>
+<rect x="731.3" y="202.3" width="27.2" height="117.7" fill="#e4572e"/>
+<text x="744.9" y="198.3" font-size="11" text-anchor="middle">53.5</text>
+<rect x="761.6" y="205.6" width="27.2" height="114.4" fill="#a33a1a"/>
+<text x="775.2" y="201.6" font-size="11" text-anchor="middle">52.0</text>
+<rect x="791.8" y="211.3" width="27.2" height="108.7" fill="#76b041"/>
+<text x="805.4" y="207.3" font-size="11" text-anchor="middle">49.4</text>
+<text x="890.0" y="336" font-size="11" text-anchor="middle">top 10</text>
+<rect x="844.7" y="188.9" width="27.2" height="131.1" fill="#e4572e"/>
+<text x="858.3" y="184.9" font-size="11" text-anchor="middle">59.6</text>
+<rect x="874.9" y="186.5" width="27.2" height="133.5" fill="#a33a1a"/>
+<text x="888.5" y="182.5" font-size="11" text-anchor="middle">60.7</text>
+<rect x="905.1" y="196.6" width="27.2" height="123.4" fill="#76b041"/>
+<text x="918.7" y="192.6" font-size="11" text-anchor="middle">56.1</text>
+<text x="1003.3" y="336" font-size="11" text-anchor="middle">top 20</text>
+<rect x="958.0" y="174.8" width="27.2" height="145.2" fill="#e4572e"/>
+<text x="971.6" y="170.8" font-size="11" text-anchor="middle">66.0</text>
+<rect x="988.2" y="172.6" width="27.2" height="147.4" fill="#a33a1a"/>
+<text x="1001.8" y="168.6" font-size="11" text-anchor="middle">67.0</text>
+<rect x="1018.4" y="185.8" width="27.2" height="134.2" fill="#76b041"/>
+<text x="1032.0" y="181.8" font-size="11" text-anchor="middle">61.0</text>
+<rect x="60" y="351" width="12" height="12" fill="#e4572e"/>
+<text x="77" y="362" font-size="12">AtticDB ranked words</text>
+<rect x="224" y="351" width="12" height="12" fill="#a33a1a"/>
+<text x="241" y="362" font-size="12">AtticDB hybrid (opt-in)</text>
+<rect x="409" y="351" width="12" height="12" fill="#76b041"/>
+<text x="426" y="362" font-size="12">SQLite FTS5 BM25</text>
+<text x="30" y="392" font-size="12" fill="#444">Evidence recall on LoCoMo in %, higher is better. Same questions, same byte budget or turn count.</text>
+<text x="30" y="410" font-size="12" fill="#444">Losses: hybrid top 5 is below ranked. SQLite search p95 was 0.24 to 0.26 ms, AtticDB 0.62 to 0.69 ms.</text>
+<text x="30" y="428" font-size="12" fill="#444">SQLite ran in process, AtticDB over a Unix socket. Not answer accuracy, not stale-fact rejection.</text>
+<text x="30" y="450" font-size="11" fill="#444">Source: research/locomo_retrieval/results/2026-11-30-hybrid.md, research/locomo_retrieval/results/2026-11-19-equal-budget.md</text>
+</svg>

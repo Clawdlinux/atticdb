@@ -461,6 +461,10 @@ The reference server kept both edits as observations.
 This tests native tools, not a workflow with a separate graph archive or client-managed locking.
 See the [correction eval](research/locomo_retrieval/README.md#correction-handoff).
 
+![Correction handoff: AtticDB refused 9 of 9 stale writes, the MCP reference memory server 0 of 9. Both readers got the corrected value 9 of 9.](docs/charts/corrections.svg)
+
+The chart counts the same 9 runs as the table. It doesn't cover a caller that adds its own locking.
+
 **Measured agent handoff:** Agent A makes a decision and gives the reason. A fresh agent B, in another app, answers a question that needs it. Without AtticDB, B has only the repo. The writer app's own memory doesn't reach another app. Replies were hand-audited.
 
 | Writer to reader | Cases | Without AtticDB | With AtticDB |
@@ -474,6 +478,10 @@ Codex as the reader often used the memory for its yes or no, but didn't cite the
 Most cells are 1 run per case. The Claude Code to Codex AtticDB cell has 7 runs from 2 batches. This is not a statistical result. The Codex rows use only the 3 cases a reader can't pass from the repo alone.
 See the [Copilot results](research/handoff_eval/results/2026-11-04-pilot.md) and the [Codex results](research/handoff_eval/results/2026-11-29-codex.md).
 
+![Agent handoff passes per direction, without vs with AtticDB: 4/6 vs 6/6, 2/5 vs 5/5, 0/3 vs 3/3, and 0/3 vs 2/7 for Claude Code to Codex.](docs/charts/handoff.svg)
+
+The chart plots the table's hand-audited passes with n under each pair. With n of 3 to 7 it shows direction, not effect size.
+
 **Measured retrieval:** On LoCoMo, each retriever got the same 1 KiB text limit.
 
 | Evidence recall | AtticDB ranked search | SQLite FTS5 BM25 |
@@ -485,6 +493,12 @@ SQLite was faster in this setup. It ran in process, while AtticDB used a Unix so
 This tests evidence retrieval, not answer accuracy or whether an agent rejects an outdated fact.
 See the [full results](research/locomo_retrieval/results/2026-11-19-equal-budget.md) and [run command](research/locomo_retrieval/README.md#how-to-run-it).
 With opt-in [hybrid search](crates/atticdb/README.md#hybrid-search), recall at 2 KiB rose from 60.6% to 63.6%. See the [hybrid results](research/locomo_retrieval/results/2026-11-30-hybrid.md).
+
+![LoCoMo evidence recall for AtticDB ranked, AtticDB hybrid and SQLite FTS5 BM25, at 1 KiB and 2 KiB budgets and at top 5, 10 and 20 turns.](docs/charts/retrieval.svg)
+
+The chart uses the hybrid run for all 3 arms, so ranked temporal at 1 KiB reads 63.5%, not 63.2%.
+It measures evidence recall only. Hybrid is 1.5 points below ranked at top 5, and SQLite search was faster.
+The charts come from `python3 research/charts.py`, which reads the numbers from the files cited under each chart.
 
 ## Docs
 
