@@ -9,6 +9,10 @@
 # ratio only when it slows every system alike, so read it with the absolute numbers and its
 # range. H2H_SERVER_CPUS and H2H_CLIENT_CPUS, such as
 # 0-7 and 8-15, pin servers and the client to separate vCPUs. SQLite runs in the client.
+# Slow mode (#48): a run whose acks/s is under H2H_SLOW (0.7) of its median across reps is
+# kept as a `# slow` comment and rerun, up to H2H_SLOW_RETRIES (2) times. If every rerun is
+# slow too, the last one stays as a row. Think runs rarely trip it: think sets their acks/s.
+# H2H_STATS=<dir> saves AtticDB's /metrics after each run, for checkpoint stalls (#69).
 set -euo pipefail
 DISK=$(realpath "${1:?usage: bench/h2h.sh <dir on the disk under test> [label]}")
 LABEL=${2:-$(basename "$DISK")}
@@ -20,6 +24,9 @@ THINK=${H2H_THINK:-0}
 SIZE=256
 TOOLS=${H2H_TOOLS:-$HOME/h2h-tools}
 CONTROL=${H2H_CONTROL:-redis}
+SLOW=${H2H_SLOW:-0.7}
+RETRIES=${H2H_SLOW_RETRIES:-2}
+STATS=${H2H_STATS:-}
 SPIN=${H2H_SERVER_CPUS:+taskset -c $H2H_SERVER_CPUS}
 CPIN=${H2H_CLIENT_CPUS:+taskset -c $H2H_CLIENT_CPUS}
 OUT=bench/h2h-$LABEL.tsv
@@ -38,7 +45,7 @@ fetch dicedb dicedb/dicedb 1.0.0
 for name in redis valkey dicedb; do
     [ -x "$TOOLS/$name/src/$name-server" ] || make -C "$TOOLS/$name" -j"$(nproc)" >/dev/null 2>&1
 done
-cargo build -q --release -p atticdb
+cargo build -q --release --locked -p atticdb
 ZDB=target/release/atticdb
 
 # Waits for a server's socket. Fails with its log if the server exits first.
@@ -69,6 +76,11 @@ atticdb() {
     wait_socket $pid "$data/atticdb.sock" "$TMP/serve.log"
     ATTICDB_TOKEN=$(cat "$TMP/token") $CPIN python3 bench/h2h_paced.py atticdb "$data/atticdb.sock" \
         "$1" "$PER" $SIZE "$THINK" >"$TMP/load" || status=$?
+    if [ -n "$STATS" ]; then
+        mkdir -p "$STATS"
+        curl -s --unix-socket "$data/atticdb.sock" http://atticdb/metrics \
+            >"$STATS/$LABEL-$1w-rep$rep-$(date +%s).prom" || true
+    fi
     kill $pid && wait $pid || true
     # A failed run must not become a row.
     [ $status = 0 ] && pick <"$TMP/load"
@@ -93,8 +105,26 @@ sqlite() {
     $CPIN python3 bench/h2h_sqlite.py "$DISK/h2h.db" "$1" "$PER" $SIZE "$THINK" | pick
 }
 
+# Prints the TSV row for system $1 at $2 writers in rep $rep.
+run() {
+    local b0 t0 b1 t1 row
+    read -r b0 t0 < <(cpu)
+    case $1 in
+        atticdb) row=$(atticdb "$2") ;;
+        sqlite) row=$(sqlite "$2") ;;
+        *) row=$(resp "$2" "$1") ;;
+    esac
+    # Host CPU busy over the run. Near 100 means client and server compete for CPU.
+    read -r b1 t1 < <(cpu)
+    row="$row $(awk -v b=$((b1 - b0)) -v t=$((t1 - t0)) 'BEGIN {printf "%.0f", 100 * b / t}')"
+    printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$rep" "${row// /$'\t'}"
+}
+
+# True if row $1 has acks/s under $SLOW of median $2.
+is_slow() { awk -v t="$(cut -f4 <<<"$1")" -v m="$2" -v f="$SLOW" 'BEGIN {exit !(t < f * m)}'; }
+
 {
-    echo "# $(uname -sr) $(findmnt -no SOURCE,FSTYPE --target "$DISK"), think ${THINK} ms"
+    echo "# $(uname -sr) $(findmnt -no SOURCE,FSTYPE --target "$DISK"), think ${THINK} ms, $(date -u +%F)"
     echo "# atticdb ${H2H_ATTICDB_REV:-$(git rev-parse --short HEAD)}, client bench/h2h_paced.py, $REPS reps"
     echo "# $(nproc) vCPUs, server cpus ${H2H_SERVER_CPUS:-any}, client cpus ${H2H_CLIENT_CPUS:-any}"
     for name in redis valkey dicedb; do echo "# $("$TOOLS/$name/src/$name-server" --version)"; done
@@ -104,19 +134,46 @@ sqlite() {
 for rep in $(seq "$REPS"); do
     for writers in $WRITERS; do
         for system in $(printf '%s\n' ${H2H_SYSTEMS:-atticdb redis valkey dicedb sqlite} | shuf); do
-            read -r b0 t0 < <(cpu)
-            case $system in
-                atticdb) row=$(atticdb "$writers") ;;
-                sqlite) row=$(sqlite "$writers") ;;
-                *) row=$(resp "$writers" "$system") ;;
-            esac
-            # Host CPU busy over the run. Near 100 means client and server compete for CPU.
-            read -r b1 t1 < <(cpu)
-            row="$row $(awk -v b=$((b1 - b0)) -v t=$((t1 - t0)) 'BEGIN {printf "%.0f", 100 * b / t}')"
-            printf '%s\t%s\t%s\t%s\n' "$system" "$writers" "$rep" "${row// /$'\t'}" | tee -a "$OUT"
+            run "$system" "$writers" | tee -a "$OUT"
         done
     done
 done
+
+# Slow-mode runs (#48), as `system writers rep median_acks`. Reruns come after every rep, so
+# they aren't interleaved.
+python3 - "$OUT" "$SLOW" >"$TMP/slow" <<'PY'
+import collections, statistics, sys
+rows = [l.split("\t") for l in open(sys.argv[1]) if l[0] != "#" and not l.startswith("system")]
+acks = collections.defaultdict(list)
+for system, writers, rep, value, *_ in rows:
+    acks[(system, writers)].append(float(value))
+for system, writers, rep, value, *_ in rows:
+    median = statistics.median(acks[(system, writers)])
+    if float(value) < float(sys.argv[2]) * median:
+        print(system, writers, rep, median)
+PY
+excluded=0 kept=0
+while read -r system writers rep median <&3; do
+    awk -v s="$system" -v w="$writers" -v r="$rep" 'BEGIN {FS = OFS = "\t"}
+        $1 == s && $2 == w && $3 == r {$0 = "# slow\t" $0} {print}' "$OUT" >"$TMP/out"
+    cp "$TMP/out" "$OUT"
+    excluded=$((excluded + 1))
+    for try in $(seq "$RETRIES"); do
+        row=$(run "$system" "$writers")
+        if ! is_slow "$row" "$median"; then
+            echo "$row" | tee -a "$OUT"
+            break
+        elif [ "$try" = "$RETRIES" ]; then
+            echo "$row" | tee -a "$OUT"
+            kept=$((kept + 1))
+        else
+            printf '# slow\t%s\n' "$row" | tee -a "$OUT"
+            excluded=$((excluded + 1))
+        fi
+    done
+done 3<"$TMP/slow"
+echo "# slow mode: $excluded runs under $SLOW of their median excluded, $kept still slow after $RETRIES reruns" |
+    tee -a "$OUT"
 
 # Medians across reps, and each system's per-rep throughput ratio to the control.
 python3 - "$OUT" "$CONTROL" <<'PY'
