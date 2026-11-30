@@ -210,6 +210,12 @@ impl Response {
         }
         Self::json(status, &body)
     }
+
+    /// The [`Budget`] bytes this response holds until it's dropped.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        self._held.as_ref().map_or(0, |held| held.1)
+    }
 }
 
 impl fmt::Debug for Response {

@@ -64,11 +64,11 @@ The first user is a developer whose agents run on several machines and in the cl
 ### Sessions
 
 - `initialize` creates a session. The reply carries `MCP-Session-Id`, 32 random hex bytes from `crate::random_hex`.
-- **The session holds what the stdio adapter keeps per process:** whether it's initialized, the agent name, the default session name, and the `seen` map that makes `fact_set` conditional (D107).
+- **The session holds what the stdio adapter keeps per process:** whether it's initialized, the agent name, the default session name, and the `seen` map that makes `fact_set` conditional (D107). Since D120, `seen` holds at most 10,000 keys.
 - **Any other message must carry `MCP-Session-Id`:**
   - Without it: `400`.
   - With an id that's unknown, expired, or made under another tenant's token: `404`, so the client starts a new session.
-- **Limits:** at most 64 sessions per tenant and 4,096 in all. A session idle for 1 hour is dropped. When a cap is hit, the least recently used session goes. All of this is in memory only. A restart drops every session, and clients re-initialize after the 404.
+- **Limits:** at most 64 sessions per tenant and 4,096 in all. A reply body holds the 256 MiB send budget until it's written (D120). A session idle for 1 hour is dropped. When a cap is hit, the least recently used session goes. All of this is in memory only. A restart drops every session, and clients re-initialize after the 404.
 
 ### Shared code, not a copy
 

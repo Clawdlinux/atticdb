@@ -9,10 +9,14 @@
 //! A reply carries at most 8 MiB of budgeted bytes, so each tree is about 16 x 8 MiB at most.
 //! A window reads at most 8 MiB of turns; its body is at most 6x that, since JSON escapes
 //! a byte to at most 6.
-//! Window bodies being written total at most 256 MiB, and at most 2 more wait for that
-//! budget, up to 5 s before 503 `busy`. So request and window memory stays under about
-//! 256 x 8 MiB = 2 GiB of raw bodies or turns, plus 8 trees of about 16 x 8 MiB = 1 GiB,
-//! plus 256 MiB + 2 x 49 MiB of window bodies, in the worst case.
+//! Bodies being written from windows, exports and `/mcp` replies total at most 256 MiB.
+//! At most 2 windows wait for that budget, up to 5 s before 503 `busy`. At most 2 `/mcp`
+//! replies wait too, with no time limit, since their tool call may have committed. A reply
+//! holds its content twice, as text and as `structuredContent`, so it's about 2 x 49 MiB at
+//! most. So request and window memory stays under about 256 x 8 MiB = 2 GiB of raw bodies
+//! or turns, plus 8 trees of about 16 x 8 MiB = 1 GiB, plus 256 MiB of bodies being
+//! written, plus 2 x 49 MiB of waiting windows and 2 x 98 MiB of waiting replies, in the
+//! worst case.
 //!
 //! Windows has no Unix socket here. A server there always listens on loopback TCP. Its
 //! `LOCK` names that address and no socket.
