@@ -1,14 +1,16 @@
-//! HTTP routes. Writes: `POST /v1/append`, `POST /v1/facts/put`, `POST /v1/facts/delete` and
-//! `POST /v1/forget`.
+//! HTTP routes. Writes: `POST /v1/append`, `POST /v1/facts/put`, `POST /v1/facts/delete`,
+//! `POST /v1/forget` and `POST /v1/pause`. A paused app's appends and fact writes are refused,
+//! as are fact writes and forgets of the pause switches' keys. See [`crate::pause`].
 //! Reads: `GET /v1/window`, `GET /v1/facts/get`, `GET /v1/facts/history`, `GET /v1/facts/list`,
-//! `GET /v1/search`, `GET /v1/sessions`, `GET /v1/records` and `GET /v1/export`. `GET /healthz`
-//! needs no token.
+//! `GET /v1/search`, `GET /v1/sessions`, `GET /v1/records`, `GET /v1/export` and
+//! `GET /v1/pause`. `GET /healthz` needs no token.
 //! `GET /v1/stats` and `GET /metrics` answer on the Unix socket only, with no token. Fact keys
 //! travel in bodies and query strings, never in paths. `POST /mcp` is MCP for hosted agents,
 //! answered in [`crate::hosted`].
 
 use crate::auth::{self, Auth};
 use crate::http::{Budget, Head, Response};
+use crate::pause;
 use atticdb_core::{
     forget::Selector, Appended, Engine, EngineError, ErrorKind, FactQuery, FactWritten, Forgotten,
     Health, Hit, NewFact, NewTurn, Record, RecordKind, RecordQuery, Revision, Role, Scope,
@@ -73,11 +75,15 @@ pub enum Route {
     Forget,
     /// `GET /v1/export`.
     Export,
+    /// `GET /v1/pause`.
+    PauseState,
+    /// `POST /v1/pause`.
+    PauseSet,
     /// `POST /mcp`, answered by [`crate::hosted::mcp`].
     Mcp,
 }
 
-const ROUTES: [(&str, &str, Route); 14] = [
+const ROUTES: [(&str, &str, Route); 16] = [
     ("GET", "/healthz", Route::Health),
     ("POST", "/v1/append", Route::Append),
     ("GET", "/v1/window", Route::Window),
@@ -91,6 +97,8 @@ const ROUTES: [(&str, &str, Route); 14] = [
     ("GET", "/v1/records", Route::Records),
     ("POST", "/v1/forget", Route::Forget),
     ("GET", "/v1/export", Route::Export),
+    ("GET", "/v1/pause", Route::PauseState),
+    ("POST", "/v1/pause", Route::PauseSet),
     ("POST", "/mcp", Route::Mcp),
 ];
 
@@ -110,9 +118,11 @@ pub fn check(auth: &Auth, head: &Head, tcp: bool) -> Result<(Route, Option<Strin
         _ => {}
     }
     let tenant = auth.tenant(head).ok_or_else(auth::unauthorized)?.to_owned();
-    match ROUTES.iter().find(|(_, path, _)| *path == head.path()) {
-        Some((method, _, route)) if *method == head.method => Ok((*route, Some(tenant))),
-        Some(_) => Err(Response::error(405, "method_not_allowed", None)),
+    // `/v1/pause` has 2 methods, so a path alone doesn't pick the route.
+    let path = ROUTES.iter().filter(|(_, path, _)| *path == head.path());
+    match path.clone().find(|(method, ..)| *method == head.method) {
+        Some((_, _, route)) => Ok((*route, Some(tenant))),
+        None if path.count() > 0 => Err(Response::error(405, "method_not_allowed", None)),
         None => Err(Response::error(404, "not_found", None)),
     }
 }
@@ -149,6 +159,8 @@ pub fn dispatch(
         Route::Records => records(engine, tenant, target),
         Route::Forget => forget(engine, tenant, body),
         Route::Export => export(engine, tenant, target),
+        Route::PauseState => pause::state(engine, tenant),
+        Route::PauseSet => pause::set(engine, tenant, body),
     }
 }
 
@@ -407,7 +419,17 @@ pub fn append(engine: &Engine, tenant: &str, body: Vec<u8>) -> Response {
             let seen: Vec<(usize, u64)> =
                 turns.iter().map(|t| (t.content.len(), hash(&t.content))).collect();
             let started = std::time::Instant::now();
-            let result = engine.append(&scope, turns, Some(&key));
+            // After the retry key's lookup, so a retry of a committed write gets its receipt.
+            let mut refused = None;
+            let gate = || {
+                refused = pause::refuse(engine, tenant, &scope.agent);
+                refused.is_some()
+            };
+            let result = match engine.append_gated(&scope, turns, Some(&key), gate) {
+                Ok(Some(appended)) => Ok(appended),
+                Ok(None) => return refused.unwrap_or_else(|| unreachable!("refused without why")),
+                Err(error) => Err(error),
+            };
             let elapsed = started.elapsed();
             // Dedup and lost receipts tell nothing about new turns.
             let fresh = result.as_ref().is_ok_and(|receipt| !receipt.deduplicated);
@@ -470,10 +492,19 @@ pub fn fact_write(engine: &Engine, tenant: &str, body: Vec<u8>, delete: bool) ->
         Ok(parsed) => parsed,
         Err(message) => return invalid(message),
     };
-    let result = if delete {
-        engine.fact_delete(tenant, &fact.key, &fact.agent, Some(&key), if_lsn)
-    } else {
-        engine.fact_put(tenant, fact, Some(&key), if_lsn)
+    if pause::reserved(&fact.key) {
+        return pause::refuse_reserved();
+    }
+    let agent = fact.agent.clone();
+    let mut refused = None;
+    let gate = || {
+        refused = pause::refuse(engine, tenant, &agent);
+        refused.is_some()
+    };
+    let result = match engine.fact_write_gated(tenant, fact, delete, Some(&key), if_lsn, gate) {
+        Ok(Some(written)) => Ok(written),
+        Ok(None) => return refused.unwrap_or_else(|| unreachable!("refused without why")),
+        Err(error) => Err(error),
     };
     let receipt =
         |w: FactWritten| json!({"deduplicated": w.deduplicated, "txn": w.txn, "lsn": w.lsn});
@@ -491,6 +522,9 @@ pub fn forget(engine: &Engine, tenant: &str, body: Vec<u8>) -> Response {
         Ok(parsed) => parsed,
         Err(message) => return invalid(message),
     };
+    if matches!(&selector, Selector::FactKey(key) if pause::reserved(key)) {
+        return pause::refuse_reserved();
+    }
     let result = engine.forget(tenant, selector, Some(&idem), up_to_lsn);
     let receipt = |forgotten: Forgotten| {
         let Forgotten { txn, lsn, cutoff, deduplicated } = forgotten;

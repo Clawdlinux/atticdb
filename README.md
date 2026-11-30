@@ -176,6 +176,33 @@ With no prefix it shows 2 levels. `atticdb tree repo/myrepo/` shows 1 folder, al
 `--depth <n>` sets the levels. `--content` adds each value's first line. `--json` prints 1 JSON line for scripts.
 Deleted and forgotten keys never show. [`atticdb tree`](crates/atticdb/README.md#atticdb-tree) has the details.
 
+## See and pause what each app saves
+
+Studio's Apps screen shows what each connected app saved lately, and when. It splits hook writes from MCP tool writes, and names each save's session or fact key.
+
+To stop an app from saving, pause it:
+
+```sh
+atticdb pause claude-code   # 1 app, by the name the Apps screen shows, or a name connect takes
+atticdb pause               # every app
+atticdb resume claude-code
+atticdb resume              # the switch for every app. Apps paused on their own stay paused
+```
+
+While an app is paused, the server refuses every write from it: MCP tools, shell verbs and hooks. Nothing is saved.
+The tool tells the agent capture is paused, and how to resume. The app's chat-start hook loads no memory.
+Other apps keep working. The pause holds when studio is closed, and across a server restart.
+VS Code and Copilot CLI share 1 chat-start hook, so pausing either one empties it.
+
+A pause matches the agent name an app writes under. Each app picks its own: `connect` sets it in the app's MCP entry, and hosted MCP takes it from the app.
+So a pause stops an app's configured channels. It can't stop a program that holds your token and writes under another name on purpose.
+Pause every app for that. Use the names the Apps screen shows. For example VS Code on hosted MCP writes as `visual-studio-code`, not `vscode-copilot`.
+
+Studio gets a Pause button per app, and 1 for every app, when you start it with `--allow-forget`.
+That is the same flag that turns on forget and fact edits. It doesn't add a separate flag.
+Each switch is a fact under `atticdb/pause/`, which no memory tool can write. An agent that runs shell commands could still run `atticdb resume`.
+[`atticdb pause`](crates/atticdb/README.md#atticdb-pause-and-atticdb-resume) has the details.
+
 ## Forget and export
 
 Content is hidden from normal AtticDB reads. It stays on disk until purge ships (#159).

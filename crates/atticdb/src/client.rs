@@ -237,6 +237,66 @@ pub fn forget_command(verb: &str, mut flags: HashMap<String, String>) -> u8 {
     0
 }
 
+/// Runs `atticdb pause` (`paused`) or `atticdb resume` for `app`, or for every app when
+/// `None`. `app` is a name `connect` takes, such as `vscode`, or an agent name. `flags` holds
+/// the store flags and `--retry-deadline`. Prints what changed, then what is paused now. Exits
+/// as [`command`] does: 0, 1, or 3 when the switch may or may not have flipped.
+pub fn pause_command(paused: bool, app: Option<&str>, flags: HashMap<String, String>) -> u8 {
+    let agent = app.map(|app| crate::connect::Harness::parse(app).map_or(app, |h| h.agent()));
+    let mut body = json!({"paused": paused, "by": "cli"});
+    match agent {
+        Some(agent) => body["agent"] = json!(agent),
+        None => body["all"] = json!(true),
+    }
+    let mut client = match Client::new(flags) {
+        Ok(client) => client,
+        Err(message) => {
+            eprintln!("atticdb: {message}");
+            return 1;
+        }
+    };
+    // A server older than pauses would answer the write with no outcome, which retries.
+    if let Err(error) = structured(client.pauses()) {
+        eprintln!("atticdb: {error}");
+        return 1;
+    }
+    let result = client.write("/v1/pause", body);
+    if result["isError"] == true {
+        let text = result["content"][0]["text"].as_str().unwrap_or_default();
+        eprintln!("atticdb: {text}");
+        return if text.starts_with("unknown:") { 3 } else { 1 };
+    }
+    let verb = if paused { "paused" } else { "resumed" };
+    let receipt = &result["structuredContent"];
+    // A retry gets the first try's receipt, and the switch may have flipped after it.
+    let since = " by an earlier try, but the switch may have changed since";
+    let note = match (&receipt["changed"], &receipt["paused"]) {
+        (Value::Bool(false), _) => " (no change)",
+        (_, now) if *now != json!(paused) => since,
+        _ => "",
+    };
+    println!("capture {verb} for {}{note}", agent.unwrap_or("every app"));
+    match structured(client.pauses()) {
+        Ok(state) => println!("paused now: {}", paused_now(&state)),
+        Err(error) => eprintln!("atticdb: {error}"),
+    }
+    0
+}
+
+/// The switches that are on in a `GET /v1/pause` answer: `every app` first, then each agent.
+/// `nothing` when none is.
+fn paused_now(state: &Value) -> String {
+    let all = (!state["all"].is_null()).then_some("every app");
+    let apps = state["apps"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let apps = apps.iter().filter_map(|app| app["agent"].as_str());
+    let names: Vec<&str> = all.into_iter().chain(apps).collect();
+    if names.is_empty() {
+        "nothing".into()
+    } else {
+        names.join(", ")
+    }
+}
+
 /// Reads from and appends to the per-user home for code in this crate, such as the hooks.
 pub(crate) struct HomeReader {
     client: Client,
@@ -255,6 +315,11 @@ impl HomeReader {
         let flags = HashMap::from([("--session".into(), session.into())]);
         let client = Client::open(flags, false, lookup)?;
         Ok(Self { client, deadline })
+    }
+
+    /// The session it reads, the repo it was opened for.
+    pub(crate) fn session(&self) -> &str {
+        &self.client.session
     }
 
     /// Runs the read tool `tool` as `agent`. Returns its `structuredContent`, or its error.
@@ -284,6 +349,16 @@ impl HomeReader {
         self.client.set_deadline(self.deadline);
         let result = self.client.call(tool, args).ok_or_else(|| format!("unknown tool {tool}"))?;
         structured(result)
+    }
+
+    /// The pause switches, as `GET /v1/pause` gives them. A server older than pauses has none.
+    /// The deadline is [`Self::read`]'s.
+    pub(crate) fn pauses(&mut self) -> Result<Value, String> {
+        self.client.set_deadline(self.deadline);
+        match structured(self.client.pauses()) {
+            Err(error) if error == OLDER_SERVER => Ok(json!({"all": null, "apps": []})),
+            state => state,
+        }
     }
 
     /// `agent`'s turns in this reader's session from seq `since`, at most `limit`, oldest
@@ -886,6 +961,11 @@ impl Client {
             let detail = note(&mut reasons, detail);
             match (merge.record(attempt), reply) {
                 (Some(Outcome::Committed), Ok(reply)) => Ok(committed(&reply, target)),
+                // Nothing was written, and a retry is refused the same way until a resume.
+                (Some(Outcome::NotCommitted), Ok(reply)) if reply["error"] == "paused" => {
+                    let message = reply["message"].as_str().unwrap_or("capture is paused");
+                    Ok(tool_error(format!("paused: {message}")))
+                }
                 (Some(outcome), reply) => {
                     let refused = reply.is_ok_and(|reply| reply["error"] == "conflict");
                     conflict = outcome == Outcome::NotCommitted && refused;
@@ -895,6 +975,24 @@ impl Client {
             }
         });
         (result, conflict)
+    }
+
+    /// Reads the pause switches. A server older than pauses answers 404: the error then says
+    /// so with [`OLDER_SERVER`].
+    fn pauses(&mut self) -> Value {
+        let mut reasons = Vec::new();
+        self.retry("GET", "/v1/pause", &[], |reply| match reply {
+            Ok(reply) if reply["apps"].is_array() => Ok(answer(String::new(), reply)),
+            Ok(reply) if reply["error"] == "not_found" => Ok(tool_error(OLDER_SERVER.into())),
+            Ok(reply) => {
+                let detail = note(&mut reasons, describe(&reply));
+                Ok(tool_error(format!("reading the pause switches failed: {detail}")))
+            }
+            Err((_, error)) => Err(tool_error(format!(
+                "reading the pause switches failed: {}",
+                note(&mut reasons, error)
+            ))),
+        })
     }
 
     fn recent(&mut self, args: &Value) -> Value {
@@ -1140,6 +1238,10 @@ fn committed(reply: &Value, target: &str) -> Value {
     }
     if target == "/v1/forget" {
         (structured["txn"], structured["cutoff"]) = (reply["txn"].clone(), reply["cutoff"].clone());
+    }
+    if target == "/v1/pause" {
+        structured["changed"] = json!(reply["changed"] != false);
+        structured["paused"] = reply["paused"].clone();
     }
     let text = match number {
         Value::Null => "committed, receipt unavailable".into(),

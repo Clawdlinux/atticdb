@@ -6,13 +6,15 @@
 //! `X-Atticdb-Studio` header. A page on another origin cannot send that header without a CORS
 //! answer, and there is none. The exact `Host` check blocks DNS rebinding.
 //!
-//! With `--allow-forget`, 2 write routes are added. `POST /api/forget` forwards each item as
+//! With `--allow-forget`, 3 write routes are added. `POST /api/forget` forwards each item as
 //! `POST /v1/forget`. `POST /api/fact` writes 1 fact revision as `POST /v1/facts/put`, on the
-//! LSN the page read. Nothing else writes, and without the flag studio is read-only.
+//! LSN the page read. `POST /api/pause` flips 1 pause switch as `POST /v1/pause`. Nothing else
+//! writes, and without the flag studio is read-only.
 
 use crate::api;
 use crate::client::{Store, StoreFlags, StoreKind};
 use crate::config::Token;
+use crate::connect::Harness;
 use crate::http::{self, ClientResponse, Head, Limits, Response, ServerConn};
 use crate::launch::Launch;
 use serde_json::{json, Value};
@@ -60,7 +62,7 @@ const PAGES: [(&str, &str, &str); 3] = [
 ];
 
 /// Read routes forwarded to the store, at the same path without `/api`. Never a write route.
-const READS: [&str; 9] = [
+const READS: [&str; 10] = [
     "/api/v1/sessions",
     "/api/v1/records",
     "/api/v1/window",
@@ -69,16 +71,19 @@ const READS: [&str; 9] = [
     "/api/v1/facts/get",
     "/api/v1/facts/history",
     "/api/v1/stats",
+    "/api/v1/pause",
     "/api/metrics",
 ];
 
 /// A write route, registered only with `--allow-forget`.
 const FORGET: &str = "/api/forget";
-/// The other write route, a fact edit. Registered with [`FORGET`] by the same flag.
+/// The other write routes, a fact edit and a pause switch. Registered with [`FORGET`] by the
+/// same flag.
 const EDIT: &str = "/api/fact";
-/// The agent every studio edit is written as.
+const PAUSE: &str = "/api/pause";
+/// The agent every studio edit and pause switch is written as.
 const EDIT_AGENT: &str = "studio";
-/// Most body bytes of a forget or an edit. Every other request has no body.
+/// Most body bytes of a write. Every other request has no body.
 const WRITE_BODY_BYTES: u64 = 64 << 10;
 /// Most sessions in 1 forget. A fact key goes alone.
 const MAX_FORGET_SESSIONS: usize = 100;
@@ -97,6 +102,8 @@ enum Route {
     Forget,
     /// `POST /api/fact`, only with `--allow-forget`.
     Edit,
+    /// `POST /api/pause`, only with `--allow-forget`.
+    Pause,
 }
 
 struct Studio {
@@ -111,7 +118,7 @@ struct Studio {
     host: String,
     /// `http://127.0.0.1:<port>`, the only `Origin` accepted.
     origin: String,
-    /// `--allow-forget`: registers `POST /api/forget` and `POST /api/fact`.
+    /// `--allow-forget`: registers `POST /api/forget`, `POST /api/fact` and `POST /api/pause`.
     forget: bool,
 }
 
@@ -137,7 +144,7 @@ fn run(mut flags: HashMap<String, String>, open: bool, forget: bool) -> Result<I
     // 1 write, so a reader never sees half of a line.
     let mut stdout = io::stdout();
     let on = if forget {
-        "atticdb studio: forget and fact edits are on (--allow-forget).\n"
+        "atticdb studio: forget, fact edits and pause switches are on (--allow-forget).\n"
     } else {
         ""
     };
@@ -364,6 +371,7 @@ impl Studio {
             Route::Read(path) => self.read(path, &request.head.target),
             Route::Forget => self.forget(request.body),
             Route::Edit => self.edit(request.body),
+            Route::Pause => self.pause(request.body),
         };
         let _ = conn.respond(&response);
         // Only allowlisted paths get here, so the line holds no query and no secret.
@@ -379,7 +387,7 @@ impl Studio {
     fn check(&self, head: &Head) -> Result<Route, Response> {
         let path = head.path();
         // Only with --allow-forget. Without it, the write paths are paths like any other.
-        let write = self.forget && (path == FORGET || path == EDIT);
+        let write = self.forget && [FORGET, EDIT, PAUSE].contains(&path);
         let own = self.origin.as_bytes();
         let mut origins = head.headers("origin");
         let origin = if write && head.method == "POST" {
@@ -410,10 +418,11 @@ impl Studio {
             // A type a form can't send, so a browser must ask first, and the studio never answers.
             let mut types = head.headers("content-type");
             let json = matches!((types.next(), types.next()), (Some(b"application/json"), None));
-            return match (json, path == FORGET) {
-                (true, true) => Ok(Route::Forget),
-                (true, false) => Ok(Route::Edit),
+            return match (json, path) {
                 (false, _) => Err(error(415, "unsupported_media_type")),
+                (true, FORGET) => Ok(Route::Forget),
+                (true, EDIT) => Ok(Route::Edit),
+                (true, _) => Ok(Route::Pause),
             };
         }
         match path {
@@ -449,8 +458,34 @@ impl Studio {
         let home = self.home.as_ref().map(|home| home.to_string_lossy());
         let version = crate::VERSION;
         let (tenant, forget) = (&self.tenant, self.forget);
+        let apps = Harness::ALL.map(|app| json!({"agent": app.agent(), "title": app.title()}));
+        let shell = json!({"agent": crate::client::DEFAULT_AGENT, "title": "Shell verbs"});
+        let apps: Vec<Value> = apps.into_iter().chain([shell]).collect();
         json!({"version": version, "tenant": tenant, "store": store, "home": home,
-               "forget": forget})
+               "forget": forget, "apps": apps})
+    }
+
+    /// `POST /api/pause`: sends 1 switch as `POST /v1/pause` with the token, as `studio`. 1
+    /// stderr line, with no agent name: `pause every app`, or `pause 1 app`, and the outcome.
+    fn pause(&self, body: Vec<u8>) -> Response {
+        let mut switch = match pause_body(&body) {
+            Ok(switch) => switch,
+            Err(message) => {
+                let _ = writeln!(io::stderr(), "atticdb studio: pause refused (400)");
+                return json(400, &json!({"error": "invalid_input", "message": message}));
+            }
+        };
+        drop(body);
+        let what = if switch.get("all").is_some() { "every app" } else { "1 app" };
+        let verb = if switch["paused"] == true { "pause" } else { "resume" };
+        switch["by"] = json!(EDIT_AGENT);
+        let body = switch.to_string().into_bytes();
+        let deadline = Instant::now() + DEADLINE;
+        let result = write_result(post(&self.launch, "/v1/pause", &self.token, &body, deadline));
+        let outcome = result["outcome"].as_str().unwrap_or("unknown").replace('_', " ");
+        let why = result["error"].as_str().map(|error| format!(" ({error})")).unwrap_or_default();
+        let _ = writeln!(io::stderr(), "atticdb studio: {verb} {what}: {outcome}{why}");
+        json(200, &result)
     }
 
     /// `POST /api/forget`: sends each item, in order, as `POST /v1/forget` with the token. It
@@ -696,6 +731,31 @@ fn edit_body(body: &[u8]) -> Result<Value, String> {
     }
     Ok(json!({"key": key, "content": content, "agent": EDIT_AGENT, "idem_key": idem,
               "if_lsn": if_lsn}))
+}
+
+/// Parses a pause switch: `paused`, a 32-hex `idem_key`, and `agent` of 1 to 255 bytes or
+/// `"all": true`. No `by`: the studio writes as `studio`. Returns the store's body without it.
+fn pause_body(body: &[u8]) -> Result<Value, String> {
+    let Ok(Value::Object(mut fields)) = serde_json::from_slice(body) else {
+        return Err("body must be a JSON object".into());
+    };
+    let idem = retry_key(fields.remove("idem_key"))?;
+    let Some(Value::Bool(paused)) = fields.remove("paused") else {
+        return Err("paused must be true or false".into());
+    };
+    let mut switch = match (fields.remove("agent"), fields.remove("all")) {
+        (Some(Value::String(agent)), None) if (1..=255).contains(&agent.len()) => {
+            json!({"agent": agent})
+        }
+        (None, Some(Value::Bool(true))) => json!({"all": true}),
+        _ => return Err("pass agent, 1 to 255 bytes, or all: true".into()),
+    };
+    if !fields.is_empty() {
+        return Err("pass only agent or all, paused and idem_key".into());
+    }
+    switch["paused"] = json!(paused);
+    switch["idem_key"] = json!(idem);
+    Ok(switch)
 }
 
 /// What the page gets for 1 forwarded write: the store's body when it names an outcome.

@@ -1,6 +1,6 @@
 use crate::support::{
-    chmod, cwd, data_dir, files, hook, private_file, seed, slow_store, wait_for, Dir, Holders,
-    Process, Via, TOKEN_A, TOKEN_B,
+    atticdb, chmod, cwd, data_dir, files, hook, kill_holder, private_file, seed, slow_store, text,
+    wait_for, Dir, Holders, Mcp, Process, Via, TOKEN_A, TOKEN_B,
 };
 use serde_json::{json, Value};
 use std::ffi::OsStr;
@@ -116,6 +116,11 @@ impl Studio {
     /// `POST /api/fact` with `body`, and the headers the page sends.
     fn edit(&self, case: &str, body: &Value) -> Reply {
         self.post("/api/fact", case, body)
+    }
+
+    /// `POST /api/pause` with `body`, and the headers the page sends.
+    fn pause(&self, case: &str, body: &Value) -> Reply {
+        self.post("/api/pause", case, body)
     }
 
     fn post(&self, path: &str, case: &str, body: &Value) -> Reply {
@@ -386,6 +391,8 @@ fn studio_forwards_reads_and_refuses_the_rest() {
         ("POST forget", request("POST", "/api/forget", &ok), 405, "method_not_allowed"),
         ("GET fact", request("GET", "/api/fact", &ok), 404, "not_found"),
         ("POST fact", request("POST", "/api/fact", &ok), 405, "method_not_allowed"),
+        ("GET pause", request("GET", "/api/pause", &ok), 404, "not_found"),
+        ("POST pause", request("POST", "/api/pause", &ok), 405, "method_not_allowed"),
         ("not /api/", request("GET", "/v1/sessions", &ok), 404, "not_found"),
         ("block without repo", request("GET", "/api/block", &ok), 400, "invalid_input"),
     ];
@@ -408,7 +415,7 @@ fn studio_forwards_reads_and_refuses_the_rest() {
     assert_eq!((reply.status, reply.json()), (200, expected));
     let version = atticdb::VERSION;
     let info = json!({"version": version, "tenant": "me", "store": "home", "home": data.parent(),
-                      "forget": false});
+                      "forget": false, "apps": known_apps()});
     assert_eq!(studio.get("/api/info", true).json(), info);
 
     // On the home's data directory: the same store, but no block, as the hook reads the home.
@@ -428,7 +435,7 @@ fn studio_forwards_reads_and_refuses_the_rest() {
     let reply = by_dir.get("/api/block?repo=app", true);
     assert_eq!((reply.status, reply.json()), (404, json!({"error": "not_home"})));
     let info = json!({"version": version, "tenant": "me", "store": "data_dir", "home": null,
-                      "forget": true});
+                      "forget": true, "apps": known_apps()});
     assert_eq!(by_dir.get("/api/info", true).json(), info);
     assert_eq!(by_dir.get("/api/v1/sessions", true).json(), sessions);
 
@@ -444,7 +451,7 @@ fn studio_forwards_reads_and_refuses_the_rest() {
     let unauthorized = json!({"error": "store_unauthorized", "message": message});
     assert_eq!((reply.status, reply.json()), (502, unauthorized));
     let info = json!({"version": version, "tenant": null, "store": "data_dir", "home": null,
-                      "forget": false});
+                      "forget": false, "apps": known_apps()});
     let reply = bad.get("/api/info", true);
     assert_eq!((reply.status, reply.json()), (200, info));
 
@@ -489,8 +496,8 @@ fn studio_forwards_reads_and_refuses_the_rest() {
     assert_eq!((mode(&page), mode(page.parent().unwrap())), (0o600, 0o700));
     let names: Vec<String> = files(page.parent().unwrap()).into_keys().collect();
     assert_eq!(names, ["studio.html"], "no config and no temp file");
-    let info =
-        json!({"version": version, "tenant": null, "store": "url", "home": null, "forget": true});
+    let info = json!({"version": version, "tenant": null, "store": "url", "home": null,
+                      "forget": true, "apps": known_apps()});
     assert_eq!(by_url.get("/api/info", true).json(), info);
     assert_eq!(by_url.get("/api/v1/sessions", true).json(), sessions);
     // Once the store's path is gone, reads answer 502, logged without the query.
@@ -536,7 +543,7 @@ fn studio_forwards_reads_and_refuses_the_rest() {
     // Sec-Fetch-Site, the secret, then Content-Type. Then the body.
     let forgetful = Studio::start(&home, &["--no-open", "--allow-forget"], &[]);
     let info = json!({"version": version, "tenant": "me", "store": "home", "home": data.parent(),
-                      "forget": true});
+                      "forget": true, "apps": known_apps()});
     assert_eq!(forgetful.get("/api/info", true).json(), info);
     let port = forgetful.port;
     let (host, key) = (
@@ -589,6 +596,11 @@ fn studio_forwards_reads_and_refuses_the_rest() {
         body
     };
     let good_edit = fact(json!({}));
+    let pause = |headers: &str, body: &Value| {
+        let body = body.to_string();
+        format!("POST /api/pause HTTP/1.1\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len())
+    };
+    let switch = json!({"idem_key": hex(1), "agent": "codex", "paused": true});
     let big_edit = format!("POST /api/fact HTTP/1.1\r\n{all}Content-Length: 65537\r\n\r\n");
     // (case, request, status, error)
     let rows = [
@@ -638,6 +650,57 @@ fn studio_forwards_reads_and_refuses_the_rest() {
         ("edit, an agent", edit(&all, &fact(json!({"agent": "copilot"}))), 400, invalid),
         ("edit, over 64 KiB", big_edit, 413, "too_large"),
         ("GET fact", format!("GET /api/fact HTTP/1.1\r\n{host}{key}\r\n"), 405, not_allowed),
+        // A pause switch too. The studio writes it as `studio`, so the page names no `by`.
+        ("pause, no Origin", pause(&format!("{host}{key}{typed}"), &switch), 403, forbidden),
+        ("pause, foreign", pause(&format!("{host}{key}{foreign}{typed}"), &switch), 403, forbidden),
+        (
+            "pause, cross-site",
+            pause(&format!("{host}{key}{own}{cross}{typed}"), &switch),
+            403,
+            forbidden,
+        ),
+        ("pause, no secret", pause(&format!("{host}{own}{typed}"), &switch), 401, "unauthorized"),
+        (
+            "pause, text/plain",
+            pause(&format!("{host}{key}{own}{plain}"), &switch),
+            415,
+            unsupported,
+        ),
+        ("pause, no paused", pause(&all, &json!({"idem_key": hex(1), "all": true})), 400, invalid),
+        (
+            "pause, both",
+            pause(
+                &all,
+                &json!({"idem_key": hex(1), "all": true, "agent": "codex", "paused": true}),
+            ),
+            400,
+            invalid,
+        ),
+        (
+            "pause, all false",
+            pause(&all, &json!({"idem_key": hex(1), "all": false, "paused": true})),
+            400,
+            invalid,
+        ),
+        (
+            "pause, empty agent",
+            pause(&all, &json!({"idem_key": hex(1), "agent": "", "paused": true})),
+            400,
+            invalid,
+        ),
+        (
+            "pause, a by",
+            pause(&all, &json!({"idem_key": hex(1), "agent": "codex", "paused": true, "by": "x"})),
+            400,
+            invalid,
+        ),
+        (
+            "pause, no idem_key",
+            pause(&all, &json!({"agent": "codex", "paused": true})),
+            400,
+            invalid,
+        ),
+        ("GET pause", format!("GET /api/pause HTTP/1.1\r\n{host}{key}\r\n"), 405, not_allowed),
     ];
     for (case, request, status, error) in rows {
         let reply = forgetful.send(case, &request);
@@ -849,7 +912,7 @@ fn studio_forwards_reads_and_refuses_the_rest() {
         }
         let (port, secret) = (studio.port, &studio.secret);
         let on = if forget {
-            "atticdb studio: forget and fact edits are on (--allow-forget).\n"
+            "atticdb studio: forget, fact edits and pause switches are on (--allow-forget).\n"
         } else {
             ""
         };
@@ -891,4 +954,252 @@ fn studio_answers_504_when_the_store_stalls() {
     eprintln!("504 after {elapsed:?}");
     let window = Duration::from_secs(10)..Duration::from_secs(12);
     assert!(window.contains(&elapsed), "504 after {elapsed:?}");
+}
+
+/// The apps `/api/info` names, for the pause switches: each app `connect` wires up, then the
+/// shell verbs' agent.
+fn known_apps() -> Value {
+    json!([
+        {"agent": "vscode-copilot", "title": "VS Code"},
+        {"agent": "copilot", "title": "Copilot CLI"},
+        {"agent": "claude-code", "title": "Claude Code"},
+        {"agent": "codex", "title": "Codex"},
+        {"agent": "gemini", "title": "Gemini CLI"},
+        {"agent": "antigravity", "title": "Antigravity"},
+        {"agent": "claude-desktop", "title": "Claude Desktop"},
+        {"agent": "cursor", "title": "Cursor"},
+        {"agent": "windsurf", "title": "Windsurf"},
+        {"agent": "mcp", "title": "Shell verbs"},
+    ])
+}
+
+/// What the server answers a write of a paused app, and what an MCP tool or a shell verb says.
+const PAUSED_CLAUDE: &str = "capture is paused for claude-code. Nothing was written. To resume, \
+    run atticdb resume claude-code, or use its switch in atticdb studio --allow-forget.";
+const PAUSED_ALL: &str = "capture is paused for every app. Nothing was written. To resume, run \
+    atticdb resume, or use the switch in atticdb studio --allow-forget.";
+const PAUSED_BOTH: &str = "capture is paused for every app and for claude-code. Nothing was \
+    written. To resume, run atticdb resume and atticdb resume claude-code, or use the switches \
+    in atticdb studio --allow-forget.";
+const RESERVED: &str = "keys under atticdb/pause/ hold the pause switches. Change them with \
+    atticdb pause and atticdb resume";
+
+/// A pause holds in the server, whoever writes. A paused app's MCP tools and hooks are refused
+/// with a message that says how to resume, and its chat-start hook loads nothing. Other apps
+/// keep working. The switch for every app covers them all. The shell and studio flip the same
+/// switches, which no write route can touch, and they survive a restart. Resume restores
+/// writes and the block.
+#[test]
+fn pause_stops_capture_until_resume() {
+    let dir = Dir::new();
+    let home = dir.0.join("h");
+    let repo = home.join("app");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let data = data_dir(&home);
+    let _holders = Holders(vec![data.clone()]);
+    seed(&home, &["fact", "set", "--key", "repo/app/build", "--content", "cargo build"]);
+    let first = ["append", "--agent", "claude-code", "--session", "app", "--content", "first note"];
+    seed(&home, &first);
+    let config = data.parent().unwrap().join("atticdb.json");
+    let tenants = serde_json::from_slice::<Value>(&std::fs::read(&config).unwrap()).unwrap();
+    let token = tenants["tenants"][0]["token"].as_str().unwrap().to_owned();
+    let store = Via::Unix(data.join(atticdb::listen::SOCKET_NAME));
+    let call = |method: &str, target: &str, body: Option<&Value>| {
+        store.call(Some("localhost"), Some(&token), method, target, body)
+    };
+    let shell = |args: &[&str]| atticdb(&home, &home, args, &[], b"", 0);
+    // The block the hook prints for a chat in app, `None` for `{}`, and its stderr.
+    let block = |harness: Option<&str>| {
+        let mut args = vec!["hook", "session-start"];
+        args.extend(harness.into_iter().flat_map(|harness| ["--harness", harness]));
+        let (code, out, err) = atticdb(&home, &home, &args, &[], cwd(&repo).as_bytes(), 0);
+        assert_eq!((code, out.lines().count()), (Some(0), 1), "{harness:?}: {err}");
+        let out: Value = serde_json::from_str(&out).unwrap();
+        let text = out["hookSpecificOutput"]["additionalContext"].as_str();
+        let text = text.or(out["additionalContext"].as_str()).map(str::to_owned);
+        assert_eq!(text.is_none(), out == json!({}), "{harness:?}: {out}");
+        (text, err)
+    };
+    let mcp = |agent: &str| {
+        let mut command = crate::support::command(env!("CARGO_BIN_EXE_atticdb"));
+        command.args(["mcp", "--agent", agent, "--session", "app"]).current_dir(&home);
+        let mut mcp = Mcp::spawn(command.env("HOME", &home).stdin(Stdio::piped()));
+        mcp.handshake();
+        mcp
+    };
+    let saved = |mcp: &mut Mcp, case: &str, content: &str| {
+        let result = mcp.call("memory_append", json!({"content": content}));
+        assert_eq!(result["structuredContent"]["committed"], true, "{case}: {result}");
+    };
+    let refused = |mcp: &mut Mcp, case: &str, message: &str| {
+        let writes = [
+            ("memory_append", json!({"content": "not saved"})),
+            ("fact_set", json!({"key": "repo/app/new", "content": "not saved"})),
+            ("fact_set", json!({"key": "repo/app/build", "delete": true})),
+        ];
+        for (tool, args) in writes {
+            let result = mcp.call(tool, args);
+            let found = (&result["isError"], text(&result));
+            assert_eq!(found, (&json!(true), format!("paused: {message}").as_str()), "{case}");
+        }
+    };
+    let state = |case: &str| {
+        let (status, state) = call("GET", "/v1/pause", None);
+        assert_eq!(status, 200, "{case}: {state}");
+        let all = state["all"]["by"].as_str().map(str::to_owned);
+        let apps = state["apps"].as_array().unwrap().iter();
+        let apps: Vec<_> = apps.map(|app| (app["agent"].clone(), app["by"].clone())).collect();
+        for switch in state["apps"].as_array().unwrap().iter().chain([&state["all"]]) {
+            let set =
+                switch["since_ns"].as_u64().is_some_and(|ns| ns > 0) && switch["lsn"].is_u64();
+            assert!(switch.is_null() || set, "{case}: {state}");
+        }
+        (all, apps)
+    };
+    let printed = |args: &[&str], out: &str| {
+        let (code, stdout, stderr) = shell(args);
+        assert_eq!((code, stdout.as_str()), (Some(0), out), "{args:?}: {stderr}");
+    };
+    let mut claude = mcp("claude-code");
+    let mut copilot = mcp("copilot");
+    assert!(block(Some("claude-code")).0.unwrap().contains("first note"));
+    assert_eq!(state("at first"), (None, vec![]));
+
+    // Writes whose answers get lost. Each retry after the pause gets its original receipt.
+    let kept_turn = json!({"agent": "claude-code", "session": "app", "idem_key": "kept-turn",
+                           "turns": [{"role": "assistant", "content": "kept"}]});
+    let kept_fact = json!({"agent": "claude-code", "key": "repo/app/kept", "content": "kept",
+                           "idem_key": "kept-fact"});
+    let kept = [("/v1/append", &kept_turn), ("/v1/facts/put", &kept_fact)].map(|(target, body)| {
+        let (status, receipt) = call("POST", target, Some(body));
+        assert_eq!((status, &receipt["deduplicated"]), (200, &json!(false)), "{receipt}");
+        (target, body, receipt)
+    });
+
+    // 1 app paused from the shell. The server refuses its writes, MCP and HTTP alike, and its
+    // hook prints `{}` and says why on stderr. Its PostCompact hook writes nothing.
+    printed(&["pause", "claude-code"], "capture paused for claude-code\npaused now: claude-code\n");
+    for (target, body, mut receipt) in kept {
+        receipt["deduplicated"] = json!(true);
+        assert_eq!(call("POST", target, Some(body)), (200, receipt), "a retry of {target}");
+    }
+    assert_eq!(state("claude-code"), (None, vec![(json!("claude-code"), json!("cli"))]));
+    refused(&mut claude, "claude-code", PAUSED_CLAUDE);
+    let refusal = json!({"outcome": "not_committed", "error": "paused", "message": PAUSED_CLAUDE});
+    let turn = json!({"agent": "claude-code", "session": "app", "idem_key": "k1",
+                      "turns": [{"role": "assistant", "content": "not saved"}]});
+    let fact = json!({"agent": "claude-code", "key": "repo/app/x", "content": "not saved",
+                      "idem_key": "k2"});
+    for (target, body) in
+        [("/v1/append", &turn), ("/v1/facts/put", &fact), ("/v1/facts/delete", &fact)]
+    {
+        assert_eq!(call("POST", target, Some(body)), (403, refusal.clone()), "{target}");
+    }
+    let (shown, err) = block(Some("claude-code"));
+    let says = "atticdb: hook session-start: capture is paused for claude-code. The chat starts \
+        with no memory. To resume, run atticdb resume claude-code, or use its switch in atticdb \
+        studio --allow-forget.\n";
+    assert_eq!((shown, err.as_str()), (None, says));
+    let compact = json!({"cwd": repo, "trigger": "manual", "compact_summary": "not saved"});
+    let args = ["hook", "post-compact", "--harness", "claude-code"];
+    let (code, out, err) = atticdb(&home, &home, &args, &[], compact.to_string().as_bytes(), 0);
+    let says = format!("atticdb: hook post-compact: paused: {PAUSED_CLAUDE}\n");
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "", says.as_str()));
+    // Other apps keep writing, and their hooks still load memory.
+    saved(&mut copilot, "copilot", "copilot note");
+    assert!(block(None).0.unwrap().contains("copilot note"));
+    assert!(block(Some("codex")).0.is_some());
+    let recent = ["recent", "--agent", "claude-code", "--session", "app"];
+    let (_, out, _) = shell(&recent);
+    let turns = serde_json::from_str::<Value>(&out).unwrap()["turns"].clone();
+    let contents: Vec<&Value> = turns.as_array().unwrap().iter().map(|t| &t["content"]).collect();
+    assert_eq!(contents, [&json!("first note"), &json!("kept")], "nothing written while paused");
+    assert_eq!(call("GET", "/v1/facts/get?key=repo%2Fapp%2Fx", None).1, json!({"fact": null}));
+
+    // No write route touches a switch: not a fact write, not a forget, from any agent.
+    let key = "atticdb/pause/app/claude-code";
+    for args in [
+        &["fact", "set", "--key", key, "--delete"][..],
+        &["fact", "set", "--key", key, "--content", "off"],
+        &["forget", "key", "--key", key],
+    ] {
+        let (code, _, err) = shell(args);
+        let says = format!("atticdb: not_committed: nothing was written (reserved: {RESERVED})");
+        assert!(code == Some(1) && err.contains(&says), "{args:?}: {err}");
+    }
+    let unpause = json!({"agent": "copilot", "key": key, "idem_key": "k3"});
+    let reserved = json!({"outcome": "not_committed", "error": "reserved", "message": RESERVED});
+    assert_eq!(call("POST", "/v1/facts/delete", Some(&unpause)), (403, reserved));
+
+    // The switch is in the store, so it holds across a restart. The adapter reconnects.
+    assert!(kill_holder(&data));
+    refused(&mut claude, "after a restart", PAUSED_CLAUDE);
+    assert!(block(Some("claude-code")).0.is_none());
+
+    // The switch for every app, from studio. It covers the shell verbs, the other apps and
+    // every hook. A retry with the same key is the same switch.
+    let studio = Studio::start(&home, &["--no-open", "--allow-forget"], &[]);
+    let info = studio.get("/api/info", true).json();
+    assert_eq!((&info["forget"], &info["apps"]), (&json!(true), &known_apps()), "{info}");
+    let (_, expected) = call("GET", "/v1/pause", None);
+    assert_eq!(studio.get("/api/v1/pause", true).json(), expected);
+    let all = json!({"all": true, "paused": true, "idem_key": format!("{:032x}", 1)});
+    for (case, changed) in [("pause all", true), ("its retry", false)] {
+        let reply = studio.pause(case, &all);
+        let result = reply.json();
+        let found = (reply.status, &result["outcome"], &result["changed"], &result["paused"]);
+        let wanted = (200, &json!("committed"), &json!(changed), &json!(true));
+        assert_eq!(found, wanted, "{case}: {result}");
+    }
+    let both = vec![(json!("claude-code"), json!("cli"))];
+    assert_eq!(state("every app"), (Some("studio".to_owned()), both.clone()));
+    refused(&mut copilot, "copilot, every app", PAUSED_ALL);
+    refused(&mut claude, "claude-code, every app", PAUSED_BOTH);
+    let (code, _, err) = shell(&["append", "--session", "app", "--content", "not saved"]);
+    let says = format!("atticdb: paused: {PAUSED_ALL}\n");
+    assert!(code == Some(1) && err.ends_with(&says), "{err}");
+    for harness in [None, Some("copilot"), Some("codex"), Some("gemini")] {
+        assert!(block(harness).0.is_none(), "{harness:?}");
+    }
+    let preview = studio.get("/api/block?repo=app", true).json();
+    assert_eq!(preview["block"], Value::Null, "{preview}");
+    printed(&["resume"], "capture resumed for every app\npaused now: claude-code\n");
+    // The first pause's retry now gets its old receipt, and says the switch is off.
+    let reply = studio.pause("a stale retry", &all);
+    let result = reply.json();
+    let found = (&result["outcome"], &result["deduplicated"], &result["paused"]);
+    assert_eq!(found, (&json!("committed"), &json!(true), &json!(false)), "{result}");
+    assert_eq!(state("every app resumed"), (None, both));
+    saved(&mut copilot, "copilot, resumed", "copilot again");
+    refused(&mut claude, "claude-code, still paused", PAUSED_CLAUDE);
+    let logged = "atticdb studio: pause every app: committed\n";
+    wait_for("the pause line", || studio.process.stderr().matches(logged).count() == 3);
+
+    // VS Code and Copilot CLI share 1 hook, so either one paused empties it.
+    printed(
+        &["pause", "vscode"],
+        "capture paused for vscode-copilot\npaused now: claude-code, vscode-copilot\n",
+    );
+    assert!(block(None).0.is_none());
+    assert!(block(Some("copilot")).0.is_some());
+    saved(&mut copilot, "copilot, vscode paused", "copilot third");
+    printed(&["resume", "vscode"], "capture resumed for vscode-copilot\npaused now: claude-code\n");
+
+    // Resume restores the writes and the block. A second resume changes nothing.
+    printed(&["resume", "claude-code"], "capture resumed for claude-code\npaused now: nothing\n");
+    saved(&mut claude, "claude-code, resumed", "back again");
+    assert!(block(Some("claude-code")).0.unwrap().contains("back again"));
+    let again = "capture resumed for claude-code (no change)\npaused now: nothing\n";
+    printed(&["resume", "claude-code"], again);
+    assert_eq!(state("resumed"), (None, vec![]));
+    // The key's history shows each flip, who made it, and when.
+    let (_, history) =
+        call("GET", "/v1/facts/history?key=atticdb%2Fpause%2Fapp%2Fclaude-code", None);
+    let flips: Vec<_> = history["revisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["agent"].clone(), r["deleted"].clone()))
+        .collect();
+    assert_eq!(flips, [(json!("cli"), json!(true)), (json!("cli"), json!(false))], "{history}");
 }

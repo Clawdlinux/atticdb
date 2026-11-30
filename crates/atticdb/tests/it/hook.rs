@@ -440,7 +440,7 @@ fn session_start_leaves_the_line_out_when_the_sessions_read_fails() {
         } else {
             "[]"
         };
-        format!(r#"{{"facts":{facts},"next":null,"turns":[],"truncated":false}}"#)
+        format!(r#"{{"facts":{facts},"next":null,"turns":[],"truncated":false,"apps":[]}}"#)
     });
     let lock =
         format!("pid={} instance=X unix={} tcp=none\n", std::process::id(), socket.display());

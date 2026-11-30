@@ -21,6 +21,7 @@ atticdb connect antigravity                       # adds AtticDB to Antigravity'
 atticdb connect cursor                            # adds AtticDB to Cursor's global mcp.json
 atticdb connect claude-desktop                    # adds AtticDB to Claude Desktop's MCP config
 atticdb studio                                    # a read-only page, unless --allow-forget
+atticdb pause claude-code                         # refuse Claude Code's writes, empty its hook
 atticdb export ./memory-md                        # memory as markdown, at 1 LSN
 atticdb doctor                                    # checks the install, writes only the update cache
 atticdb upgrade                                   # installs the latest release over this binary
@@ -429,6 +430,8 @@ Send `Authorization: Bearer <token>`. The token picks the tenant. On TCP the `Ho
 | `GET /v1/facts/history` | `?key=`, plus optional `max_bytes=B` and `before=LSN` | `{"revisions": [{"lsn", "commit_time_ns", "agent", "deleted", "content", "meta"}], "truncated", "next"}`, newest first. A forgotten revision is `{"lsn", "redacted": true}`. Pass `next` as `before` for older revisions. A page can be empty with `next` set |
 | `POST /v1/facts/delete` | `{"key", "idem_key"}`, plus optional `"agent"` and `"if_lsn"` | `{"outcome": "committed", "deduplicated", "txn", "lsn"}` |
 | `POST /v1/forget` | `{"idem_key"}` plus exactly 1 of `"session": {"agent", "session"}`, `"key"` or `"lsns": [n, ...]` (1 to 1,024). Optional `up_to_lsn` | `{"outcome": "committed", "deduplicated", "txn", "lsn", "cutoff"}` |
+| `GET /v1/pause` | No query | `{"all": <switch> or null, "apps": [{"agent", "by", "since_ns", "lsn"}]}`. A switch is `{"by", "since_ns", "lsn"}`: who turned it on, when, and the fact's LSN. Only switches that are on show, apps in byte order. See [Pause](#atticdb-pause-and-atticdb-resume) |
+| `POST /v1/pause` | `{"paused": true or false, "idem_key"}` plus `"agent"` (1 to 255 bytes) or `"all": true`. Optional `"by"`, 1 to 255 bytes, written as the fact's agent | `{"outcome": "committed", "changed", "deduplicated", "txn", "lsn", "paused"}`. A switch already in that state writes nothing: `"changed": false` and the current `lsn` or null. `paused` is the switch now. A retry that gets its original receipt reads the switch again, since it may have flipped after the first try. A failed read makes it null |
 | `GET /v1/export` | `?format=markdown`, optional `max_bytes=B` (64 KiB to 8 MiB, default 1 MiB). Later pages pass back `next` as `at`, then `after_key`, or `after_agent`, `after_session` and `after_seq`, then `skip` and `offset` | `{"format": "markdown", "at", "chunks": [{"path", "offset", "markdown"}], "next"}`. `next` is null on the last page |
 | `POST /mcp` | 1 JSON-RPC message, MCP Streamable HTTP. Every message after `initialize` sends `Mcp-Session-Id`. Optional `MCP-Protocol-Version` | 1 JSON-RPC response. `initialize` also sets `Mcp-Session-Id`. A notification or a response gets 202 with no body. See [Hosted MCP](#hosted-mcp-post-mcp) |
 | `GET /healthz` | No token | `{"status": "ok" or "read_only", "instance", "version"}`. 503 with `"poisoned"` |
@@ -447,6 +450,9 @@ Send `Authorization: Bearer <token>`. The token picks the tenant. On TCP the `Ho
 - Each sessions call scans every tenant's sessions under the engine's state lock, and appends wait for it. A first page over 100,000 sessions takes about 1 to 4 ms at limit 100 to 1,000. A page after a cursor costs about 1.5x that. At the default cap of 1,000,000 sessions, a first page takes about 25 to 30 ms. Figures are from an Apple M4.
 - Records walks the tenant's turns and fact revisions newest first, each as written. Superseded values and deletes show too: it is the log, not the current state. A delete has `"deleted": true` and empty content. `max_bytes` counts agent, session, key, content and meta bytes. The first record always comes back, even over `max_bytes`.
 - Records and search share 1 walk. Every LSN it passes counts toward the 1,000,000 visits, including other tenants' records and records it skips. So a page can be empty while `next` is set. Go on until `next` is null. The walk reads only the header of a record it skips, with no CRC check. No separate CRC covers a header. So a flipped bit in a record's tenant or kind can drop it from records and search with no error. `window`, the fact reads and `atticdb verify` read whole records and still report it.
+- While a pause switch is on, appends and fact writes of that agent are 403 `paused` with a `message`, and nothing is written. The switch for every app covers every agent, an empty one included. A failed switch read refuses the write too.
+- The switches are checked after the retry key's lookup, right before the write. So a retry of a write that committed before the pause gets its original receipt, never `paused`.
+- Fact writes and forgets of a key under `atticdb/pause/` are 403 `reserved`. Only `POST /v1/pause` writes those keys.
 - Forget hides the tenant's records at or below `cutoff`: `up_to_lsn` when given and lower, else the forget's own LSN. So later writes still show. It is durable before the reply, and a retry with the same `idem_key` returns the same receipt.
 - Content is hidden from normal AtticDB reads. It stays on disk until purge ships (#159).
 - Windows, history and records show a forgotten record as a placeholder: `{"seq", "lsn", "redacted": true}` for a turn, `{"lsn", "redacted": true}` for a revision. Records add `kind` and the names. Get, list and search skip it. A forgotten newest revision leaves the key with no current value.
@@ -467,6 +473,8 @@ Write errors. Every body carries `outcome`:
 | 400 | `invalid_input` | `not_committed` |
 | 401 | `unauthorized` | `not_committed` |
 | 403 | `forbidden_host` | `not_committed` |
+| 403 | `paused`, with `message` | `not_committed`. The app's capture is paused. A retry with a new key is refused the same way until a resume |
+| 403 | `reserved`, with `message` | `not_committed`. The key holds a pause switch |
 | 409 | `idempotency_conflict` | `not_committed` |
 | 413 | `too_large` | `not_committed` for an oversized body. The engine's outcome for a batch over 4 MiB or 1,024 turns |
 | 429 | `resource_exhausted`, with `resource` | `not_committed` |
@@ -648,6 +656,48 @@ A retry that found the forget already done adds ` (already done)` to line 1. See
 
 Each write picks 1 random `idem_key` and retries with it until `--retry-deadline` (default 30 s). Exit 0 means done. Exit 1 means nothing was written, or a read failed. Exit 2 is a usage error.
 Exit 3 means the write may have landed. Running the command again uses a new key, so it can write a duplicate.
+
+## `atticdb pause` and `atticdb resume`
+
+```sh
+atticdb pause claude-code    # refuse Claude Code's writes, and empty its chat-start hook
+atticdb pause vscode         # a name connect takes, or any agent name
+atticdb pause                # every app at once
+atticdb resume claude-code
+atticdb resume               # turns off the switch for every app. Apps paused on their own stay paused
+```
+
+`atticdb pause [<app>] [<store flags>]` turns on a pause switch. `atticdb resume` turns it off.
+`<app>` is a name `connect` takes, mapped to the agent its MCP entry passes, so `vscode` is `vscode-copilot`. Any other name is the agent name itself.
+A switch matches 1 agent name exactly. Use the name the Apps screen in studio shows.
+A hosted MCP session's agent comes from the app's `clientInfo.name`, so VS Code on `POST /mcp` writes as `visual-studio-code`. Pause that name, not `vscode`.
+With no `<app>`, it flips the switch for every app. That one is separate from each app's own.
+It takes `--url`, `--data-dir`, `--config`, `--tenant`, `--token-file` and `--retry-deadline`. With none, it uses the home.
+
+While a switch is on, the server refuses that app's appends and fact writes with 403 `paused`. MCP tools, shell verbs and hooks all go through it.
+The MCP tool or shell verb says `paused: capture is paused for <app>. Nothing was written. To resume, run atticdb resume <app>, or use its switch in atticdb studio --allow-forget.`
+The app's chat-start hook prints `{}`. Reads still work.
+Other apps keep writing. The switch for every app refuses every write, studio edits and shell verbs included.
+
+Each switch is a fact: `atticdb/pause/all`, or `atticdb/pause/app/<agent>`. On is a value written by `by`, off is a delete.
+So the switches live in the store, survive a restart, and `fact history` shows who flipped each and when.
+Only `POST /v1/pause` writes those keys. Fact writes and forgets under `atticdb/pause/` are 403 `reserved`, so an agent's memory tools can't turn its own switch off.
+Anything that holds the token can still call `POST /v1/pause`. An agent that runs shell commands could run `atticdb resume`.
+A `forget lsns` naming a switch's LSN hides it, which turns it off.
+
+The agent name is what the writer says it is. It comes from `--agent` in the app's MCP entry, from `clientInfo.name` on hosted MCP, from the `agent` field of an HTTP write, or from a shell verb's `--agent`.
+So a pause stops an app's configured channels: its MCP entry, its hooks and its hosted session. It can't stop a program that holds the token and writes under another name on purpose. Pause every app for that, or take the token away.
+
+It prints 2 lines: what changed, then every switch that is on now.
+
+```text
+capture paused for claude-code
+paused now: claude-code
+```
+
+A switch already in that state adds ` (no change)` to the first line. When a retry got its first try's receipt and the switch has flipped since, it adds ` by an earlier try, but the switch may have changed since`. `paused now:` lists `every app` first, then agents, or says `nothing`.
+A server older than pauses answers 404, so it says to restart the server and writes nothing.
+Exit 0, 1 when nothing changed because of an error, 2 for a bad flag, 3 when the switch may or may not have flipped.
 
 ## `atticdb tree`
 
@@ -984,7 +1034,9 @@ The app agents are `vscode-copilot`, `copilot`, `claude-code`, `codex`, `gemini`
 `mcp` is the agent of the shell verbs, so a note from `atticdb append` shows too.
 A window cut short by its 8 MiB cap hides older turns, so then it may show fewer than 5.
 Forgotten notes and rules never show, and take no place among the 5. When an agent's newest notes are forgotten, the hook reads further back in its session. That takes at most 2 more reads, after its fact and note reads.
-It prints 1 line, `{"additionalContext": "<block>"}`. With no memory and no other sessions, or on any error in its fact or note reads, it prints `{}`.
+It reads the pause switches first, by `GET /v1/pause`. While capture is paused for every app or for its app, it reads nothing else and prints `{}`. Then stderr says which switch and how to resume.
+Its app is the agent of `--harness`. With no `--harness` it serves VS Code and Copilot CLI, which share 1 hook, so `vscode-copilot` or `copilot` paused empties it. A server older than pauses answers 404, and counts as none paused.
+It prints 1 line, `{"additionalContext": "<block>"}`. With no memory and no other sessions, or on any error in its pause, fact or note reads, it prints `{}`.
 With `--harness claude-code`, `codex` or `gemini`, the line is `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "<block>"}}`.
 `--harness vscode` or `--harness copilot` gives the first shape. Any other name, or `--harness` with no name, prints `{}` and says why on stderr. It still exits 0.
 At 4 s it prints `{}` and exits, whatever is blocking, stdin included. It always exits 0. Errors go to stderr.
@@ -1028,6 +1080,7 @@ An absolute `transcript_path` adds a last line, `Full transcript: <path>`. The t
 Its meta is `{"kind": "compact-summary", "trigger", "harness_session": <session_id>, "transcript": <path>}`, with `null` for what is missing.
 It saves through `memory_append`, so secrets are hidden first, as in [Secrets](#secrets). That is best effort.
 Any other `--harness`, or none, saves nothing. So does stdin that isn't JSON, a missing or blank summary, or a missing or relative `cwd`.
+While Claude Code's capture is paused, the server refuses the note, and stderr says `paused:` with the message.
 It prints nothing on stdout, and errors go to stderr. It has the same 3 s budget and 4 s stop, and always exits 0.
 
 ## `atticdb export`
@@ -1056,11 +1109,11 @@ Exit 0 on success, 1 when the export failed, 2 on a bad flag.
 ```sh
 atticdb studio                  # the home, opens your browser
 atticdb studio --no-open        # only prints the link
-atticdb studio --allow-forget   # can also forget sessions and fact keys, and edit facts
+atticdb studio --allow-forget   # can also forget, edit facts and flip pause switches
 ```
 
 `atticdb studio [<flags>] [--no-open] [--allow-forget]` serves a web page about the store, on loopback.
-It is read-only unless started with `--allow-forget`. That 1 flag turns on both forget and fact edits.
+It is read-only unless started with `--allow-forget`. That 1 flag turns on forget, fact edits and pause switches.
 It takes `--url`, `--data-dir`, `--config`, `--tenant` and `--token-file`, as `atticdb mcp` does.
 With none, it uses the home and starts its server if needed.
 It sends `GET /healthz` once, without the token. Unless the store answers 200, it exits 1 with the error.
@@ -1071,7 +1124,7 @@ atticdb studio: http://127.0.0.1:<port>/#k=<secret>
 Press Ctrl-C to stop.
 ```
 
-With `--allow-forget`, the line `atticdb studio: forget and fact edits are on (--allow-forget).` comes after the link.
+With `--allow-forget`, the line `atticdb studio: forget, fact edits and pause switches are on (--allow-forget).` comes after the link.
 
 Unless `--no-open`, it writes a redirect page with that link to `studio.html` in the home directory, at mode 0600.
 It creates that directory if missing, with no config. Then it runs `open` on macOS or `xdg-open` on Linux on that file.
@@ -1090,7 +1143,7 @@ Every request goes through these checks, in order:
 - Routes under `/api/` need the secret, else 401 `unauthorized`. It is compared in constant time.
   A page on another origin cannot send that header, because the studio gives no CORS answer.
 
-With `--allow-forget`, `POST /api/forget` and `POST /api/fact` are the 2 exceptions to `GET` only. They get more checks, in this order:
+With `--allow-forget`, `POST /api/forget`, `POST /api/fact` and `POST /api/pause` are the 3 exceptions to `GET` only. They get more checks, in this order:
 
 - `Host` as above. Then exactly 1 `Origin`, equal to `http://127.0.0.1:<port>`, else 403 `forbidden`.
 - `POST` only on these paths, else 405. `OPTIONS` gets 405 too, and no `Access-Control-*` header is ever sent.
@@ -1104,13 +1157,15 @@ With `--allow-forget`, `POST /api/forget` and `POST /api/fact` are the 2 excepti
 |---|---|
 | `GET /`, `/app.js`, `/app.css` | The page. No secret needed. It holds no data |
 | `GET /api/v1/sessions`, `records`, `window`, `search`, `facts/list`, `facts/get`, `facts/history` | The store's `GET /v1/...` with the same query, sent with the token. Its status and body come back unchanged |
+| `GET /api/v1/pause` | The store's `GET /v1/pause`, sent with the token |
 | `GET /api/v1/stats`, `GET /api/metrics` | The store's `/v1/stats` and `/metrics`. A TCP store refuses them, and that answer comes back |
 | `GET /api/block?repo=<name>` | `{"repo", "block": <text> or null, "chars", "max": 6000}`: the session-start hook's block for that repo, built by the hook's code. Only on the home, else 404 `not_home`. `repo` is 1 to 255 bytes and the only parameter, else 400 `invalid_input`. A failed read is 502 `store_unreachable` |
-| `GET /api/info` | `{"version", "tenant", "store": "home", "data_dir" or "url", "home": <path> or null, "forget": true or false}`. `tenant` is null when the token came from a token file or `ATTICDB_TOKEN`. `forget` is true only with `--allow-forget` |
+| `GET /api/info` | `{"version", "tenant", "store": "home", "data_dir" or "url", "home": <path> or null, "forget": true or false, "apps": [{"agent", "title"}]}`. `tenant` is null when the token came from a token file or `ATTICDB_TOKEN`. `forget` is true only with `--allow-forget`. `apps` lists the agent of each app `connect` wires up, then `mcp` for the shell verbs |
 | `POST /api/forget` | Only with `--allow-forget`. See below |
 | `POST /api/fact` | Only with `--allow-forget`. Writes 1 fact revision. See below |
+| `POST /api/pause` | Only with `--allow-forget`. Flips 1 pause switch. See below |
 
-Anything else is 404 `not_found`. Without `--allow-forget`, no route writes to the store, and `/api/forget` and `/api/fact` are paths like any other.
+Anything else is 404 `not_found`. Without `--allow-forget`, no route writes to the store, and `/api/forget`, `/api/fact` and `/api/pause` are paths like any other.
 
 `POST /api/forget` takes `{"confirm": "hide", "forgets": [<item>, ...]}`.
 It holds 1 to 100 session items, or 1 fact-key item alone.
@@ -1138,6 +1193,12 @@ The answer is the store's body, or `not_sent` or `unknown` as for a forget. It a
 A key changed since the page read it gets `{"outcome": "not_committed", "error": "conflict"}`, and nothing is written.
 The old value stays in `facts/history`, with its time.
 Each edit logs 1 stderr line with its outcome, never the key or the value.
+
+`POST /api/pause` takes `{"idem_key": "<32 hex>", "paused": true or false}` plus `"agent": "<name>"` or `"all": true`.
+Anything else is 400 `invalid_input`, `by` included. The studio sends it as `POST /v1/pause` with its token, by `studio`.
+The answer is the store's body, or `not_sent` or `unknown` as for a forget.
+When its `paused` differs from what the page asked, the page says an earlier try went through, but the switch may have changed since, and to reload.
+Each logs 1 stderr line, `pause every app`, `pause 1 app`, `resume every app` or `resume 1 app`, and the outcome. Never the agent name.
 A store read has 10 s, connect included. Past that it answers 504 `store_timeout`.
 A store it cannot reach answers 502 `store_unreachable`, with a `message`.
 A store 401 is the exception to unchanged answers: it becomes 502 `store_unauthorized`, so a 401 always means a wrong secret.
@@ -1148,7 +1209,11 @@ Also `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-C
 A 5xx answer logs 1 stderr line with the method, path, status and time. Never a query string, a header value or the secret.
 Exit code 1 when it cannot start, 2 for a bad flag.
 
-The page has 7 screens: Overview, Log, Sessions, Facts, Search, Chat start and Health, each at a hash route.
+The page has 8 screens: Overview, Apps, Log, Sessions, Facts, Search, Chat start and Health, each at a hash route.
+Apps lists each app from `/api/info`, and every other agent that saved or is paused. Per app it shows its saves in the newest 500 records, split into hook and MCP tool writes, its last save with its session or fact key, and its switch.
+A save's source comes from the record itself. A turn with meta `kind: compact-summary` is Claude Code's PostCompact hook. Agent `studio` is a studio edit.
+Every other write is an MCP tool, or a shell verb with the same path. Below the table, the newest saves show by app, with their source.
+With `--allow-forget`, each app gets Pause or Resume, and so does every app at once. Without it, the page names the flag and `atticdb pause`.
 Forgotten turns and revisions show as a muted "Forgotten" pill, with their names and LSNs only.
 With `--allow-forget`, the Sessions table gets a box per row and "Forget selected (N)".
 A session gets "Forget this session", and a fact "Forget this key". Each asks first, in a dialog.

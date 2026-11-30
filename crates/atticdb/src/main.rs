@@ -12,9 +12,9 @@ use std::process::ExitCode;
 
 /// Commands that use the home. A relative `ATTICDB_HOME` fails them with exit 2, so none falls
 /// back to the default home. The hooks exit 0 for it, as for any error.
-const HOME_COMMANDS: [&str; 14] = [
+const HOME_COMMANDS: [&str; 16] = [
     "mcp", "connect", "setup", "doctor", "studio", "append", "recent", "search", "fact", "tree",
-    "file", "forget", "export", "upgrade",
+    "file", "forget", "export", "upgrade", "pause", "resume",
 ];
 
 /// Flags of every command that talks to a server as a tenant. The first 5 pick the store.
@@ -49,7 +49,8 @@ fn main() -> ExitCode {
             // Help only comes first, or right after a verb. Elsewhere `-h` is a value to write.
             name if !matches!(name, "mcp" | "hook" | "setup" | "doctor")
                 && (is_help(rest.first())
-                    || matches!(name, "fact" | "file" | "forget") && is_help(rest.get(1))) =>
+                    || matches!(name, "fact" | "file" | "forget" | "pause" | "resume")
+                        && is_help(rest.get(1))) =>
             {
                 cli::command_usage(name).map(|text| {
                     print!("{text}");
@@ -153,6 +154,7 @@ fn main() -> ExitCode {
                 _ => None,
             },
             "forget" => forget(rest),
+            "pause" | "resume" => pause(command == "pause", rest),
             "export" => rest.split_first().and_then(|(dir, rest)| {
                 let valued = [&CONNECT[..5], &["--max-bytes"]].concat();
                 let flags = flags(rest, &valued, &[])?;
@@ -233,6 +235,17 @@ fn forget(args: &[String]) -> Option<u8> {
     };
     let valued = [&CONNECT[..5], &["--retry-deadline", "--up-to-lsn"], own].concat();
     flags(rest, &valued, &[]).map(|flags| atticdb::client::forget_command(verb, flags))
+}
+
+/// `atticdb pause [<app>]` and `atticdb resume [<app>]`, with the store flags. No app is every
+/// app.
+fn pause(paused: bool, args: &[String]) -> Option<u8> {
+    let (app, rest) = match args.split_first() {
+        Some((app, rest)) if !app.starts_with("--") => (Some(app.as_str()), rest),
+        _ => (None, args),
+    };
+    let valued = [&CONNECT[..5], &["--retry-deadline"]].concat();
+    flags(rest, &valued, &[]).map(|flags| atticdb::client::pause_command(paused, app, flags))
 }
 
 /// `atticdb connect`. `--no-hook` and `--notes` are for Claude Code, Codex and Gemini CLI

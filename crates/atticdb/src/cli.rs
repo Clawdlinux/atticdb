@@ -41,6 +41,10 @@ pub const USAGE: &str = "usage:
   atticdb forget key <connect> --key <key> [--up-to-lsn <n>]
   atticdb forget file <connect> --path <file> [--up-to-lsn <n>]
   atticdb forget lsns <connect> --lsns <n,n,...> [--up-to-lsn <n>]
+  atticdb pause [<app>] [--url <url>] [--data-dir <dir>] [--config <path>] [--tenant <name>]
+                [--token-file <path>] [--retry-deadline <n>s|<n>ms]
+  atticdb resume [<app>] [--url <url>] [--data-dir <dir>] [--config <path>] [--tenant <name>]
+                 [--token-file <path>] [--retry-deadline <n>s|<n>ms]
   atticdb export <dir> [--url <url>] [--data-dir <dir>] [--config <path>] [--tenant <name>]
                  [--token-file <path>] [--max-bytes <n>]
   <connect>: [--url unix:///path|http://127.0.0.1:<port>] [--data-dir <dir>] [--config <path>]
@@ -64,8 +68,12 @@ pub const USAGE: &str = "usage:
   export writes sessions/<agent>/<session>.md at 1 LSN into <dir>, which must not exist.
   It writes facts.md only when at least 1 fact is left. Forgotten turns show as placeholders.
   Forgotten facts are left out.
+  pause stops 1 app's capture, or every app's with no <app>. The server refuses its writes,
+  and its chat-start hook loads nothing. <app> is a name connect takes, or an agent name.
+  resume turns it back on. Both print what is paused now. The switches survive a restart.
   studio serves a read-only page on 127.0.0.1 and opens it. With --allow-forget it can also forget
-  sessions and fact keys, and edit a fact as a new revision. It runs until Ctrl-C.
+  sessions and fact keys, edit a fact as a new revision, and flip pause switches. It runs until
+  Ctrl-C.
   setup finds VS Code, Copilot CLI, Claude Code, Codex, Gemini CLI, Antigravity, Claude Desktop,
   Cursor and Windsurf. It asks which to connect and shows the plan. Then it connects them and checks each.
   See atticdb setup --help.
@@ -211,8 +219,10 @@ pub fn help(style: Style, version: &str) -> String {
         out += &format!("    {name}{:pad$}{about}\n", "", pad = 17 - width);
     }
     out += &format!("\n  {}\n", heading("Memory"));
-    let memory =
-        ["search", "recent", "append", "fact", "tree", "file", "forget", "export", "studio"];
+    let memory = [
+        "search", "recent", "append", "fact", "tree", "file", "forget", "pause", "resume",
+        "export", "studio",
+    ];
     out += &format!("    {}\n", row(&memory));
     out += &format!("\n  {}\n", heading("Server"));
     let server = ["serve", "init", "stats", "verify", "dump", "recover", "load", "upgrade"];

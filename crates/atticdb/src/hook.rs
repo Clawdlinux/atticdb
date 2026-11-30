@@ -54,12 +54,15 @@ const MAX_SUMMARY: usize = 16_000;
 /// `home`, from `--home`, is the home to read, in place of `ATTICDB_HOME`. It must be an
 /// absolute path, else the hook prints `{}`. Claude Code's hook passes it on Windows, where
 /// it runs with no shell to set a variable. So does Gemini CLI's, which runs in PowerShell
-/// there. Returns exit code 0.
+/// there. While capture is paused for every app, or for an app this hook serves, it prints
+/// `{}` and says so on stderr. With no `--harness` it serves VS Code and Copilot CLI, which
+/// share 1 hook. Returns exit code 0.
 pub fn session_start(harness: Option<&str>, home: Option<&str>) -> u8 {
     let start = Instant::now();
-    let specific = match harness {
-        None | Some("vscode" | "copilot") => false,
-        Some("claude-code" | "codex" | "gemini") => true,
+    let (specific, apps) = match harness {
+        None => (false, [Harness::Vscode, Harness::Copilot].map(Harness::agent).to_vec()),
+        Some(name @ ("vscode" | "copilot")) => (false, harness_agent(name)),
+        Some(name @ ("claude-code" | "codex" | "gemini")) => (true, harness_agent(name)),
         Some(name) => {
             let why = match name {
                 "" => "--harness needs a name".to_owned(),
@@ -76,7 +79,8 @@ pub fn session_start(harness: Option<&str>, home: Option<&str>) -> u8 {
     };
     hard_stop(start, "session-start", true);
     let stdin = std::io::stdin().lock().take(MAX_INPUT);
-    let output = match lookup(home).and_then(|lookup| block(stdin, start + BUDGET, &lookup)) {
+    let block = |lookup| block(stdin, start + BUDGET, &lookup, &apps);
+    let output = match lookup(home).and_then(block) {
         Ok(Some(block)) if specific => json!({"hookSpecificOutput":
             {"hookEventName": "SessionStart", "additionalContext": block}}),
         Ok(Some(block)) => json!({"additionalContext": block}),
@@ -120,6 +124,11 @@ pub fn post_compact(harness: Option<&str>, home: Option<&str>) -> u8 {
         fail(&error);
     }
     0
+}
+
+/// The agent of the harness `name`, which must be one.
+fn harness_agent(name: &str) -> Vec<&'static str> {
+    Harness::parse(name).map(Harness::agent).into_iter().collect()
 }
 
 /// Starts a thread that ends the process at [`HARD_STOP`] after `start`, saying so on
@@ -203,22 +212,44 @@ fn print_once(output: &Value) -> bool {
 }
 
 /// The block for the `cwd` in `input`, or `None` when memory has nothing for it and no other
-/// session has notes. Reads the home `lookup` finds, and ends by `deadline`.
-fn block(input: impl Read, deadline: Instant, lookup: &Lookup) -> Result<Option<String>, String> {
+/// session has notes, or capture is paused for every app or for one of `apps`. Then it says
+/// so on stderr. Reads the home `lookup` finds, and ends by `deadline`.
+fn block(
+    input: impl Read,
+    deadline: Instant,
+    lookup: &Lookup,
+    apps: &[&str],
+) -> Result<Option<String>, String> {
     let input = first_value(input)?;
     let cwd = input["cwd"].as_str().ok_or("stdin has no cwd string")?;
-    block_in(&repo(Path::new(cwd))?, deadline, lookup)
+    let mut home = HomeReader::in_home(&repo(Path::new(cwd))?, deadline, lookup)?;
+    let pauses = home.pauses()?;
+    let paused = pauses["apps"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let app = apps.iter().copied().find(|agent| paused.iter().any(|app| app["agent"] == *agent));
+    let all = !pauses["all"].is_null();
+    if all || app.is_some() {
+        let message = crate::pause::message(all, app, "The chat starts with no memory.");
+        let _ = writeln!(std::io::stderr(), "atticdb: hook session-start: {message}");
+        return Ok(None);
+    }
+    block_in(home, lookup)
 }
 
 /// The block for `repo`, or `None` when memory has nothing for it and no other session has
-/// notes. Reads the home, as the hook does, and ends by `deadline`.
+/// notes, or capture is paused for every app. Reads the home, as the hook does, and ends by
+/// `deadline`.
 pub(crate) fn block_for(repo: &str, deadline: Instant) -> Result<Option<String>, String> {
-    block_in(repo, deadline, &Lookup::ENV)
+    let mut home = HomeReader::in_home(repo, deadline, &Lookup::ENV)?;
+    if !home.pauses()?["all"].is_null() {
+        return Ok(None);
+    }
+    block_in(home, &Lookup::ENV)
 }
 
-/// [`block_for`] on the home `lookup` finds.
-fn block_in(repo: &str, deadline: Instant, lookup: &Lookup) -> Result<Option<String>, String> {
-    let mut home = HomeReader::in_home(repo, deadline, lookup)?;
+/// The block for `home`'s session, from the home `lookup` finds.
+fn block_in(mut home: HomeReader, lookup: &Lookup) -> Result<Option<String>, String> {
+    let repo = home.session().to_owned();
+    let repo = repo.as_str();
     // A page may stop short of 50 at its byte or scan budget, so follow `next`. Every read
     // shares the deadline, which ends the paging too.
     let mut facts = |prefix: String| {

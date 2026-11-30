@@ -995,7 +995,8 @@ pub fn data_dir(home: &Path) -> PathBuf {
 }
 
 /// A fake store on `socket`. `/healthz` answers at once with instance `X` and no version, as
-/// an older server does. Any other request gets an empty read page after `delay`. With no
+/// an older server does. Any other request gets an empty read page, with no pause on, after
+/// `delay`. With no
 /// `delay` it is never answered, and its connection stays open until the client closes it.
 /// Returns a count of those requests.
 pub fn slow_store(socket: &Path, delay: Option<Duration>) -> Arc<AtomicUsize> {
@@ -1004,7 +1005,8 @@ pub fn slow_store(socket: &Path, delay: Option<Duration>) -> Arc<AtomicUsize> {
 
 /// [`slow_store`], with `health` as the `/healthz` body.
 pub fn fake_store(socket: &Path, delay: Option<Duration>, health: Value) -> Arc<AtomicUsize> {
-    let empty = r#"{"facts": [], "next": null, "turns": [], "truncated": false}"#;
+    let empty =
+        r#"{"facts": [], "next": null, "turns": [], "truncated": false, "all": null, "apps": []}"#;
     store(socket, delay, health, move |_| empty.to_owned())
 }
 

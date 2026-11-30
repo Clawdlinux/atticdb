@@ -145,6 +145,10 @@ h1:focus { outline: none; }
 .pill { display: inline-flex; flex: none; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px; background: var(--pill-bg); color: var(--pill-ink); font-size: var(--fs-small); font-weight: 500; white-space: nowrap; vertical-align: 1px; }
 /* a forgotten record: muted, outlined, never filled, so it reads as a gap and not as a label */
 .pill.forgotten { background: none; border: 1px solid var(--control); color: var(--muted); }
+.pill.paused { margin-right: 6px; background: none; border: 1px solid var(--text); color: var(--text); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.apps td { vertical-align: middle; }
+.apps td.n .btn { min-width: 88px; }
 .dot { display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--positive); vertical-align: 1px; }
 .dot.bad { background: var(--negative); }
 
@@ -389,4 +393,15 @@ td.pick input { position: relative; z-index: 1; }
   .store-line .link { margin-left: 0; padding-top: 4px; }
   .turn { grid-template-areas: "head when" "body body" "meta meta"; padding: 14px 0; margin: 0; }
   .newer { padding: 4px 0 14px; margin: 0; }
+  /* each app is a block: name, last save and capture, with its switch on the right. The counts stay on the
+     app buttons under the table */
+  .apps thead { display: none; }
+  .apps tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "app switch" "last switch" "capture switch"; gap: 2px 12px; padding: 12px 0; border-top: 1px solid var(--rule); }
+  .apps tr:first-child { border-top: 0; }
+  .apps td { padding: 0; border: 0; }
+  .apps td:nth-child(1) { grid-area: app; font-weight: 500; }
+  .apps td:is(:nth-child(2), :nth-child(3), :nth-child(4)) { display: none; }
+  .apps td:nth-child(5) { grid-area: last; font-size: 13px; color: var(--muted); }
+  .apps td:nth-child(6) { grid-area: capture; font-size: 13px; }
+  .apps td:nth-child(7) { grid-area: switch; align-self: center; }
 }
