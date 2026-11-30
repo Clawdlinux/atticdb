@@ -5,7 +5,7 @@
 //! them, and clients start again after the 404.
 
 use crate::api;
-use crate::http::{Budget, Head, Response};
+use crate::http::{Head, Response, Slots};
 use crate::mcp::{Hosted, VERSIONS};
 use atticdb_core::Engine;
 use serde_json::{json, Value};
@@ -22,8 +22,8 @@ pub const MAX_SESSIONS: usize = 4096;
 pub const SESSION_IDLE: Duration = Duration::from_secs(3600);
 
 /// `/mcp` message trees in memory at once, each held until its reply is built. It's apart
-/// from the store routes' parse budget, which a tool call inside a session takes too.
-static MCP_PARSERS: Budget = Budget::new(2);
+/// from the store routes' parse slots, which a tool call inside a session takes too.
+static MCP_PARSERS: Slots = Slots::new(2);
 
 /// Sessions by id, each with its tenant and last use. A full store drops the least recently
 /// used session. Lookups scan at most [`MAX_SESSIONS`] entries.
@@ -128,13 +128,13 @@ pub fn mcp(
         // Calls on 1 session run one at a time. The parse slot is taken only once this
         // session is ours, so a call waiting on a busy session holds no global slot.
         let mut session = session.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(_slot) = MCP_PARSERS.take(1, Duration::MAX) else { return api::busy() };
+        let _slot = MCP_PARSERS.take();
         return match envelope(body) {
             Ok(message) => answer(session.handle_value(message)),
             Err(response) => response,
         };
     }
-    let Some(_slot) = MCP_PARSERS.take(1, Duration::MAX) else { return api::busy() };
+    let _slot = MCP_PARSERS.take();
     let message = match envelope(body) {
         Ok(message) => message,
         Err(response) => return response,

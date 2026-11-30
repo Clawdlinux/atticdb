@@ -9,7 +9,7 @@
 //! answered in [`crate::hosted`].
 
 use crate::auth::{self, Auth};
-use crate::http::{Budget, Head, Response};
+use crate::http::{Budget, Head, Response, Slots};
 use crate::pause;
 use atticdb_core::{
     forget::Selector, Appended, Engine, EngineError, ErrorKind, FactQuery, FactWritten, Forgotten,
@@ -395,7 +395,7 @@ pub fn stats_fields(engine: &Engine) -> Option<Value> {
 /// JSON trees in memory at once: request parses and window builds. An 8 MiB body like
 /// `[{},{},...]` grows about 16x as a `Value` tree, so this bounds tree memory, not the
 /// connection count.
-static PARSERS: Budget = Budget::new(2);
+static PARSERS: Slots = Slots::new(2);
 /// Window bytes being written at once.
 static SENDING: Budget = Budget::new(256 << 20);
 /// How long a window waits for [`SENDING`] before it answers 503 `busy`.
@@ -412,7 +412,7 @@ pub(crate) fn busy() -> Response {
 
 /// `POST /v1/append`. The raw body is dropped once parsed.
 pub fn append(engine: &Engine, tenant: &str, body: Vec<u8>) -> Response {
-    let Some(slot) = PARSERS.take(1, Duration::MAX) else { return busy() };
+    let slot = PARSERS.take();
     let value: Result<Value, _> = serde_json::from_slice(&body);
     // The tape takes at most 1,024 records per batch. Reject more before encoding, which
     // copies the agent, session and key into every turn outside the parse limit.
@@ -492,7 +492,7 @@ fn idem_key(fields: &mut Map<String, Value>) -> Result<String, String> {
 
 /// `POST /v1/facts/put` and `POST /v1/facts/delete`. The raw body is dropped once parsed.
 pub fn fact_write(engine: &Engine, tenant: &str, body: Vec<u8>, delete: bool) -> Response {
-    let Some(slot) = PARSERS.take(1, Duration::MAX) else { return busy() };
+    let slot = PARSERS.take();
     let value = serde_json::from_slice(&body).map_err(|_| "body must be JSON".to_owned());
     let parsed = value.and_then(|value| parse_fact(value, delete));
     drop((slot, body));
@@ -522,7 +522,7 @@ pub fn fact_write(engine: &Engine, tenant: &str, body: Vec<u8>, delete: bool) ->
 /// `POST /v1/forget`: hides a session, a fact key or listed LSNs of the token's tenant. The
 /// record is durable before the reply. The raw body is dropped once parsed.
 pub fn forget(engine: &Engine, tenant: &str, body: Vec<u8>) -> Response {
-    let Some(slot) = PARSERS.take(1, Duration::MAX) else { return busy() };
+    let slot = PARSERS.take();
     let value = serde_json::from_slice(&body).map_err(|_| "body must be JSON".to_owned());
     let parsed = value.and_then(parse_forget);
     drop((slot, body));
@@ -710,7 +710,7 @@ fn send<T>(result: Result<T, EngineError>, build: impl FnOnce(T) -> Value) -> Re
             return Response::json(status, &json!({"error": name}));
         }
     };
-    let Some(_slot) = PARSERS.take(1, Duration::MAX) else { return busy() };
+    let _slot = PARSERS.take();
     let body = build(read);
     let response = Response::json(200, &body);
     drop(body);
