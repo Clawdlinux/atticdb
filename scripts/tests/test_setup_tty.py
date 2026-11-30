@@ -15,7 +15,8 @@ import time
 
 import pytest
 
-BIN = os.environ.get("ATTICDB_BIN", "")
+# Absolute, as each run changes into its own dir before it runs the binary.
+BIN = os.path.abspath(os.environ["ATTICDB_BIN"]) if os.environ.get("ATTICDB_BIN") else ""
 
 pytestmark = [
     pytest.mark.skipif(os.name == "nt", reason="pty is Unix only"),
