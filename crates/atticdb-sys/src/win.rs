@@ -18,9 +18,9 @@ use windows_sys::Win32::Security::Cryptography::{
 use windows_sys::Win32::Storage::FileSystem::{
     FileRenameInfoEx, FileStandardInfo, GetDiskFreeSpaceExW, GetFileInformationByHandleEx,
     LockFileEx, MoveFileExW, SetFileInformationByHandle, UnlockFileEx, DELETE,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_STANDARD_INFO, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
-    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_RENAME_INFO, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, LOCKFILE_EXCLUSIVE_LOCK,
+    LOCKFILE_FAIL_IMMEDIATELY, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
 };
 use windows_sys::Win32::System::SystemServices::PROCESS_MITIGATION_STRICT_HANDLE_CHECK_POLICY;
 use windows_sys::Win32::System::Threading::{
@@ -137,7 +137,9 @@ const RENAME_FIRST_WAIT: Duration = Duration::from_millis(10);
 /// Then another handle on `to` doesn't block the replace if it allows delete.
 /// That handle keeps the old file. Scanners and indexers open files this way.
 /// `MoveFileExW` fails with access denied there. See rust-lang/rust#123985.
-/// `FlushFileBuffers` on the handle then puts the rename on disk.
+/// `FlushFileBuffers` then flushes that handle and the directory that holds `to`.
+/// The new name lives in that directory. Some file systems, such as FAT, refuse a directory
+/// flush. There it is best effort, like the rest of their metadata.
 ///
 /// It falls back to `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`.
 /// It does so when `from` can't be opened for the rename, or POSIX renames are missing.
@@ -155,11 +157,49 @@ pub fn rename_write_through(from: &Path, to: &Path) -> io::Result<()> {
                 retries -= 1;
                 wait *= 2;
             }
-            Ok(Some(renamed)) => return renamed.sync_all(),
+            Ok(Some(renamed)) => {
+                renamed.sync_all()?;
+                return flush_parent(to);
+            }
             Ok(None) => return Ok(()),
             Err(error) => return Err(error),
         }
     }
+}
+
+/// Flushes the directory that holds `path`, so a new name in it is on disk.
+///
+/// Best effort where the file system refuses a directory handle or its flush, as FAT and
+/// exFAT can. Those refusals are access denied, invalid function or invalid parameter.
+/// Any other error is returned.
+fn flush_parent(path: &Path) -> io::Result<()> {
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    match flush_dir(parent) {
+        Err(error)
+            if is(&error, ERROR_ACCESS_DENIED)
+                || is(&error, ERROR_INVALID_FUNCTION)
+                || is(&error, ERROR_INVALID_PARAMETER) =>
+        {
+            Ok(())
+        }
+        flushed => flushed,
+    }
+}
+
+/// Opens `dir` and calls `FlushFileBuffers` on it. Returns every error.
+///
+/// A directory handle needs `FILE_FLAG_BACKUP_SEMANTICS`, and the flush needs write access.
+fn flush_dir(dir: &Path) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .access_mode(GENERIC_WRITE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)?
+        .sync_all()
 }
 
 /// Makes 1 rename attempt. A failed attempt changes nothing.
@@ -607,6 +647,23 @@ mod tests {
         drop(holder);
         assert_eq!(std::fs::read(&to).unwrap(), b"old");
         assert_eq!(std::fs::read(&from).unwrap(), b"new");
+    }
+
+    /// On NTFS the parent flush must really run, not fall into the best-effort path.
+    #[test]
+    fn rename_write_through_flushes_the_parent_directory() {
+        let dir = TestDir::new();
+        flush_dir(&dir.0).unwrap();
+        let missing = flush_dir(&dir.0.join("missing")).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound, "{missing:?}");
+        // A bare file name flushes the current directory.
+        flush_parent(Path::new("name")).unwrap();
+        let (from, to) = (dir.0.join("from"), dir.0.join("to"));
+        std::fs::write(&from, b"new").unwrap();
+        std::fs::write(&to, b"old").unwrap();
+        rename_write_through(&from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+        assert!(!from.try_exists().unwrap());
     }
 
     #[test]
