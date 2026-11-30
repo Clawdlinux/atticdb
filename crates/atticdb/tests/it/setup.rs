@@ -75,7 +75,8 @@ fn try_it(cwd: &Path, atticdb: &str) -> String {
     format!(
         "Try it: {atticdb} fact set --key repo/{repo}/rule --content \"Use pnpm, not npm\"\n\
          Then open a new chat and ask: what are this repo's rules?\n\
-         See what your agent gets at chat start: {atticdb} studio\n"
+         See what your agent gets at chat start: {atticdb} studio\n\
+         Tell us what broke or what you need: https://github.com/Clawdlinux/atticdb/issues or https://discord.gg/nhDEvApTxq\n"
     )
 }
 

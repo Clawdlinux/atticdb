@@ -14,6 +14,10 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// Where setup asks people to report what broke.
+const ISSUES_URL: &str = "https://github.com/Clawdlinux/atticdb/issues";
+const DISCORD_URL: &str = "https://discord.gg/nhDEvApTxq";
+
 /// The flags of `atticdb setup`. Each one replaces a question.
 #[derive(Clone, Debug)]
 pub struct Flags {
@@ -495,6 +499,7 @@ fn apply(chosen: &[(Harness, Options)], seed: Option<&seed::Plan>) -> u8 {
         println!("Try it: {atticdb} fact set --key {key} --content \"Use pnpm, not npm\"");
         println!("Then open a new chat and ask: what are this repo's rules?");
         println!("See what your agent gets at chat start: {atticdb} studio");
+        println!("Tell us what broke or what you need: {ISSUES_URL} or {DISCORD_URL}");
     }
     // The update notice, if any, comes last and doesn't change the code.
     if let Ok(dir) = crate::home::dir() {
