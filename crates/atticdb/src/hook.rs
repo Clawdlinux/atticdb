@@ -248,32 +248,60 @@ pub(crate) fn block_for(repo: &str, deadline: Instant) -> Result<Option<String>,
 }
 
 /// The key prefixes the block reads facts from for `repo`, in block order: the rules, then the
-/// repo's own facts.
+/// repo's own facts. Under the repo's prefix, facts outside [`crate::seed::imported`] come
+/// first, then imports fill the slots left, at most [`FACTS`] in all.
 pub(crate) fn prefixes(repo: &str) -> [String; 2] {
     ["user/".into(), format!("repo/{repo}/")]
+}
+
+/// Up to `want` facts under `prefix`, in key order, leaving out those under `skip`. A page may
+/// stop short at its byte or scan budget, so it follows `next`. A `next` under `skip` jumps
+/// past that subtree. Every read shares the home's deadline, which ends the paging too.
+fn facts(
+    home: &mut HomeReader,
+    prefix: &str,
+    skip: Option<&str>,
+    want: usize,
+) -> Result<Vec<Value>, String> {
+    let (mut list, mut args) = (Vec::new(), json!({"prefix": prefix}));
+    while list.len() < want {
+        args["limit"] = json!(want - list.len());
+        let page = home.read("hook", "fact_list", &args)?;
+        for fact in page["facts"].as_array().into_iter().flatten() {
+            let key = fact["key"].as_str().unwrap_or_default();
+            if !skip.is_some_and(|skip| key.starts_with(skip)) {
+                list.push(fact.clone());
+            }
+        }
+        let Value::String(next) = &page["next"] else { break };
+        // U+10FFFF is the largest char, so the jump is after every key under `skip` but those
+        // that hold it right there. Those few still get left out above. A `next` already past
+        // the jump is kept, so paging always moves forward.
+        let jump =
+            skip.filter(|skip| next.starts_with(skip)).map(|skip| format!("{skip}\u{10FFFF}"));
+        args["after"] = match jump {
+            Some(jump) if *next < jump => json!(jump),
+            _ => json!(next),
+        };
+    }
+    Ok(list)
 }
 
 /// The block for `home`'s session, from the home `lookup` finds.
 fn block_in(mut home: HomeReader, lookup: &Lookup) -> Result<Option<String>, String> {
     let repo = home.session().to_owned();
     let repo = repo.as_str();
-    // A page may stop short of 50 at its byte or scan budget, so follow `next`. Every read
-    // shares the deadline, which ends the paging too.
-    let mut facts = |prefix: String| {
-        let (mut list, mut args) = (Vec::new(), json!({"prefix": prefix}));
-        while list.len() < FACTS {
-            args["limit"] = json!(FACTS - list.len());
-            let page = home.read("hook", "fact_list", &args)?;
-            list.extend(page["facts"].as_array().cloned().unwrap_or_default());
-            match &page["next"] {
-                Value::String(next) => args["after"] = json!(next),
-                _ => break,
-            }
-        }
-        Ok::<Vec<_>, String>(list.iter().map(fact).collect())
-    };
     let [rules, this_repo] = prefixes(repo);
-    let (rules, this_repo) = (facts(rules)?, facts(this_repo)?);
+    let rules = facts(&mut home, &rules, None, FACTS)?;
+    // The repo's own facts first, so a large import can't push them out. Imports fill the
+    // slots left, so `this_repo` still holds at most `FACTS`.
+    let imported = crate::seed::imported(repo);
+    let mut this_repo = facts(&mut home, &this_repo, Some(&imported), FACTS)?;
+    if this_repo.len() < FACTS {
+        this_repo.extend(facts(&mut home, &imported, None, FACTS - this_repo.len())?);
+    }
+    let (rules, this_repo): (Vec<String>, Vec<String>) =
+        (rules.iter().map(fact).collect(), this_repo.iter().map(fact).collect());
     // Turns are kept per agent. Every harness reads every agent's notes, so they share
     // memory. The shell verbs write as DEFAULT_AGENT. Each agent is read once, so no note
     // shows twice.

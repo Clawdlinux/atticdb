@@ -55,7 +55,8 @@ Keep your own facts out of `atticdb/`.
 ## What chat start loads
 
 The chat-start hook builds its block from 2 folders: `user/` and `repo/<repo>/`.
-It reads at most 50 keys from each, in key order. Then it adds the newest notes.
+It reads at most 50 keys from each, in key order. Under `repo/<repo>/`, keys outside `repo/<repo>/imported/` come first. Those are your own facts. Then the sections `atticdb setup` imported fill the slots left, so an import never pushes out a decision.
+Then it adds the newest notes.
 The whole block stops at 6,000 characters, so a large folder can be cut further.
 Keep rules short, and split a large folder by `<area>` so the important keys sort first.
 

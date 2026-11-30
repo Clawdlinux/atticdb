@@ -344,6 +344,18 @@ impl HomeReader {
         self.run(agent, "memory_append", args)
     }
 
+    /// Makes its `fact_set` write a key only at the LSN its reads last saw, 0 for no value, as
+    /// `atticdb mcp` does (D107).
+    pub(crate) fn guard_facts(&mut self) {
+        self.client.guard_facts();
+    }
+
+    /// Sets 1 fact as `agent` by `fact_set`, which hides secrets first. Returns its
+    /// `structuredContent`, or its error. The deadline is [`Self::read`]'s.
+    pub(crate) fn set_fact(&mut self, agent: &str, args: &Value) -> Result<Value, String> {
+        self.run(agent, "fact_set", args)
+    }
+
     fn run(&mut self, agent: &str, tool: &str, args: &Value) -> Result<Value, String> {
         self.client.agent = agent.to_owned();
         // `retry` and every exchange in it end at now + `retry_deadline`.

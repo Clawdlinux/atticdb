@@ -5,6 +5,7 @@
 use crate::connect::{self, Harness, Line, Mode, Notes, Options, Report, State};
 use crate::home::Lookup;
 use crate::launch::Found;
+use crate::seed;
 use serde_json::{json, Value};
 use std::io::{BufRead, IsTerminal, Read, Write};
 #[cfg(unix)]
@@ -27,16 +28,21 @@ pub struct Flags {
     pub notes: Option<Notes>,
     /// Print the plan and write nothing.
     pub dry_run: bool,
+    /// `--no-import`: don't import AGENTS.md, CLAUDE.md and `.github/copilot-instructions.md`.
+    pub no_import: bool,
 }
 
 /// What `atticdb setup --help` prints.
 pub const USAGE: &str =
-    "usage: atticdb setup [--yes] [--harness <list>] [--no-hook] [--notes ask|auto] [--dry-run]
+    "usage: atticdb setup [--yes] [--harness <list>] [--no-hook] [--notes ask|auto] [--no-import]
+                     [--dry-run]
 
 Finds VS Code, Copilot CLI, Claude Code, Codex, Gemini CLI, Antigravity, Claude Desktop, Cursor
 and Windsurf.
 It asks which to connect, and shows the plan.
 Then it connects them, checks each one, and says what to do next.
+It also offers to import the sections of this repo's AGENTS.md, CLAUDE.md and
+.github/copilot-instructions.md as facts under repo/<repo>/imported/. The files stay as they are.
 
   --yes             take every default, and don't ask Apply?
   --harness <list>  connect these apps, a comma list of copilot, vscode, claude-code, codex,
@@ -45,6 +51,7 @@ Then it connects them, checks each one, and says what to do next.
                     compaction summaries
   --notes ask|auto  ask before saving notes in Claude Code, Codex and Gemini CLI, or don't
                     (the default)
+  --no-import       don't import the repo's AGENTS.md, CLAUDE.md and copilot-instructions.md
   --dry-run         print the plan, and write nothing
 
 Without a terminal on stdin, it needs --yes or --dry-run.
@@ -110,7 +117,7 @@ pub(crate) fn typed() -> String {
 
 /// How long the store may take to answer `fact_list`. 2 s are kept for the read, so a
 /// server that is still starting, such as the one the hook check started, gets 13 s.
-const STORE_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const STORE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The order apps are listed and connected in: the Copilot ones, Claude Code and Codex, then
 /// the newer apps.
@@ -166,8 +173,11 @@ pub fn run(flags: Flags) -> u8 {
             return 2;
         }
     };
-    let (harnesses, options) = chosen;
+    let (harnesses, options, seed) = chosen;
     let planned = show_plan(&harnesses, options);
+    if let Some(seed) = &seed {
+        seed.show();
+    }
     if flags.dry_run {
         println!("Dry run: nothing was written.");
         return planned;
@@ -186,7 +196,7 @@ pub fn run(flags: Flags) -> u8 {
         }
     }
     let chosen: Vec<(Harness, Options)> = harnesses.iter().map(|h| (*h, options)).collect();
-    apply(&chosen)
+    apply(&chosen, seed.as_ref())
 }
 
 /// Asks on stdout and reads the answers from stdin.
@@ -242,13 +252,17 @@ pub(crate) fn yes_no(answer: &str) -> Option<bool> {
     }
 }
 
-/// The apps and options, from the flags, else the answers, else the defaults. `None` when
-/// no app was named and none was found.
+/// What setup will do: the apps, their options, and the import plan when the repo has files
+/// to import and the answer was yes.
+type Chosen = (Vec<Harness>, Options, Option<seed::Plan>);
+
+/// The apps, options and import, from the flags, else the answers, else the defaults. `None`
+/// when no app was named and none was found.
 fn choose(
     flags: &Flags,
     ask: bool,
     asker: &mut Asker<impl BufRead>,
-) -> Result<Option<(Vec<Harness>, Options)>, String> {
+) -> Result<Option<Chosen>, String> {
     let harnesses = match &flags.harnesses {
         Some(harnesses) => harnesses.clone(),
         None => {
@@ -312,7 +326,16 @@ fn choose(
         }
         None => Notes::Auto,
     };
-    Ok(Some((harnesses, Options { force: false, hook, notes })))
+    let cwd = std::env::current_dir().ok();
+    let seed = cwd.filter(|_| !flags.no_import).and_then(|cwd| seed::plan(&cwd));
+    // A plan with nothing to set still shows its skips, with no question.
+    let seed = match seed {
+        Some(seed) if ask && seed.len() > 0 => {
+            asker.ask(&seed.question(), true, yes_no, hint)?.then_some(seed)
+        }
+        seed => seed,
+    };
+    Ok(Some((harnesses, Options { force: false, hook, notes }, seed)))
 }
 
 /// Prints `report`'s lines under its app, then its error and warnings. Lines in `shown` are
@@ -378,10 +401,11 @@ fn code(reports: &[Report]) -> u8 {
     stopped.unwrap_or_else(|| u8::from(reports.iter().any(Report::skipped)))
 }
 
-/// Connects each app with its options in turn, past any that fails. Then it checks each one
-/// and prints what to do next, plus a "Try it" step when all went well. Returns the highest
-/// exit code an app stopped with. Else it returns 1 when a part was skipped or a check failed.
-fn apply(chosen: &[(Harness, Options)]) -> u8 {
+/// Connects each app with its options in turn, past any that fails, then sets `seed`'s facts.
+/// Then it checks each app and prints what to do next, plus a "Try it" step when all went
+/// well. Returns the highest exit code an app stopped with. Else it returns 1 when a part was
+/// skipped, a fact failed or a check failed.
+fn apply(chosen: &[(Harness, Options)], seed: Option<&seed::Plan>) -> u8 {
     println!("Applying:");
     let mut reports = Vec::new();
     for &(harness, options) in chosen {
@@ -391,7 +415,7 @@ fn apply(chosen: &[(Harness, Options)]) -> u8 {
     }
     let skipped = reports.iter().filter(|(.., report)| report.skipped()).count();
     println!("{} connected, {skipped} with skipped parts.", reports.len() - skipped);
-    let mut failed_check = false;
+    let mut failed_check = seed.is_some_and(|seed| seed.len() > 0 && !seed.apply());
     println!("Checks:");
     let cwd = std::env::current_dir().map_err(|error| format!("no current dir: {error}"));
     let mut store = None;
