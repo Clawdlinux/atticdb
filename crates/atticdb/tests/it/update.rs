@@ -376,7 +376,7 @@ fn setup_checks_after_apply() {
     let last = out.lines().last().unwrap();
     match notice("9.9.9") {
         Some(line) => assert_eq!(last, line, "{out}"),
-        None => assert!(last.starts_with("See what your agent gets at chat start: "), "{out}"),
+        None => assert!(last.starts_with("Tell us what broke or what you need: "), "{out}"),
     }
     assert!(!err.contains("curl") && !err.contains(" is out "), "{err}");
 }
