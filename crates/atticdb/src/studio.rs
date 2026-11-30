@@ -501,8 +501,9 @@ impl Studio {
 
     /// `POST /api/fact`: sends 1 fact revision as `POST /v1/facts/put` with the token, as agent
     /// `studio`. `if_lsn` makes it conditional, so a change since the page read the key is a
-    /// conflict, never overwritten. Secrets are redacted first, as on every write. 1 stderr
-    /// line, with the outcome only.
+    /// conflict, never overwritten. Secrets in the content are redacted first, as on every
+    /// write. The current meta is copied from the store, so the page never round-trips it: a
+    /// browser reads a u64 past 2^53 as a rounded double. 1 stderr line, with the outcome only.
     fn edit(&self, body: Vec<u8>) -> Response {
         let mut fact = match edit_body(&body) {
             Ok(fact) => fact,
@@ -513,11 +514,18 @@ impl Studio {
         };
         drop(body);
         let hidden = crate::client::redact(&mut fact);
-        let body = fact.to_string().into_bytes();
-        drop(fact);
-        let reply =
-            post(&self.launch, "/v1/facts/put", &self.token, &body, Instant::now() + DEADLINE);
-        let mut result = write_result(reply);
+        let mut result = match self.current_meta(fact["key"].as_str().unwrap_or_default()) {
+            Ok(meta) => {
+                if !meta.is_null() {
+                    fact["meta"] = meta;
+                }
+                let body = fact.to_string().into_bytes();
+                drop(fact);
+                let deadline = Instant::now() + DEADLINE;
+                write_result(post(&self.launch, "/v1/facts/put", &self.token, &body, deadline))
+            }
+            Err(not_sent) => not_sent,
+        };
         if result["outcome"] == "committed" && !hidden.is_empty() {
             result["redacted"] = json!(hidden);
         }
@@ -525,6 +533,33 @@ impl Studio {
         let why = result["error"].as_str().map(|error| format!(" ({error})")).unwrap_or_default();
         let _ = writeln!(io::stderr(), "atticdb studio: edit 1 fact key: {outcome}{why}");
         json(200, &result)
+    }
+
+    /// The meta of `key`'s current value, exactly as the store holds it, or null. When the
+    /// value changed since the page read it, the put that follows conflicts, so a newer meta
+    /// is never written. Fails with a `not_sent` result when the read fails.
+    fn current_meta(&self, key: &str) -> Result<Value, Value> {
+        let target = format!("/v1/facts/get?key={}", crate::client::encode(key));
+        let not_sent = |error: &str, message: String| json!({"outcome": "not_sent", "error": error, "message": message});
+        match get(&self.launch, &target, Some(&self.token), Instant::now() + DEADLINE) {
+            Ok(reply) if reply.status == 200 => {
+                match serde_json::from_slice::<Value>(&reply.body) {
+                    Ok(mut body) => Ok(body["fact"]["meta"].take()),
+                    Err(_) => Err(not_sent("bad_reply", "the store's fact was not JSON".into())),
+                }
+            }
+            Ok(reply) if reply.status == 401 => {
+                Err(not_sent("store_unauthorized", "the store refused the studio's token".into()))
+            }
+            Ok(reply) => {
+                let message = format!("reading the fact answered {}", reply.status);
+                Err(not_sent("store_read", message))
+            }
+            Err(failure) if failure.kind() == io::ErrorKind::TimedOut => {
+                Err(not_sent("store_timeout", failure.to_string()))
+            }
+            Err(failure) => Err(not_sent("store_unreachable", failure.to_string())),
+        }
     }
 
     /// Forwards `GET <target without /api>` with the token. The store's status and body come
@@ -639,8 +674,9 @@ fn forget_item(item: Value) -> Result<Value, String> {
     Ok(body)
 }
 
-/// Parses an edit: `key`, `content`, `if_lsn` from 0, a 32-hex `idem_key`, and `meta` when the
-/// fact had one. Returns the store's `POST /v1/facts/put` body, as agent `studio`.
+/// Parses an edit: `key`, `content`, `if_lsn` from 0 and a 32-hex `idem_key`. No `meta`: the
+/// studio copies it from the store. Returns the store's `POST /v1/facts/put` body, as agent
+/// `studio`.
 fn edit_body(body: &[u8]) -> Result<Value, String> {
     let Ok(Value::Object(mut fields)) = serde_json::from_slice(body) else {
         return Err("body must be a JSON object".into());
@@ -655,20 +691,11 @@ fn edit_body(body: &[u8]) -> Result<Value, String> {
     let Some(Value::String(content)) = fields.remove("content") else {
         return Err("content must be a string".into());
     };
-    let meta = match fields.remove("meta") {
-        None | Some(Value::Null) => None,
-        Some(meta @ Value::Object(_)) => Some(meta),
-        Some(_) => return Err("meta must be an object".into()),
-    };
     if !fields.is_empty() {
-        return Err("pass only key, content, meta, if_lsn and idem_key".into());
+        return Err("pass only key, content, if_lsn and idem_key".into());
     }
-    let mut fact = json!({"key": key, "content": content, "agent": EDIT_AGENT,
-                          "idem_key": idem, "if_lsn": if_lsn});
-    if let Some(meta) = meta {
-        fact["meta"] = meta;
-    }
-    Ok(fact)
+    Ok(json!({"key": key, "content": content, "agent": EDIT_AGENT, "idem_key": idem,
+              "if_lsn": if_lsn}))
 }
 
 /// What the page gets for 1 forwarded write: the store's body when it names an outcome.

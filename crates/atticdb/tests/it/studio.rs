@@ -633,7 +633,8 @@ fn studio_forwards_reads_and_refuses_the_rest() {
         ("edit, short idem_key", edit(&all, &fact(json!({"idem_key": "abc"}))), 400, invalid),
         ("edit, empty key", edit(&all, &fact(json!({"key": ""}))), 400, invalid),
         ("edit, no content", edit(&all, &fact(json!({"content": null}))), 400, invalid),
-        ("edit, meta a list", edit(&all, &fact(json!({"meta": []}))), 400, invalid),
+        // The studio copies meta from the store. The page never sends it.
+        ("edit, a meta", edit(&all, &fact(json!({"meta": {"a": 1}}))), 400, invalid),
         ("edit, an agent", edit(&all, &fact(json!({"agent": "copilot"}))), 400, invalid),
         ("edit, over 64 KiB", big_edit, 413, "too_large"),
         ("GET fact", format!("GET /api/fact HTTP/1.1\r\n{host}{key}\r\n"), 405, not_allowed),
@@ -791,13 +792,32 @@ fn studio_forwards_reads_and_refuses_the_rest() {
     let fact = (&current["fact"]["content"], &current["fact"]["lsn"]);
     assert_eq!(fact, (&json!("agent value"), &put["lsn"]), "{current}");
     assert_eq!(forgetful.get(style, true).json()["revisions"].as_array().unwrap().len(), 3);
+    // A file ref keeps its meta exactly. A u64 past 2^53 would lose its low bits as a double
+    // in the browser, so the studio copies meta from the store itself.
+    let file_meta = json!({"file": {"bytes": 12, "modified_ns": 1_764_500_000_123_456_789_u64,
+                                    "blake3": "ab".repeat(32), "mime": "text/plain"}});
+    let file_ref = json!({"key": "file/tmp/notes.txt", "content": "notes", "agent": "copilot",
+                          "meta": file_meta, "idem_key": "file-ref"});
+    let (status, put) =
+        store.call(Some("localhost"), Some(&token), "POST", "/v1/facts/put", Some(&file_ref));
+    assert_eq!((status, &put["outcome"]), (200, &json!("committed")), "{put}");
+    let about = json!({"idem_key": hex(22), "key": "file/tmp/notes.txt", "if_lsn": put["lsn"],
+                       "content": "meeting notes"});
+    let reply = forgetful.edit("a file ref edit", &about);
+    assert_eq!(reply.json()["outcome"], "committed", "{}", reply.body);
+    let target = "/v1/facts/history?key=file%2Ftmp%2Fnotes.txt";
+    let (_, revisions) = store.call(Some("localhost"), Some(&token), "GET", target, None);
+    let newest = &revisions["revisions"][0];
+    assert_eq!((&newest["content"], &newest["meta"]), (&json!("meeting notes"), &file_meta));
+    let raw = forgetful.get(&format!("/api{target}"), true).body;
+    assert_eq!(raw.matches("\"modified_ns\":1764500000123456789").count(), 2, "{raw}");
     let logged = [
         "atticdb studio: edit 1 fact key: committed\n",
         "atticdb studio: edit 1 fact key: not committed (conflict)\n",
     ];
     wait_for("the edit lines", || {
         let err = forgetful.process.stderr();
-        err.matches(logged[0]).count() == 2 && err.contains(logged[1])
+        err.matches(logged[0]).count() == 3 && err.contains(logged[1])
     });
 
     // 16 idle connections fill the cap, so the next is refused on accept. It sends nothing:

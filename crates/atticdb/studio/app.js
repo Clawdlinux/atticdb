@@ -436,7 +436,7 @@ function editError(r) {
 // store refuses it when the key changed since. The page then shows the new value and keeps the text in the box.
 function openEditor(body, key, cur) {
   const id = renderId;
-  let base = { lsn: cur.lsn, content: cur.content, meta: cur.meta };
+  let base = { lsn: cur.lsn, content: cur.content };
   // the request of a save whose answer was lost: the same text on the same LSN resends it with the same retry key
   let pending = null;
   let saving = false;
@@ -456,9 +456,8 @@ function openEditor(body, key, cur) {
     const ifLsn = base ? base.lsn : 0;
     const same = pending && pending.content === content && pending.if_lsn === ifLsn;
     const idem_key = same ? pending.idem_key : retryKey();
+    // No meta: a double can't hold a u64 such as a file ref's modified_ns, so the studio copies meta from the store.
     const req = { idem_key, key, content, if_lsn: ifLsn };
-    // a plain object as the store gave it, so a file ref keeps its file fields
-    if (base && base.meta && typeof base.meta === 'object' && !Array.isArray(base.meta)) req.meta = base.meta;
     if (new TextEncoder().encode(JSON.stringify(req)).length > WRITE_BYTES) { status.textContent = editError({ status: 413 }); return; }
     pending = { idem_key, content, if_lsn: ifLsn };
     saving = true;
@@ -489,7 +488,7 @@ function openEditor(body, key, cur) {
       return;
     }
     if (id !== renderId) return;
-    base = now ? { lsn: now.lsn, content: now.content, meta: now.meta } : null;
+    base = now ? { lsn: now.lsn, content: now.content } : null;
     put(status, 'This fact changed after the page loaded, so nothing was saved. ',
       now ? ['It now reads ', h('q', null, preview(now.content)), ', set by ', nameOf(now.agent), ' ', whenWords(now.commit_time_ns), '. ']
         : 'It has no value now. ',

@@ -1087,10 +1087,13 @@ Each forget logs 1 stderr line with counts only, never a name.
 Content is hidden from normal AtticDB reads. It stays on disk until purge ships (#159).
 See [What a forget leaves visible](https://github.com/Clawdlinux/atticdb#what-a-forget-leaves-visible).
 
-`POST /api/fact` takes `{"idem_key": "<32 hex>", "key": "<key>", "content": "<text>", "if_lsn": 812}`, and `meta` when the fact had one.
+`POST /api/fact` takes `{"idem_key": "<32 hex>", "key": "<key>", "content": "<text>", "if_lsn": 812}`.
 `if_lsn` is required. It is the LSN of the value the page read, or 0 for a key with no value.
-Anything else is 400 `invalid_input`. Turns have no write route. They stay read-only.
-The studio redacts secrets in `content` and `meta`, as every write path does.
+Anything else is 400 `invalid_input`, `meta` included. Turns have no write route. They stay read-only.
+The studio redacts secrets in `content`, as every write path does.
+It reads the key's current meta from the store and copies it as is, so a file ref keeps its fields.
+The page never sends meta: a browser rounds a number past 2^53, such as `modified_ns`.
+A failed read is `not_sent`. A meta from a newer value never lands, because the put then conflicts.
 Then it sends `POST /v1/facts/put` with its token, as agent `studio`. That is the same write `fact_set` makes.
 The answer is the store's body, or `not_sent` or `unknown` as for a forget. It adds `redacted` with counts when it hid a secret.
 A key changed since the page read it gets `{"outcome": "not_committed", "error": "conflict"}`, and nothing is written.
