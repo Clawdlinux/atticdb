@@ -8,6 +8,9 @@ This guide is for agents inside sandboxes that reach it through its Unix socket.
 A token grants its whole tenant. Use these recipes only for code you trust with that tenant, or give each sandbox a tenant of its own.
 There is no container image yet.
 
+Copilot CLI's command sandbox is a different case. It runs the hook and the MCP server on the host, under a policy.
+That policy must allow read and write access to the home. See [Copilot CLI's sandbox](../../crates/atticdb/README.md#copilot-clis-sandbox).
+
 ## Give the socket its own directory
 
 The default socket is `<data_dir>/atticdb.sock`.

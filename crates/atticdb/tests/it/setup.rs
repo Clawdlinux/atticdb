@@ -674,6 +674,53 @@ fn doctor_shows_store_size() {
     drop(lock);
 }
 
+/// A home this process can't read, or a `data/` it can't write, fails the home check with the
+/// sandbox fix, as inside a sandbox that blocks the home. The server and app checks are
+/// skipped, so no server starts. Root reads and writes any directory, so it needs a normal user.
+#[test]
+fn doctor_says_when_the_home_is_unreachable() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let dir = Dir::new();
+    let (home, empty) = (dir.0.join("h"), dir.0.join("empty"));
+    for made in [&home, &empty] {
+        std::fs::create_dir(made).unwrap();
+    }
+    let no_apps = OsString::from(&empty);
+    let data = data_dir(&home);
+    let atticdb_home = data.parent().unwrap().to_owned();
+    let _holders = Holders(vec![data.clone()]);
+    let doctor = || atticdb("doctor", &home, &dir.0, &no_apps, &[], &[], "");
+    let list = ["list", "--prefix", "x"];
+    let (code, out, err) = atticdb("fact", &home, &dir.0, &no_apps, &[], &list, "");
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(support::kill_holder(&data));
+    let fix = format!(
+        "In a sandbox, allow read and write access to {}. In Copilot CLI that is \
+         sandbox.userPolicy.filesystem.readwritePaths. Else fix its permissions\n",
+        atticdb_home.display()
+    );
+    let denied = "Permission denied (os error 13)";
+    let rows = [
+        (&data, 0o500, format!("{} can't be written: {denied}. ", data.display())),
+        (&atticdb_home, 0o300, format!("{} can't be read: {denied}. ", atticdb_home.display())),
+    ];
+    for (blocked, mode, says) in rows {
+        support::chmod(blocked, mode);
+        let (code, out, err) = doctor();
+        support::chmod(blocked, 0o700);
+        assert_eq!(code, Some(1), "{out}{err}");
+        let line = format!("{} (ATTICDB_HOME is not set): {says}{fix}", atticdb_home.display());
+        assert!(out.contains(&line), "{out}{err}");
+        let skipped = "\nServer and store: skipped, fix the home first\nSandboxes:\n";
+        assert!(out.contains(skipped), "{out}{err}");
+        assert!(!support::locked(&data), "no server started: {out}{err}");
+    }
+    let (code, out, err) = doctor();
+    assert_eq!(code, Some(0), "{out}{err}");
+}
+
 /// An AtticDB binary that doesn't exist.
 const OLD: &str = "/old/atticdb";
 /// What doctor says about a home that isn't set up, with `atticdb` as it names the binary.
