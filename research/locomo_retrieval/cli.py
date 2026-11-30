@@ -38,16 +38,22 @@ def parse(argv) -> argparse.Namespace:
     p.add_argument("--seed", type=int, default=0, help="the random arm's seed (default: 0)")
     p.add_argument("--dataset", type=Path,
                    help="a local LoCoMo-shaped JSON file. It skips the download, and its hash is only reported")
+    p.add_argument("--semantic-model", type=Path,
+                   help="a model folder from `atticdb model fetch`. It adds arm 7, atticdb-hybrid. "
+                        "The binary needs --features semantic")
     a = p.parse_args(argv)
     # Store children run from their own temp dir, so the binary path must be absolute.
     a.atticdb = os.path.abspath(shutil.which(a.atticdb) or a.atticdb)
+    if a.semantic_model is not None:
+        a.semantic_model = a.semantic_model.resolve()
     return a
 
 
 def main(argv=None) -> int:
     a = parse(argv)
     cfg = run.Config(atticdb=a.atticdb, out=a.out, cache_dir=a.cache_dir,
-                     conversations=a.conversations, seed=a.seed, dataset=a.dataset)
+                     conversations=a.conversations, seed=a.seed, dataset=a.dataset,
+                     semantic_model=a.semantic_model)
     try:
         paths = run.run(cfg)
     except run.RunError as e:

@@ -1,4 +1,4 @@
-"""Run every scored question through the 6 arms, and write results.csv and summary.md.
+"""Run every scored question through the arms, and write results.csv and summary.md.
 
 Each conversation gets a fresh temp ATTICDB_HOME and its own `atticdb serve` on a Unix socket.
 The server is stopped and the home deleted after the conversation, on errors too.
@@ -31,6 +31,8 @@ from research.setup_eval.proc import Runner
 from . import arms, data, score
 
 ARMS = ("atticdb-question", "atticdb-1word", "atticdb-2words", "fts5-bm25", "random", "atticdb-ranked")
+HYBRID = "atticdb-hybrid"  # Arm 7. It runs only with --semantic-model.
+VECTOR_TIMEOUT = 300.0  # How long the vector index may take to catch up after ingest.
 KS = (5, 10, 20)
 TOP = 20  # Ids kept per row. Scoring at any k uses this list.
 SUMMARY_K = 10
@@ -70,8 +72,10 @@ class Store:
     The socket is `<root>/s`, and the server log is `<root>/serve.log`.
     """
 
-    def __init__(self, atticdb: str):
+    def __init__(self, atticdb: str, semantic_model: Path | None = None):
         self.atticdb = atticdb
+        self.semantic_model = semantic_model
+        self.sock: str | None = None
         self.root: str | None = None
         self.process: subprocess.Popen | None = None
         self.client = None
@@ -109,6 +113,9 @@ class Store:
         guard.check_env(env, self.root)  # The store's home must be under its own root.
         argv = [self.atticdb, "serve", "--config", config, "--data-dir", os.path.join(home, "data"),
                 "--listen", "none", "--unix-socket", sock]
+        if self.semantic_model is not None:
+            argv += ["--semantic-model", str(self.semantic_model)]
+        self.sock = sock
         with open(log, "ab") as out:
             self.process = subprocess.Popen(argv, cwd=self.root, env=env, stdin=subprocess.DEVNULL,
                                             stdout=out, stderr=out, start_new_session=True)
@@ -170,6 +177,26 @@ class Store:
             shutil.rmtree(self.root, ignore_errors=True)
 
 
+def wait_vectors(store: Store) -> None:
+    """Waits until the server's vector index covers every durable record, by `atticdb stats`."""
+    deadline = time.monotonic() + VECTOR_TIMEOUT
+    while True:
+        r = subprocess.run([store.atticdb, "stats", "--url", f"unix://{store.sock}"], cwd=store.root,
+                           env=child_env(os.path.join(store.root, "zh")), stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=CHILD_TIMEOUT)
+        stats = dict(line.split("=", 1) for line in r.stdout.decode().splitlines() if "=" in line)
+        if r.returncode != 0 or "vector_index_lsn" not in stats:
+            raise RunError(f"atticdb stats has no vector index. Was it built with --features semantic? "
+                           f"{store.status()}")
+        if stats["vector_index_lsn"] == stats.get("durable_lsn"):
+            return
+        if stats.get("vector_index_stopped", "null") not in ("", "null", "None"):
+            raise RunError(f"the vector index stopped: {stats['vector_index_stopped']}")
+        if time.monotonic() > deadline:
+            raise RunError(f"the vector index did not catch up in {VECTOR_TIMEOUT:.0f} s")
+        time.sleep(0.05)
+
+
 def ingest(client, conv: data.Conversation) -> int:
     """Appends every turn in order, in batches. Returns the batch count.
 
@@ -220,6 +247,8 @@ def _call(name: str, client, corpus: arms.Corpus, q: data.Question, seed: int) -
         return arms.random_turns(corpus, q, seed)
     if name == "atticdb-ranked":
         return arms.atticdb_ranked(client, corpus, q)
+    if name == HYBRID:
+        return arms.atticdb_hybrid(client, corpus, q)
     raise ValueError(f"unknown arm {name!r}")
 
 
@@ -243,16 +272,20 @@ def score_row(sample_id: str, q: data.Question, arm: str, ids: list[str], query:
 
 
 def run_conversation(atticdb: str, conv: data.Conversation, seed: int,
-                     log: Callable[[str], None]) -> list[dict]:
+                     log: Callable[[str], None], semantic_model: Path | None = None) -> list[dict]:
     corpus = arms.Corpus.build(conv)
     rows: list[dict] = []
+    names = ARMS + (HYBRID,) if semantic_model is not None else ARMS
     try:
-        with Store(atticdb) as store:
+        with Store(atticdb, semantic_model) as store:
             start = time.monotonic()
             batches = ingest(store.client, conv)
             ingest_s = time.monotonic() - start
+            # Hybrid search ranks records the vector index hasn't reached by words only.
+            if semantic_model is not None:
+                wait_vectors(store)
             for q in conv.questions:
-                for name in ARMS:
+                for name in names:
                     try:
                         ids, query, ms = _call(name, store.client, corpus, q, seed)
                     except arms.SearchError as e:
@@ -307,7 +340,9 @@ def _metric_rows(rows: Iterable[Mapping]) -> list[dict]:
 
 def summary_markdown(rows: list[Mapping], meta: Mapping) -> str:
     """The summary: numbers and ids only, never question or turn text."""
-    by_arm = {arm: [r for r in rows if r["arm"] == arm] for arm in ARMS}
+    ran = {r["arm"] for r in rows}
+    arm_names = [arm for arm in (*ARMS, HYBRID) if arm in ran or arm in ARMS]
+    by_arm = {arm: [r for r in rows if r["arm"] == arm] for arm in arm_names}
     sums = {arm: score.summarize(_metric_rows(rs)) for arm, rs in by_arm.items()}
     scored = len({(r["sample_id"], r["q_index"]) for r in rows})
     pinned = "the pinned file" if meta["pinned"] else "not the pinned file, given by --dataset"
@@ -323,6 +358,7 @@ def summary_markdown(rows: list[Mapping], meta: Mapping) -> str:
         f"- atticdb: {meta['atticdb_version']}",
         f"- Machine: {meta['platform']}, CPUs: {meta['cpus']}",
         f"- Seed: {meta['seed']}",
+        *([f"- Semantic model: {meta['semantic_model']}"] if meta.get("semantic_model") else []),
         f"- Conversations: {meta['conversations']}",
         f"- Questions scored: {scored}",
         f"- Full context: ≈ {meta['full_context']:,.0f} tokens (bytes/4) per conversation, on average",
@@ -340,7 +376,7 @@ def summary_markdown(rows: list[Mapping], meta: Mapping) -> str:
         "| arm | k | n | recall | hit | ≈ tokens (bytes/4) |",
         "|---|---|---|---|---|---|",
     ]
-    for arm in ARMS:
+    for arm in arm_names:
         s = sums[arm]
         for k in KS:
             if s["n"]:
@@ -349,7 +385,7 @@ def summary_markdown(rows: list[Mapping], meta: Mapping) -> str:
     k = SUMMARY_K
     lines += ["", f"## By category, k = {k}", "",
               f"| arm | category | n | recall@{k} | hit@{k} | ≈ tokens@{k} |", "|---|---|---|---|---|---|"]
-    for arm in ARMS:
+    for arm in arm_names:
         for name, c in sums[arm]["by_category"].items():
             lines.append(f"| {arm} | {name} | {c['n']} | {_pct(c[f'recall@{k}'])} | "
                          f"{_pct(c[f'hit@{k}'])} | {c[f'tokens@{k}']:,.0f} |")
@@ -359,7 +395,7 @@ def summary_markdown(rows: list[Mapping], meta: Mapping) -> str:
               "Complete is the share of questions for which all labelled evidence fits.",
               "", "| arm | slice | budget (bytes) | n | recall | complete | mean bytes |",
               "|---|---|---|---|---|---|---|"]
-    for arm in ARMS:
+    for arm in arm_names:
         for label, metrics in (("all", sums[arm]),
                                ("temporal", sums[arm]["by_category"].get("temporal", {}))):
             if not metrics.get("n"):
@@ -372,9 +408,9 @@ def summary_markdown(rows: list[Mapping], meta: Mapping) -> str:
     lines += ["", "## Latency", "",
               "Wall time of the search call only, in ms. Ingestion and server start are excluded.",
               "p50 and p95 cover only questions where the arm ran a search.",
-              "Arms 1 to 3 and 6 go over the Unix socket. FTS5 runs in process. Random runs no search.",
+              "Arms 1 to 3, 6 and 7 go over the Unix socket. FTS5 runs in process. Random runs no search.",
               "", "| arm | searches | p50 | p95 |", "|---|---|---|---|"]
-    for arm in ARMS:
+    for arm in arm_names:
         ms = [r["ms"] for r in by_arm[arm] if r["ms"] is not None]
         if ms:
             lines.append(f"| {arm} | {len(ms)} | {statistics.median(ms):.2f} | {score.percentile(ms, 95):.2f} |")
@@ -411,6 +447,7 @@ class Config:
     conversations: int | None = None
     seed: int = 0
     dataset: Path | None = None
+    semantic_model: Path | None = None
 
 
 def atticdb_version(atticdb: str) -> str:
@@ -461,13 +498,14 @@ def run(cfg: Config, log: Callable[[str], None] = _stderr) -> dict[str, Path]:
 
     rows: list[dict] = []
     for conv in convs:
-        rows += run_conversation(cfg.atticdb, conv, cfg.seed, log)
+        rows += run_conversation(cfg.atticdb, conv, cfg.seed, log, cfg.semantic_model)
 
     contexts = [score.approx_tokens(t.content for t in c.turns) for c in convs]
     meta = {"sha256": sha, "pinned": sha == data.SHA256, "atticdb_version": version,
             "platform": platform.platform(), "cpus": os.cpu_count(),
             "date": datetime.date.today().isoformat(), "seed": cfg.seed, "conversations": len(convs),
-            "full_context": statistics.fmean(contexts) if contexts else 0.0, "excluded": excluded}
+            "full_context": statistics.fmean(contexts) if contexts else 0.0, "excluded": excluded,
+            "semantic_model": cfg.semantic_model and Path(cfg.semantic_model).name}
     out = Path(cfg.out)
     try:
         _write(out, {"results.csv": csv_text(rows), "summary.md": summary_markdown(rows, meta)})
