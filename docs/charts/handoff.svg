@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="475" viewBox="0 0 820 475" role="img" aria-labelledby="t d" font-family="Helvetica, Arial, sans-serif" fill="#222">
+<title id="t">Agent handoff across apps, without vs with AtticDB</title>
+<desc id="d">Grouped bars of passes per direction. Claude Code to Copilot CLI: without 4/6, with 6/6; Copilot CLI to Claude Code: without 2/5, with 5/5; Codex to Claude Code: without 0/3, with 3/3; Claude Code to Codex: without 0/3, with 2/7</desc>
+<rect width="820" height="475" fill="white"/>
+<text x="30" y="30" font-size="17" font-weight="700">Agent handoff across apps, without vs with AtticDB</text>
+<text x="60" y="65" font-size="14" font-weight="600">Hand-audited reader passes per direction</text>
+<line x1="60" y1="335.0" x2="780" y2="335.0" stroke="#e3e3e3"/>
+<text x="54" y="339.0" font-size="10" fill="#444" text-anchor="end">0%</text>
+<line x1="60" y1="275.0" x2="780" y2="275.0" stroke="#e3e3e3"/>
+<text x="54" y="279.0" font-size="10" fill="#444" text-anchor="end">25%</text>
+<line x1="60" y1="215.0" x2="780" y2="215.0" stroke="#e3e3e3"/>
+<text x="54" y="219.0" font-size="10" fill="#444" text-anchor="end">50%</text>
+<line x1="60" y1="155.0" x2="780" y2="155.0" stroke="#e3e3e3"/>
+<text x="54" y="159.0" font-size="10" fill="#444" text-anchor="end">75%</text>
+<line x1="60" y1="95.0" x2="780" y2="95.0" stroke="#e3e3e3"/>
+<text x="54" y="99.0" font-size="10" fill="#444" text-anchor="end">100%</text>
+<line x1="60" y1="335" x2="780" y2="335" stroke="#999"/>
+<text x="150.0" y="351" font-size="11" text-anchor="middle">Claude Code to Copilot CLI</text>
+<text x="150.0" y="364" font-size="11" text-anchor="middle">n=6</text>
+<rect x="78.0" y="175.0" width="64.8" height="160.0" fill="#8aa1c7"/>
+<text x="110.4" y="171.0" font-size="11" text-anchor="middle">4/6</text>
+<rect x="150.0" y="95.0" width="64.8" height="240.0" fill="#e4572e"/>
+<text x="182.4" y="91.0" font-size="11" text-anchor="middle">6/6</text>
+<text x="330.0" y="351" font-size="11" text-anchor="middle">Copilot CLI to Claude Code</text>
+<text x="330.0" y="364" font-size="11" text-anchor="middle">n=5</text>
+<rect x="258.0" y="239.0" width="64.8" height="96.0" fill="#8aa1c7"/>
+<text x="290.4" y="235.0" font-size="11" text-anchor="middle">2/5</text>
+<rect x="330.0" y="95.0" width="64.8" height="240.0" fill="#e4572e"/>
+<text x="362.4" y="91.0" font-size="11" text-anchor="middle">5/5</text>
+<text x="510.0" y="351" font-size="11" text-anchor="middle">Codex to Claude Code</text>
+<text x="510.0" y="364" font-size="11" text-anchor="middle">n=3</text>
+<rect x="438.0" y="335.0" width="64.8" height="0.0" fill="#8aa1c7"/>
+<text x="470.4" y="331.0" font-size="11" text-anchor="middle">0/3</text>
+<rect x="510.0" y="95.0" width="64.8" height="240.0" fill="#e4572e"/>
+<text x="542.4" y="91.0" font-size="11" text-anchor="middle">3/3</text>
+<text x="690.0" y="351" font-size="11" text-anchor="middle">Claude Code to Codex</text>
+<text x="690.0" y="364" font-size="11" text-anchor="middle">n=3 and 7</text>
+<rect x="618.0" y="335.0" width="64.8" height="0.0" fill="#8aa1c7"/>
+<text x="650.4" y="331.0" font-size="11" text-anchor="middle">0/3</text>
+<rect x="690.0" y="266.4" width="64.8" height="68.6" fill="#e4572e"/>
+<text x="722.4" y="262.4" font-size="11" text-anchor="middle">2/7</text>
+<rect x="60" y="379" width="12" height="12" fill="#8aa1c7"/>
+<text x="77" y="390" font-size="12">Without AtticDB (repo only)</text>
+<rect x="273" y="379" width="12" height="12" fill="#e4572e"/>
+<text x="290" y="390" font-size="12">With AtticDB</text>
+<text x="30" y="420" font-size="12" fill="#444">Small n. Most cells are 1 run per case, hand-audited. Not a statistical result.</text>
+<text x="30" y="438" font-size="12" fill="#444">Claude Code to Codex with AtticDB is 2/7 runs: Codex often skipped the saved reason (#259).</text>
+<text x="30" y="460" font-size="11" fill="#444">Source: README.md, Measured agent handoff; research/handoff_eval/results/2026-11-04-pilot.md; research/handoff_eval/results/2026-11-29-codex.md</text>
+</svg>

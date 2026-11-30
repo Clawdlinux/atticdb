@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="700" height="455" viewBox="0 0 700 455" role="img" aria-labelledby="t d" font-family="Helvetica, Arial, sans-serif" fill="#222">
+<title id="t">Correction handoff: AtticDB vs MCP reference memory server</title>
+<desc id="d">Grouped bars. Reader got only the corrected value: AtticDB 9/9, reference server 9/9; Reader could retrieve ordered revisions natively: AtticDB 9/9, reference server No native revision tool; Stale writer was refused after another writer saved: AtticDB 9/9, reference server 0/9</desc>
+<rect width="700" height="455" fill="white"/>
+<text x="30" y="30" font-size="17" font-weight="700">Correction handoff: AtticDB vs MCP reference memory server</text>
+<text x="60" y="65" font-size="14" font-weight="600">Out of 9 runs: 3 decision changes, 3 repeats each</text>
+<line x1="60" y1="315.0" x2="660" y2="315.0" stroke="#e3e3e3"/>
+<text x="54" y="319.0" font-size="10" fill="#444" text-anchor="end">0%</text>
+<line x1="60" y1="260.0" x2="660" y2="260.0" stroke="#e3e3e3"/>
+<text x="54" y="264.0" font-size="10" fill="#444" text-anchor="end">25%</text>
+<line x1="60" y1="205.0" x2="660" y2="205.0" stroke="#e3e3e3"/>
+<text x="54" y="209.0" font-size="10" fill="#444" text-anchor="end">50%</text>
+<line x1="60" y1="150.0" x2="660" y2="150.0" stroke="#e3e3e3"/>
+<text x="54" y="154.0" font-size="10" fill="#444" text-anchor="end">75%</text>
+<line x1="60" y1="95.0" x2="660" y2="95.0" stroke="#e3e3e3"/>
+<text x="54" y="99.0" font-size="10" fill="#444" text-anchor="end">100%</text>
+<line x1="60" y1="315" x2="660" y2="315" stroke="#999"/>
+<text x="160.0" y="331" font-size="11" text-anchor="middle">Reader got only</text>
+<text x="160.0" y="344" font-size="11" text-anchor="middle">the corrected value</text>
+<rect x="80.0" y="95.0" width="72.0" height="220.0" fill="#e4572e"/>
+<text x="116.0" y="91.0" font-size="11" text-anchor="middle">9/9</text>
+<rect x="160.0" y="95.0" width="72.0" height="220.0" fill="#5b6c8f"/>
+<text x="196.0" y="91.0" font-size="11" text-anchor="middle">9/9</text>
+<text x="360.0" y="331" font-size="11" text-anchor="middle">Reader got ordered</text>
+<text x="360.0" y="344" font-size="11" text-anchor="middle">revisions natively</text>
+<rect x="280.0" y="95.0" width="72.0" height="220.0" fill="#e4572e"/>
+<text x="316.0" y="91.0" font-size="11" text-anchor="middle">9/9</text>
+<rect x="360.0" y="315.0" width="72.0" height="0.0" fill="#5b6c8f"/>
+<text x="396.0" y="311.0" font-size="11" text-anchor="middle">no tool</text>
+<text x="560.0" y="331" font-size="11" text-anchor="middle">Stale write refused</text>
+<text x="560.0" y="344" font-size="11" text-anchor="middle">after another save</text>
+<rect x="480.0" y="95.0" width="72.0" height="220.0" fill="#e4572e"/>
+<text x="516.0" y="91.0" font-size="11" text-anchor="middle">9/9</text>
+<rect x="560.0" y="315.0" width="72.0" height="0.0" fill="#5b6c8f"/>
+<text x="596.0" y="311.0" font-size="11" text-anchor="middle">0/9</text>
+<rect x="60" y="359" width="12" height="12" fill="#e4572e"/>
+<text x="77" y="370" font-size="12">AtticDB</text>
+<rect x="133" y="359" width="12" height="12" fill="#5b6c8f"/>
+<text x="150" y="370" font-size="12">MCP reference memory server 2.0.0</text>
+<text x="30" y="400" font-size="12" fill="#444">Both read the corrected value. Only AtticDB refused an edit based on a stale read.</text>
+<text x="30" y="418" font-size="12" fill="#444">Native tools only. A caller with its own locking or archive was not tested.</text>
+<text x="30" y="440" font-size="11" fill="#444">Source: README.md, Measured correction handoff; research/locomo_retrieval/README.md</text>
+</svg>
