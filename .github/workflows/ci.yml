@@ -32,7 +32,7 @@ jobs:
       # Hybrid search (D121) is off by default. Its tests use an offline test model. Only they and the
       # search and MCP tests the feature changes run again.
       - run: cargo test --locked -p atticdb-core --features semantic --lib --test it -- semantic vector_index
-      - run: cargo test --locked -p atticdb --features semantic --lib --test it -- semantic:: api::search_orders mcp::memory_search_ranks
+      - run: 'cargo test --locked -p atticdb --features semantic --lib --test it -- semantic:: api::search_orders mcp::memory_search_ranks'
       - run: cargo test --locked --workspace --release
       - if: runner.os == 'Linux'
         run: shellcheck install.sh scripts/crates-publish.sh scripts/brew-formula.sh
