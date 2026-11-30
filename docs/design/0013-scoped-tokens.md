@@ -1,0 +1,133 @@
+# 0013: Scoped tokens
+
+Status: built on branch feat/scoped-tokens, 2026-11-30. Part of #35. It's the gate for the team tenant that 0012 section 5 picks ([draft PR #280](https://github.com/Clawdlinux/atticdb/pull/280)). Decision D126.
+
+Line numbers below are at `f025efe`, before this change.
+
+## Problem
+
+A token grants its whole tenant.
+- `Auth::tenant` hashes the presented token and returns a tenant name, nothing else (`auth.rs:59-75`). `api::check` turns that into the route's tenant (`api.rs:120`), and every handler runs as it (`api.rs:138-163`).
+- So 2 people on 1 tenant have the same power. Either can overwrite the other's facts, flip a pause switch (`pause.rs:148`), or forget any record by LSN (`api.rs:564`).
+- Untrusted code in a sandbox gets no token at all today (D79). With one it could read every session and fact (#35, OWASP ASI06).
+
+## Who
+
+1. **A team of 2 to 20 developers sharing 1 hosted tenant.** The layout is from 0012: `team/`, `repo/<repo>/`, `kb/` and `user/<member>/`. Each member's agents read the whole tenant. They write their own `user/<me>/` and the shared folders, never another member's `user/`.
+2. **Untrusted code in a sandbox (#35).** It gets 1 session and 1 key prefix. Nothing else exists for it.
+
+The tenant's owner keeps today's token, with full access.
+
+## Design
+
+### Config
+
+A new top-level `scoped_tokens` list in `atticdb.json`, beside `tenants`. Each entry names a tenant from `tenants`:
+
+```json
+{
+  "tenants": [{"name": "acme", "token": "<owner token>"}],
+  "scoped_tokens": [
+    {"tenant": "acme", "name": "alice", "token": "<alice's token>",
+     "read": {"keys": ["*"], "sessions": ["*"]},
+     "write": {"keys": ["user/alice/*", "repo/*", "team/*", "kb/*"], "sessions": ["*"]}},
+    {"tenant": "acme", "name": "run-42", "token": "<sandbox token>", "agent": "sandbox",
+     "write": {"keys": ["sandbox/run-42/*"], "sessions": ["run-42"]}}
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `tenant` | A name from `tenants`. Required. |
+| `name` | 1 to 255 bytes, unique per tenant. Shown in 403s and log lines. Not a secret. |
+| `token` | Same rules as a tenant token: 32 to 1024 visible ASCII bytes, unique across the whole file. |
+| `agent` | Optional. The only agent this token writes as. An empty agent in a body becomes this one. Another one gets 403. |
+| `read` | Optional `{keys, sessions}`. Fact keys and session names this token reads. |
+| `write` | Optional `{keys, sessions}`. Keys it may put, delete or forget. Sessions it may append to. |
+
+- **Patterns:** `*` is everything. `foo/*` is every name starting with `foo/`. Anything else is 1 exact name. A `*` anywhere but the end is refused at load.
+- **A token reads what it may write.** The read set is `read` plus `write`. So the sandbox above needs no `read`.
+- An entry with no pattern at all is refused at load. So is an unknown field.
+- Sessions are matched by session name, for every agent. Turns have no member owner.
+
+### Roles
+
+Roles are recipes, not a feature. Each is 1 entry.
+
+| Role | `read` | `write` | `agent` |
+|---|---|---|---|
+| owner | the tenant's own token, as today | | |
+| member `<me>` | keys `*`, sessions `*` | keys `user/<me>/*`, `repo/*`, `team/*`, `kb/*`; sessions `*` | none: a member runs many apps |
+| read-only | keys `*`, sessions `*` | none | none |
+| sandbox | none | keys `sandbox/<run>/*`, sessions `<run>` | `sandbox` |
+
+Members get `kb/*` because 0009 Phase 2 has any connected agent run the curate prompt. They get every session because notes go to `session=<repo>`, shared by the team (D110).
+
+### Where the check runs
+
+- `Auth` hashes every token once at start, as now (`auth.rs:31-37`). It returns the tenant and the token's scope, or no scope for a tenant token. The compare stays constant time over every token.
+- `api::check` runs on the head, before the body is read (`serve.rs:189-197`). It refuses what a token can't do on any body: a write route with no write patterns, and `POST /v1/pause`.
+- The key, session and agent live in the body. They're checked right after the parse and before the engine sees anything. Reads have no body, so their filter runs on the engine's answer.
+- `api::dispatch` runs the head check again. The in-process transport behind `/mcp` calls `dispatch` directly (`client.rs:1114-1120`), so it gets the same rules.
+
+### Route by route
+
+| Route | Scoped token |
+|---|---|
+| `POST /v1/append` (1 batch) | `session` must be in the write set. `agent` must match the pin. Else 403. |
+| `POST /v1/facts/put`, `/delete`, CAS (`if_lsn`) | `key` must be in the write set and not under `atticdb/`. `agent` must match the pin. CAS changes nothing here: it's a put. |
+| File refs (`file_ref`) | A fact put under `file/`, so the key rule. `/mcp` doesn't list it (0010). The member recipe leaves `file/` out: a path on 1 laptop means nothing to the team. |
+| `POST /v1/forget` | By `key`: the key rule. By `session` or `lsns`: 403. An LSN can name any record, and a session's notes belong to the whole team. The owner forgets those. |
+| `GET /v1/facts/get`, `/history` | A key outside the read set reads as missing: `fact: null`, no revisions. |
+| `GET /v1/facts/list` | Facts outside the read set are dropped. `next` still pages. A prefix no read pattern can meet answers empty at once. |
+| `GET /v1/window` | A session outside the read set reads as empty. |
+| `GET /v1/search` | Hits outside the read set are dropped. `next` still pages. Relevance order filters after ranking, so a page can hold fewer than `limit`. |
+| `GET /v1/records` | Same filter as search. |
+| `GET /v1/sessions` | The engine skips sessions outside the read set, totals included. 1 new engine call, `sessions_where`. |
+| `GET /v1/export` | Entries outside the read set are dropped before rendering. |
+| `GET /v1/pause` | Open. The chat-start hook reads it (`hook.rs:227`), and it only says which apps are paused. |
+| `POST /v1/pause` | 403 before the body. Owner only. |
+| `GET /v1/stats`, `/metrics` | No change: Unix socket only, no token (`api.rs:114-118`). |
+| `POST /mcp` | Allowed. The session keeps the token's scope, and each tool call goes through `dispatch`. The pin replaces the agent from `clientInfo.name` (`mcp.rs:243`). A session id only works with the token that made it, not with another token of the tenant. |
+| Studio | Studio has no route of its own. It forwards with its token (`studio.rs:65-79`). Its owner powers are pause and forget by session or LSN (`studio.rs:470`, `494`), which need the owner token. With a scoped token it reads a filtered store, and those get 403. |
+| Chat-start hook | It reads `user/`, `repo/<repo>/`, windows, sessions and pause (`hook.rs:227`, `hook.rs:291-339`). All are filtered as above, so nothing outside the scope reaches the block. Today it always uses the home's own tenant token (`client.rs:533-536`). |
+
+Reads never 403 on scope. A scoped token sees a store that holds only its scope. That also means it can't probe for keys outside it.
+
+### The 403
+
+```json
+{"outcome": "not_committed", "error": "out_of_scope", "scope": "alice",
+ "message": "token alice may not write key user/bob/notes. It writes keys user/alice/*, repo/*, team/*, kb/* and appends to sessions *"}
+```
+
+`scope` is the entry's `name`. The message names the patterns that were checked. Nothing was written.
+
+### Reserved keys and escalation
+
+- Today only `atticdb/pause/` is refused, for every token (`pause.rs:16-26`, `api.rs:503`, `api.rs:533`). A scoped token can't write anything under `atticdb/`, even with `*`.
+- The scope lives only in the config file. No route writes it, so a token can't change its own scope.
+- `/mcp` sessions are stored per tenant today (`hosted.rs:61-87`). They're now bound to the token too, so a scoped token can't use the owner's session.
+
+### Token storage
+
+Kept as is. Tokens sit in the 0600 config, checked on the open handle (`config.rs:198-211`), and are hashed once in memory (`auth.rs:36`). There's no token store the server manages.
+- Hashing at rest wouldn't protect much. Whoever can read `atticdb.json` can read `data/` beside it.
+- The home's client reads the owner token from the same file (`client.rs:533-536`), so that one can't be a hash.
+- There's no CLI to make a hash. Revisit when an API issues tokens (0012 section 1).
+
+### Backward compatible
+
+A config without `scoped_tokens` loads and behaves as before. Tenant tokens keep full access. An older `atticdb` refuses a config with `scoped_tokens`, as it refuses any unknown field (`config.rs:286`). So a downgrade can't serve scoped tokens as owners.
+
+## What it doesn't do
+
+- **No users, RBAC, OAuth or issuing API** (#35 "Not in scope"). Roles are recipes in this doc.
+- **No CLI to mint, list or revoke.** There's no token CLI today, only `atticdb init` for a new config (`main.rs:64`). Edit the config and restart, as for tenants (`docs/hosting.md` steps 5 and 6).
+- **No member owner on turns.** A turn has an agent and a session, not a person. A member can't forget a session or by LSN, so a pasted secret in a note needs the owner.
+- **Members see each other's `user/<member>/`.** The hook reads all of `user/` (`hook.rs:254`). In a team tenant each chat starts with every member's rules. Reading only `user/<me>/` needs the hook to know `<me>`. That's a follow-up.
+- **No write-only tokens.** A token reads what it writes.
+- **No per-token quotas.** One token can still fill the tenant (#211 caps per session).
+- **MCP instructions still call `team/` reserved** (`mcp.rs:338`). Agents of a team tenant need a different line. That's a prompt change, with its own eval.
+- **No log of who wrote what.** The log line names the token: `tenant=acme token=alice`. It's written only with `--log-requests` or on a 5xx (`serve.rs:250-262`).
