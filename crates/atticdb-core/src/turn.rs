@@ -4,12 +4,15 @@
 //! Version 2: the same, except content is `raw_len: u32` and a raw deflate stream. Only
 //! [`compress`] writes it, and only when the stream is smaller. Stores holding it have
 //! MANIFEST version 3, which v0.2.0 and earlier refuse to open.
+//! Version 3, a husk: version, agent, session, seq, retry key, then zeros to the original
+//! length. [`husk`] writes it for `atticdb purge`. Stores holding it have MANIFEST version 4.
 
 use std::borrow::Cow;
 use std::fmt;
 
 const PLAIN: u8 = 1;
 const DEFLATE: u8 = 2;
+const HUSK: u8 = 3;
 const MAX_CONTENT: usize = 4 * 1024 * 1024;
 
 /// The speaker's role.
@@ -148,10 +151,11 @@ pub fn encode(
     Ok(out)
 }
 
-/// Decodes an exact payload of either version, rejecting trailing bytes and unknown tags or
-/// versions. Inflates version 2 content.
+/// Decodes an exact payload of version 1 or 2, rejecting trailing bytes and unknown tags or
+/// versions. Inflates version 2 content. A husk has no content, so it is an error here. See
+/// [`is_husk`].
 pub fn decode(payload: &[u8]) -> Result<DecodedTurn, CodecError> {
-    let parsed = decode_ref(payload)?;
+    let parsed = decode_ref(payload)?.content()?;
     Ok(DecodedTurn {
         agent_id: parsed.agent_id.to_owned(),
         session_id: parsed.session_id.to_owned(),
@@ -168,7 +172,7 @@ pub fn decode(payload: &[u8]) -> Result<DecodedTurn, CodecError> {
 /// Rewrites a version 1 payload as version 2 when its content is at least `min_content` bytes
 /// and the deflate stream at `level` (0 to 10) is smaller. Otherwise returns it unchanged.
 pub fn compress(payload: Vec<u8>, level: u8, min_content: usize) -> Result<Vec<u8>, CodecError> {
-    let parsed = decode_ref(&payload)?;
+    let parsed = decode_ref(&payload)?.content()?;
     let Content::Plain(content) = parsed.content else { return Err(CodecError) };
     if content.len() < min_content.max(1) {
         return Ok(payload);
@@ -193,7 +197,7 @@ pub fn compress(payload: Vec<u8>, level: u8, min_content: usize) -> Result<Vec<u
 /// The version 1 bytes of a payload: itself for version 1, re-encoded for version 2. Retry
 /// digests cover these, so a retry matches its original whether either side was compressed.
 pub fn canonical(payload: &[u8]) -> Result<Cow<'_, [u8]>, CodecError> {
-    let parsed = decode_ref(payload)?;
+    let parsed = decode_ref(payload)?.content()?;
     if let Content::Plain(_) = parsed.content {
         return Ok(Cow::Borrowed(payload));
     }
@@ -209,6 +213,31 @@ pub fn canonical(payload: &[u8]) -> Result<Cow<'_, [u8]>, CodecError> {
 /// Bytes after the content field: the retry key's presence byte and its blob.
 fn tail_len(idem_key: Option<&str>) -> usize {
     1 + idem_key.map_or(0, |key| 4 + key.len())
+}
+
+/// The husk of a version 1 or 2 payload, of the same length: version 3, agent, session, seq
+/// and retry key, then zeros. It drops role, meta and content, so it is always shorter than
+/// the payload it replaces. A husk can't be husked again.
+pub fn husk(payload: &[u8]) -> Result<Vec<u8>, CodecError> {
+    let parsed = decode_ref(payload)?.content()?;
+    let mut out = Vec::with_capacity(payload.len());
+    out.push(HUSK);
+    bytes(&mut out, parsed.agent_id.as_bytes());
+    bytes(&mut out, parsed.session_id.as_bytes());
+    out.extend_from_slice(&parsed.seq.to_le_bytes());
+    out.push(u8::from(parsed.idem_key.is_some()));
+    if let Some(key) = parsed.idem_key {
+        bytes(&mut out, key.as_bytes());
+    }
+    // Role, meta and content take at least 9 bytes.
+    debug_assert!(out.len() < payload.len());
+    out.resize(payload.len(), 0);
+    Ok(out)
+}
+
+/// True for a whole husk: its header, then only zeros.
+pub fn is_husk(payload: &[u8]) -> bool {
+    decode_ref(payload).is_ok_and(|parsed| parsed.purged)
 }
 
 /// Turn content as stored. Replay never inflates it.
@@ -234,6 +263,7 @@ impl<'a> Content<'a> {
     }
 }
 
+/// A parsed payload. A husk has role `System`, no meta and no content, and `purged` set.
 pub(crate) struct ParsedTurn<'a> {
     pub(crate) agent_id: &'a str,
     pub(crate) session_id: &'a str,
@@ -242,9 +272,18 @@ pub(crate) struct ParsedTurn<'a> {
     pub(crate) content: Content<'a>,
     pub(crate) meta: &'a [u8],
     pub(crate) idem_key: Option<&'a str>,
+    pub(crate) purged: bool,
 }
 
-impl ParsedTurn<'_> {
+impl<'a> ParsedTurn<'a> {
+    /// Itself, or an error for a husk, which has no content to read.
+    pub(crate) fn content(self) -> Result<Self, CodecError> {
+        if self.purged {
+            return Err(CodecError);
+        }
+        Ok(self)
+    }
+
     /// The version 1 size of a payload whose stored size is `stored`, without inflating.
     pub(crate) fn logical_len(&self, stored: usize) -> usize {
         match self.content {
@@ -256,12 +295,22 @@ impl ParsedTurn<'_> {
 pub(crate) fn decode_ref(payload: &[u8]) -> Result<ParsedTurn<'_>, CodecError> {
     let mut cur = Cursor(payload);
     let version = cur.byte()?;
-    if version != PLAIN && version != DEFLATE {
+    if !(PLAIN..=HUSK).contains(&version) {
         return Err(CodecError);
     }
     let agent_id = std::str::from_utf8(cur.blob(255)?).map_err(|_| CodecError)?;
     let session_id = std::str::from_utf8(cur.blob(255)?).map_err(|_| CodecError)?;
     let seq = cur.u64()?;
+    if version == HUSK {
+        let idem_key = key(&mut cur)?;
+        // Only a husk may end in zeros: the bytes its original held.
+        if cur.0.iter().any(|&byte| byte != 0) {
+            return Err(CodecError);
+        }
+        let (role, content, meta) = (Role::System, Content::Plain(&[]), &[][..]);
+        let purged = true;
+        return Ok(ParsedTurn { agent_id, session_id, seq, role, content, meta, idem_key, purged });
+    }
     let role = match cur.byte()? {
         0 => Role::System,
         1 => Role::User,
@@ -279,13 +328,18 @@ pub(crate) fn decode_ref(payload: &[u8]) -> Result<ParsedTurn<'_>, CodecError> {
         }
         Content::Deflate { raw_len, stream: cur.blob(MAX_CONTENT)? }
     };
-    let idem_key = match cur.byte()? {
-        0 => None,
-        1 => Some(std::str::from_utf8(cur.blob(128)?).map_err(|_| CodecError)?),
-        _ => return Err(CodecError),
-    };
+    let idem_key = key(&mut cur)?;
     cur.end()?;
-    Ok(ParsedTurn { agent_id, session_id, seq, role, content, meta, idem_key })
+    Ok(ParsedTurn { agent_id, session_id, seq, role, content, meta, idem_key, purged: false })
+}
+
+/// The retry key's presence byte and its blob.
+fn key<'a>(cur: &mut Cursor<'a>) -> Result<Option<&'a str>, CodecError> {
+    match cur.byte()? {
+        0 => Ok(None),
+        1 => Ok(Some(std::str::from_utf8(cur.blob(128)?).map_err(|_| CodecError)?)),
+        _ => Err(CodecError),
+    }
 }
 
 pub(crate) fn set_seq(payload: &mut [u8], seq: u64) -> Result<(), CodecError> {

@@ -230,10 +230,19 @@ fn manifest_round_trips_and_damage_is_corruption() {
     drop(fresh);
     assert_eq!(read(&*io, "new/MANIFEST")[8..12], 3u32.to_le_bytes());
     let unknown = DataDir::open_versioned(io.clone(), "other", None, 1024, 4);
-    assert!(matches!(unknown, Err(Error::Configuration(_))), "{unknown:?}");
+    assert!(matches!(unknown, Err(Error::Configuration(_))), "a new store never starts at 4");
+    // Version 4 marks a purged store (0011). Only a raise writes it, and this build reads it.
+    let mut dir = DataDir::open(io.clone(), "db", None, 1024).unwrap();
+    dir.raise_manifest_version(atticdb_tape::MANIFEST_PURGED).unwrap();
+    drop(dir);
+    let manifest = read(&*io, "db/MANIFEST");
+    assert_eq!(manifest[8..12], 4u32.to_le_bytes(), "a version 3 reader refuses this store");
+    let dir = DataDir::open(io.clone(), "db", None, 1024).unwrap();
+    assert_eq!((dir.manifest_version(), dir.segments()), (4, &[1, 2][..]));
+    drop(dir);
     // A version this build doesn't know is refused, even with a valid CRC.
     let mut future = manifest.clone();
-    future[8..12].copy_from_slice(&4u32.to_le_bytes());
+    future[8..12].copy_from_slice(&5u32.to_le_bytes());
     let end = future.len() - 4;
     let crc = atticdb_tape::crc32c(&future[..end]).to_le_bytes();
     future[end..].copy_from_slice(&crc);
@@ -242,7 +251,8 @@ fn manifest_round_trips_and_damage_is_corruption() {
     image.write_at(file, 0, &future).unwrap();
     image.close(file).unwrap();
     let reopened = DataDir::open(image, "db", None, 1024);
-    assert!(matches!(reopened, Err(Error::CorruptionDetected { .. })), "version 4");
+    let Err(Error::CorruptionDetected { reason, .. }) = reopened else { panic!("{reopened:?}") };
+    assert_eq!(reason, "MANIFEST version 5 is newer than this build reads", "version 5");
 }
 
 #[test]

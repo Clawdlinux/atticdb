@@ -433,3 +433,54 @@ fn a_saved_index_older_than_a_forget_is_rebuilt() {
     assert_eq!(m.vector_index_records, 1, "only the s2 turn");
     assert!(!io.exists(&file).unwrap(), "the rejected file is deleted");
 }
+
+/// A maintenance open, as `atticdb purge` takes, starts no model and keeps a current index
+/// file, so the next server start re-embeds nothing. A file older than a forget goes.
+#[test]
+fn a_maintenance_open_keeps_a_current_vector_index() {
+    let io: Arc<dyn Io> = Arc::new(SimDisk::new(89));
+    let (file, next) = (Path::new("db/VECTORS"), Path::new("db/VECTORS.next"));
+    let read = |path: &Path| {
+        let handle = io.open(path).unwrap();
+        let mut bytes = vec![0; io.len(handle).unwrap() as usize];
+        assert_eq!(io.read_at(handle, 0, &mut bytes).unwrap(), bytes.len());
+        io.close(handle).unwrap();
+        bytes
+    };
+    let model = TestEmbedder::new("test-1");
+    let maintain = || {
+        let clock = Arc::new(SimClock::default());
+        Engine::open_maintenance_with(io.clone(), clock, "db", with_model(&model)).unwrap()
+    };
+    let engine = open(io.clone(), with_model(&model));
+    say(&engine, "s1", DECISION);
+    say(&engine, "s2", "lunch was fine");
+    let s1 = Selector::Session { agent: "agent".into(), session: "s1".into() };
+    engine.forget("tenant", s1, None, None).unwrap();
+    embedded(&engine);
+    drop(engine);
+    let (saved, calls) = (read(file), model.calls());
+    let stray = io.create(next).unwrap();
+    io.close(stray).unwrap();
+    let engine = maintain();
+    assert!(!engine.semantic(), "no model starts");
+    drop(engine);
+    assert_eq!(read(file), saved, "VECTORS is byte-identical");
+    assert!(!io.exists(next).unwrap(), "a leftover VECTORS.next goes");
+    assert_eq!(model.calls(), calls);
+    let engine = open(io.clone(), with_model(&model));
+    embedded(&engine);
+    assert_eq!(engine.metrics().unwrap().vector_index_rebuilt, None, "the file loads");
+    assert_eq!(model.calls(), calls, "and nothing is embedded again");
+    let s2 = Selector::Session { agent: "agent".into(), session: "s2".into() };
+    engine.forget("tenant", s2, None, None).unwrap();
+    drop(engine);
+    if io.exists(file).unwrap() {
+        io.remove(file).unwrap();
+    }
+    let handle = io.create(file).unwrap();
+    io.write_at(handle, 0, &saved).unwrap();
+    io.close(handle).unwrap();
+    drop(maintain());
+    assert!(!io.exists(file).unwrap(), "a file older than a forget is deleted");
+}

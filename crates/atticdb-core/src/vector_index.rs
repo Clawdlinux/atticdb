@@ -28,21 +28,16 @@ use crate::error::lock;
 use crate::rank::Candidate;
 use crate::search_index::fields;
 use crate::state::State;
-use atticdb_tape::{DurableReads, Header, Io, Kind};
+use crate::vector_file::{head, read_all, stale, Mark, FILE, MAGIC, NEXT, VERSION};
+use atticdb_tape::{DurableReads, Io, Kind};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// The saved index, in the store's folder.
-const FILE: &str = crate::engine::VECTORS_FILE;
-/// Written first, then renamed over [`FILE`].
-const NEXT: &str = "VECTORS.next";
-const MAGIC: &[u8; 8] = b"ATTICVEC";
-const VERSION: u32 = 1;
 /// Records read and embedded per batch.
 const BATCH: u64 = 256;
 /// How long the builder sleeps when it has caught up.
@@ -57,27 +52,6 @@ const RETRY: Duration = Duration::from_secs(60);
 const SAVE_CHUNK: usize = 1 << 20;
 /// Heap cost charged per vector beyond its codes: LSN, scale and growth slack.
 const ROW_OVERHEAD: usize = 16;
-
-/// What identifies the record at the index's LSN. A tape cut and rewritten past that LSN
-/// gives it another header.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Mark {
-    kind: u8,
-    txn: u64,
-    commit_time_ns: u64,
-    tenant: u32,
-}
-
-impl Mark {
-    fn of(header: &Header) -> Self {
-        Self {
-            kind: header.kind as u8,
-            txn: header.txn,
-            commit_time_ns: header.commit_time_ns,
-            tenant: header.tenant_id,
-        }
-    }
-}
 
 /// 1 tenant's vectors, ascending by LSN. Each is unit length, stored as `dim` signed bytes
 /// times a scale.
@@ -250,31 +224,13 @@ impl Vectors {
     /// can't be used.
     fn decode(bytes: &[u8], model: &str, dim: usize, budget: usize) -> Result<Self, String> {
         let corrupt = || "corrupt index file".to_owned();
-        let (body, crc) = bytes.split_last_chunk::<4>().ok_or_else(corrupt)?;
-        if atticdb_tape::crc32c(body) != u32::from_le_bytes(*crc) {
-            return Err(corrupt());
-        }
-        let mut read = Cursor(body);
-        if read.take(8)? != MAGIC || read.u32()? != VERSION {
-            return Err(corrupt());
-        }
-        let file_dim = read.u32()? as usize;
-        let name_len = usize::from(read.u16()?);
-        if file_dim != dim || read.take(name_len)? != model.as_bytes() {
+        let head = head(bytes)?;
+        if head.dim != dim || head.model != model.as_bytes() {
             return Err("another model".into());
         }
         let mut vectors = Self::new(model, dim, budget);
-        vectors.lsn = read.u64()?;
-        vectors.mark = match read.u8()? {
-            0 => None,
-            1 => Some(Mark {
-                kind: read.u8()?,
-                txn: read.u64()?,
-                commit_time_ns: read.u64()?,
-                tenant: read.u32()?,
-            }),
-            _ => return Err(corrupt()),
-        };
+        (vectors.lsn, vectors.mark) = (head.lsn, head.mark);
+        let mut read = Cursor(head.rows);
         for _ in 0..read.u32()? {
             let tenant = read.u32()?;
             let count = read.u64()?;
@@ -321,14 +277,6 @@ impl<'a> Cursor<'a> {
     fn array<const N: usize>(&mut self) -> Result<&'a [u8; N], String> {
         let bytes = self.take(N)?;
         bytes.try_into().map_err(|_| "corrupt index file".to_owned())
-    }
-
-    fn u8(&mut self) -> Result<u8, String> {
-        Ok(self.array::<1>()?[0])
-    }
-
-    fn u16(&mut self) -> Result<u16, String> {
-        Ok(u16::from_le_bytes(*self.array()?))
     }
 
     fn u32(&mut self) -> Result<u32, String> {
@@ -381,22 +329,12 @@ impl Source {
         let bytes = read_all(io, &path).map_err(unreadable)?;
         let (model, dim) = (self.embedder.id(), self.embedder.dim());
         let vectors = Vectors::decode(&bytes, model, dim, budget)?;
-        let durable = self.reads.durable_lsn();
-        if vectors.lsn > durable {
-            return Err("index ahead of the tape".into());
-        }
-        if vectors.lsn > 0 {
-            let frame = self.reads.reader().read(vectors.lsn).map_err(unreadable)?;
-            if frame.map(|frame| Mark::of(&frame.header)) != vectors.mark {
-                return Err("index from another tape".into());
-            }
-        }
         // A forget the file predates may hide vectors in it, as when no model was there to
         // delete it.
-        if self.forget_above(vectors.lsn + 1, vectors.lsn)?.0 {
-            return Err("a forget after the index".into());
+        match stale(&self.reads, vectors.lsn, vectors.mark) {
+            Some(why) => Err(why),
+            None => Ok(vectors),
         }
-        Ok(vectors)
     }
 
     /// Writes the index to [`NEXT`], syncs it and renames it over [`FILE`]. The directory
@@ -461,25 +399,6 @@ impl Source {
         }
         Ok(())
     }
-}
-
-fn read_all(io: &dyn Io, path: &Path) -> atticdb_tape::Result<Vec<u8>> {
-    let file = io.open(path)?;
-    let read = (|| {
-        let len = usize::try_from(io.len(file)?).unwrap_or(usize::MAX);
-        let mut bytes = vec![0; len];
-        let mut at = 0;
-        while at < len {
-            match io.read_at(file, at as u64, &mut bytes[at..])? {
-                0 => break,
-                n => at += n,
-            }
-        }
-        bytes.truncate(at);
-        Ok(bytes)
-    })();
-    let _ = io.close(file);
-    read
 }
 
 /// Embeds every durable record above the index's LSN, in batches. Stops early when `stop`

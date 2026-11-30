@@ -1,4 +1,8 @@
-//! Version 1 fact payloads. Attribution does not change the tenant-scoped key.
+//! Fact payloads. Attribution does not change the tenant-scoped key.
+//!
+//! Version 1: key, content, meta, agent, source refs, retry key, tombstone bit.
+//! Version 2, a husk: key, tombstone bit, retry key, then zeros to the original length.
+//! [`husk`] writes it for `atticdb purge`. Stores holding it have MANIFEST version 4.
 
 use crate::turn::{bytes, CodecError, Cursor};
 
@@ -61,7 +65,8 @@ pub(crate) fn get_key(cur: &mut Cursor<'_>) -> Result<Option<String>, CodecError
     }
 }
 
-/// Decodes a fact, rejecting unknown versions, tags and trailing bytes.
+/// Decodes a version 1 fact, rejecting unknown versions, tags and trailing bytes. A husk has
+/// no content, so it is an error here. See [`is_husk`].
 pub fn decode(payload: &[u8]) -> Result<Fact, CodecError> {
     let mut cur = Cursor(payload);
     if cur.byte()? != 1 {
@@ -78,21 +83,64 @@ pub fn decode(payload: &[u8]) -> Result<Fact, CodecError> {
     Ok(Fact { key, content, meta, agent, source_refs, idem_key, tombstone })
 }
 
-/// Decodes the key, retry key and tombstone bit without copying content.
-pub(crate) fn header(payload: &[u8]) -> Result<(String, Option<String>, bool), CodecError> {
+/// What a fact or its husk keeps: the key, retry key and tombstone bit.
+#[derive(Debug)]
+pub(crate) struct Header {
+    pub(crate) key: String,
+    pub(crate) idem_key: Option<String>,
+    pub(crate) tombstone: bool,
+    /// A husk: its content is gone.
+    pub(crate) purged: bool,
+}
+
+/// Decodes a fact's or a husk's header without copying content.
+pub(crate) fn header(payload: &[u8]) -> Result<Header, CodecError> {
     let mut cur = Cursor(payload);
-    if cur.byte()? != 1 {
-        return Err(CodecError);
+    match cur.byte()? {
+        1 => {
+            let key = cur.string(1024)?;
+            for max in [4 * 1024 * 1024, 65536, 255] {
+                cur.blob(max)?;
+            }
+            lsns(&mut cur)?;
+            let idem_key = get_key(&mut cur)?;
+            let tombstone = flag(&mut cur)?;
+            cur.end()?;
+            Ok(Header { key, idem_key, tombstone, purged: false })
+        }
+        2 => {
+            let key = cur.string(1024)?;
+            let tombstone = flag(&mut cur)?;
+            let idem_key = get_key(&mut cur)?;
+            // Only a husk may end in zeros: the bytes its original held.
+            if cur.0.iter().any(|&byte| byte != 0) {
+                return Err(CodecError);
+            }
+            Ok(Header { key, idem_key, tombstone, purged: true })
+        }
+        _ => Err(CodecError),
     }
-    let key = cur.string(1024)?;
-    for max in [4 * 1024 * 1024, 65536, 255] {
-        cur.blob(max)?;
-    }
-    lsns(&mut cur)?;
-    let idem_key = get_key(&mut cur)?;
-    let tombstone = flag(&mut cur)?;
-    cur.end()?;
-    Ok((key, idem_key, tombstone))
+}
+
+/// The husk of a version 1 payload, of the same length: version 2, key, tombstone bit and
+/// retry key, then zeros. It drops content, meta, agent and source refs, so it is always
+/// shorter than the payload it replaces. A husk can't be husked again.
+pub fn husk(payload: &[u8]) -> Result<Vec<u8>, CodecError> {
+    let fact = decode(payload)?;
+    let mut out = Vec::with_capacity(payload.len());
+    out.push(2);
+    bytes(&mut out, fact.key.as_bytes());
+    out.push(u8::from(fact.tombstone));
+    put_key(&mut out, fact.idem_key.as_deref());
+    // Content, meta, agent and source refs take at least 16 bytes.
+    debug_assert!(out.len() < payload.len());
+    out.resize(payload.len(), 0);
+    Ok(out)
+}
+
+/// True for a whole husk: its header, then only zeros.
+pub fn is_husk(payload: &[u8]) -> bool {
+    header(payload).is_ok_and(|header| header.purged)
 }
 
 fn flag(cur: &mut Cursor<'_>) -> Result<bool, CodecError> {

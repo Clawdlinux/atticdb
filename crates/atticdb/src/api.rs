@@ -1050,7 +1050,7 @@ fn fact_json(fact: StoredFact) -> Value {
 
 /// A forgotten revision is a placeholder: `{lsn, redacted: true}`.
 fn revision_json(revision: Revision) -> Value {
-    let Revision { lsn, commit_time_ns, agent, deleted, content, meta, redacted } = revision;
+    let Revision { lsn, commit_time_ns, agent, deleted, content, meta, redacted, .. } = revision;
     if redacted {
         return json!({"lsn": lsn, "redacted": true});
     }
