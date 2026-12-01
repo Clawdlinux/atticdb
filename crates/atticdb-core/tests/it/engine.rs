@@ -510,7 +510,8 @@ fn checkpoint_bounds_replay_and_corrupt_derived_data_falls_back() {
     assert!(forget_retry(&engine), "replayed forget retry");
     let retry = engine.fact_put("tenant", new_fact("fact/key", 1, "a"), Some("f"), None).unwrap();
     assert!(retry.deduplicated && retry.lsn == before.lsn && retry.txn == before.txn);
-    engine.fact_put("tenant", new_fact("fact/key", 3, "a"), None, Some(after.lsn)).unwrap();
+    let latest = engine.fact_put("tenant", new_fact("fact/key", 3, "a"), None, Some(after.lsn));
+    let latest = latest.unwrap();
 
     // While `PURGE` says running, or can't be read, open loads no checkpoint and removes every
     // checkpoint file. A swapped segment may have left an old one stale (0011).
@@ -541,6 +542,28 @@ fn checkpoint_bounds_replay_and_corrupt_derived_data_falls_back() {
         assert_eq!(facts(&engine), fact_oracle, "{case}");
         assert!(forget_retry(&engine), "{case}");
     }
+    // Open reads `PURGE` before it loads a checkpoint, then takes the lock. A whole purge can
+    // run in between. So it reads `PURGE` again under the lock, and replays the whole tape
+    // when that changed. Here the purge husks the current value and finishes.
+    engine.checkpoint().unwrap();
+    let durable = engine.metrics().unwrap().durable_lsn;
+    drop(engine);
+    let (armed, inner) = (AtomicBool::new(true), disk.clone());
+    let hook = HookIo::new((*disk).clone()).with(move |op, next| {
+        if matches!(op, Op::Lock(_)) && armed.swap(false, Ordering::SeqCst) {
+            husk(&inner, &[latest.lsn]);
+            let marker = purge_file(false, durable, durable, mark(&inner, durable));
+            install_purge(&inner, &marker);
+        }
+        next()
+    });
+    let engine = open(Arc::new(hook), options());
+    let m = engine.metrics().unwrap();
+    assert_eq!((m.replayed_records, m.checkpoint_warnings), (durable, 0), "full replay");
+    assert_eq!(engine.fact_get("tenant", "fact/key").unwrap(), None, "a purged value");
+    let status = atticdb_core::purge_status(disk.as_ref(), Path::new("db"));
+    assert_eq!(status, PurgeStatus::Done { done_through: durable });
+    assert_eq!(checkpoints(), 0, "the stale checkpoint is gone");
 }
 
 #[test]

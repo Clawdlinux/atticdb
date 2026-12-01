@@ -262,6 +262,7 @@ It replaces each payload with its husk, of the same length. The frame header doe
 
 - **Husks hide themselves**, with or without a forget, as after a cut below the forget.
   A turn husk reads as a placeholder with `redacted` and `purged` set. The fact index keeps a `purged` bit per revision, apart from the tombstone bit.
+  Session pages keep a purged bit in bit 63 of each slot, set at replay and kept in checkpoint tag 2. So `window` and export report `purged` under a forget too, with no tape read. Prepare refuses LSNs that would reach that bit.
   A purged newest revision is no current value, never an older one (I9). So `fact_get` and `fact_list` skip it, and `if_lsn = 0` passes.
   `fact_history` shows a placeholder with its tombstone bit in `deleted`, and reads no tape. `records` and `fact_history_before` decode the husk the same way. Search finds no husk.
 - **Retries of purged writes:** replay can't hash a husk, so the retry entry of a transaction with any husk has no digest.
@@ -271,6 +272,7 @@ It replaces each payload with its husk, of the same length. The frame header doe
   Checkpoint tag 10 is tag 3 without the digest, its reply followed by the u32 turn count. Tag 11 is tag 5 without the digest.
 - **`PURGE`** says where purges stand. Every open reads it before it loads a checkpoint.
   While it says running, or can't be read, open loads no checkpoint and removes every checkpoint file. It replays the whole tape.
+  Open reads it before the lock, so it reads it again once the tape holds the lock. A purge may have run in between. So if it changed, says running or can't be read, open drops the loaded checkpoint and replays the whole tape.
   So an interrupted purge costs a full replay at each open until a purge finishes.
   It also keeps `done_through`, the boundary the last finished purge covered, with the header of the record there.
   An operator cut can drop that record and reuse its LSN. So open voids `done_through` to 0 when it is above the durable LSN or the header differs.

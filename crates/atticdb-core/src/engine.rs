@@ -702,31 +702,46 @@ impl Engine {
         opts.tape.replay_from_lsn = lock(&state)?.watermark;
         let machine = Machine::new(state.clone(), io.clone(), dir.clone(), opts.clone())?;
         let opened = Tape::open_with(machine, io.clone(), clock.clone(), &dir, opts.tape.clone());
-        let retry = opts.tape.replay_from_lsn > 0
-            && match &opened {
-                Ok((_, report)) => report.durable_lsn < opts.tape.replay_from_lsn,
-                Err(_) => lock(&state)?.replay_failed,
-            };
-        let tape = if retry {
+        // `PURGE` was read before the lock. A whole purge can run in between, so read it again
+        // under the lock. A change, a running purge or an unreadable file voids the checkpoint.
+        let locked = opened.as_ref().ok().map(|_| crate::purge::read(io.as_ref(), &dir));
+        let purged_since = locked.as_ref().is_some_and(|locked| match locked {
+            Ok(now) => *locked != marker || now.is_some_and(|now| now.running),
+            Err(_) => true,
+        });
+        let inconsistent = match &opened {
+            Ok((_, report)) => report.durable_lsn < opts.tape.replay_from_lsn,
+            Err(_) => lock(&state)?.replay_failed,
+        };
+        let retry = opts.tape.replay_from_lsn > 0 && (inconsistent || purged_since);
+        let (tape, marker) = if retry {
             drop(opened);
             let mut fresh = State::new(&opts);
-            fresh.warnings = 1;
+            fresh.warnings = u64::from(inconsistent);
             {
                 let mut previous = lock(&state)?;
                 fresh.checkpoint_attempt = previous.checkpoint_attempt;
                 *previous = fresh;
             }
-            eprintln!("atticdb: checkpoint inconsistent with recovered tape, replaying tape");
+            match inconsistent {
+                true => eprintln!(
+                    "atticdb: checkpoint inconsistent with recovered tape, replaying tape"
+                ),
+                false => eprintln!("atticdb: a purge ran during open, replaying the whole tape"),
+            }
             opts.tape.replay_from_lsn = 0;
-            Tape::open_with(
+            let tape = Tape::open_with(
                 Machine::new(state.clone(), io.clone(), dir.clone(), opts.clone())?,
                 io.clone(),
                 clock,
                 &dir,
                 opts.tape.clone(),
-            )?
+            )?;
+            // A full replay is right whatever `PURGE` says. Its watermark check needs the
+            // file as it is under this lock.
+            (tape, crate::purge::read(io.as_ref(), &dir))
         } else {
-            opened?
+            (opened?, locked.unwrap_or(marker))
         };
         let (tape, manifest_version) = (tape.0, tape.1.manifest_version);
         let compress = (opts.compression.mode != CompressionMode::Off && manifest_version >= 3)
@@ -1449,7 +1464,7 @@ impl Engine {
                     match slots.get(lo as usize..hi as usize) {
                         Some(range) if !state.forgets.lsns.is_empty() => range
                             .iter()
-                            .copied()
+                            .map(|&slot| crate::session::slot(slot).0)
                             .filter(|&lsn| state.forgets.hides_lsn(tenant, lsn))
                             .collect(),
                         _ => HashSet::new(),
@@ -1457,10 +1472,11 @@ impl Engine {
                 };
                 current = Some((page, slots, hidden));
             }
-            let (lsn, hidden) = current
+            let (slot, hidden) = current
                 .as_ref()
-                .and_then(|(_, slots, hidden)| slots.get(offset).map(|lsn| (*lsn, hidden)))
+                .and_then(|(_, slots, hidden)| slots.get(offset).map(|slot| (*slot, hidden)))
                 .ok_or_else(|| EngineError::rejected(ErrorKind::CorruptIndex))?;
+            let (lsn, purged) = crate::session::slot(slot);
             // Session LSNs grow with seq, so turns past the snapshot form a suffix.
             if lsn > snapshot {
                 match query {
@@ -1468,10 +1484,10 @@ impl Engine {
                     WindowQuery::Since { .. } => break,
                 }
             }
-            // Checked before the hot cache and the tape: a hidden turn gets no read, no
-            // inflate, and costs no budget bytes.
-            if lsn <= cut || hidden.contains(&lsn) {
-                turns.push(Turn::redacted(lsn, seq, false));
+            // Checked before the hot cache and the tape: a hidden or purged turn gets no read,
+            // no inflate, and costs no budget bytes. The slot says purged even under a forget.
+            if purged || lsn <= cut || hidden.contains(&lsn) {
+                turns.push(Turn::redacted(lsn, seq, purged));
                 continue;
             }
             self.reads.fetch_add(1, Ordering::Relaxed);
@@ -1510,7 +1526,7 @@ impl Engine {
                     {
                         return Err(EngineError::rejected(ErrorKind::CorruptIndex));
                     }
-                    // A husk hides itself, with or without a forget. It costs no budget bytes.
+                    // The slot marks every husk replay saw. Check the payload as well.
                     if parsed.purged {
                         turns.push(Turn::redacted(lsn, seq, true));
                         continue;

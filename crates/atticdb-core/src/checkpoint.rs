@@ -211,14 +211,16 @@ fn load_inner(io: &dyn Io, dir: &Path, opts: &EngineOptions) -> Result<State> {
                 }
                 2 => {
                     let (key, index, slots) = page(&data)?;
+                    // A slot's bit 63 marks a purged turn. The rest is its LSN.
+                    let lsns: Vec<u64> = slots.iter().map(|&s| crate::session::slot(s).0).collect();
                     if key.0 == 0
                         || key.0 as usize > state.tenants.entries.len()
-                        || slots.iter().any(|&lsn| lsn == 0 || lsn > boundary)
-                        || slots.windows(2).any(|w| w[0] >= w[1])
+                        || lsns.iter().any(|&lsn| lsn == 0 || lsn > boundary)
+                        || lsns.windows(2).any(|w| w[0] >= w[1])
                     {
                         return Err(corrupt());
                     }
-                    let revision = *slots.last().ok_or_else(corrupt)?;
+                    let revision = *lsns.last().ok_or_else(corrupt)?;
                     state.index.restore(
                         key,
                         index,
@@ -1037,7 +1039,7 @@ mod tests {
             for i in 0..1000 {
                 let key = Key(1, "a".into(), i.to_string());
                 state.index.reserve(&key, 1).unwrap();
-                state.index.publish(&key, 1, i + 2).unwrap();
+                state.index.publish(&key, 1, i + 2, false).unwrap();
                 state.dirty.insert((key, 0));
             }
             state.published_lsn = 1001;
@@ -1055,7 +1057,7 @@ mod tests {
                 state.index.sessions[&key].pages[0].slots.as_ref().unwrap()
             ));
             state.index.reserve(&key, 1).unwrap();
-            state.index.publish(&key, 2, 1002).unwrap();
+            state.index.publish(&key, 2, 1002, false).unwrap();
             state.published_lsn = 1002;
             state.txn = 1001;
             assert_eq!(captured.len(), 1);
@@ -1069,7 +1071,7 @@ mod tests {
         {
             let mut state = shared.lock().unwrap();
             state.index.reserve(&key, 1).unwrap();
-            state.index.publish(&key, 3, 1003).unwrap();
+            state.index.publish(&key, 3, 1003, false).unwrap();
             state.dirty.insert((key, 0));
             state.published_lsn = 1003;
             state.txn = 1002;
@@ -1085,7 +1087,7 @@ mod tests {
         let mut state = state.lock().unwrap();
         let key = Key(1, "a".into(), "s".into());
         state.index.reserve(&key, 1).unwrap();
-        state.index.publish(&key, seq, seq + 1).unwrap();
+        state.index.publish(&key, seq, seq + 1, false).unwrap();
         state.dirty.insert((key, crate::session::address(seq).0));
         state.published_lsn = seq + 1;
         state.txn = seq;
@@ -1289,7 +1291,7 @@ mod tests {
                 state.index.reserve(&key, 5000).unwrap();
                 for seq in 1..=5000 {
                     lsn += 1;
-                    state.index.publish(&key, seq, lsn).unwrap();
+                    state.index.publish(&key, seq, lsn, false).unwrap();
                 }
             }
             state.published_lsn = lsn;

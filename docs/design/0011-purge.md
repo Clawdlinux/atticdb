@@ -202,7 +202,8 @@ On a store already at version 4, the MANIFEST raise installs nothing. So nothing
 
 So the barrier is `PURGE` itself:
 - Step 4 installs `PURGE` `running` before it removes anything, on every run. `atomic_install` makes it durable: a directory sync on POSIX, a flushing rename on Windows (D122).
-- Every engine open reads `PURGE` before it loads a checkpoint (`engine.rs:638`).
+- Every engine open reads `PURGE` before it loads a checkpoint (`engine.rs:687`).
+- That read comes before the tape takes `LOCK`, so a whole purge can run in between. Open reads `PURGE` again under the lock (`engine.rs:707`). If it changed, says `running` or can't be read, open drops the checkpoint and replays the full tape.
 - When it says `running`, or can't be read, open loads no checkpoint. It replays the full tape. The sweep then removes every checkpoint file, as for an empty chain (`checkpoint.rs:365-379`).
 - So any state with a swapped segment also has a durable `running`, and no old checkpoint loads.
 - `done` is installed only after step 7's checkpoint is durable and its strays are gone.
@@ -258,7 +259,7 @@ The mark is the kind, txn, commit time and tenant of the record at `done_through
 | `LSN-OFFSETS`, `LSN-ROUTES` | Offsets | Unchanged. Rebuilt at every open anyway |
 | Hot cache | Decoded turns, per process | Gone: the server is stopped |
 | Word index | Tokens, in RAM | Rebuilt at the next open. Husks give no tokens |
-| Session pages | Seq to LSN | Unchanged. Husks keep agent, session and seq |
+| Session pages | Seq to LSN | Each slot gains a `purged` bit, bit 63, so a forgotten husk reads as purged with no tape read. Husks keep agent, session and seq |
 | Fact index | LSN pointers, tombstone bits | Gains the `purged` bit. Husks keep key and tombstone bit |
 | Forget set | Cutoffs, pairs (tags 7 to 9) | Unchanged. `Forget` records stay |
 | Retry window | Digests (tags 3, 5, 6) | Rebuilt by the full replay. Purged transactions get tags 10 and 11, with no digest |

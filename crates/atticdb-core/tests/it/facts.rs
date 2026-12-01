@@ -299,10 +299,12 @@ fn put_supersede_delete_condition_and_reopen() {
     let h3 = engine.fact_put("f", new_fact("h", 3, "a"), Some("h3"), None).unwrap();
     let chat = Scope { tenant: "f".into(), agent: "a".into(), session: "chat".into() };
     let said = |text: &str| NewTurn { role: Role::User, content: text.into(), meta: vec![] };
-    let turns = vec![said("the needle was here"), said("this one stays")];
+    let turns = vec![said("the needle was here"), said("this one stays"), said("forgot it")];
     let appended = engine.append(&chat, turns, None).unwrap();
+    // The usual case after a purge: the forget is still there, over a husk.
+    engine.forget("f", Selector::Lsns(vec![appended.last_lsn]), None, None).unwrap();
     drop(engine);
-    husk(&disk, &[h2.lsn, h3.lsn, appended.first_lsn]);
+    husk(&disk, &[h2.lsn, h3.lsn, appended.first_lsn, appended.last_lsn]);
     let placeholder = |lsn, deleted| Revision {
         lsn,
         commit_time_ns: 0,
@@ -333,9 +335,19 @@ fn put_supersede_delete_condition_and_reopen() {
         assert_eq!(walk(u64::MAX), page, "{case}: the tape walk decodes husks");
         assert_eq!(walk(h2.lsn).0, [(h1.lsn, false, false)], "{case}: past the index");
         assert!(engine.fact_list("f", query("", 100, usize::MAX)).unwrap().facts.is_empty());
+        let read_before = engine.metrics().unwrap().window_reads;
         let window = engine.window(&chat, atticdb_core::WindowQuery::Last(5)).unwrap();
         let window: Vec<_> = window.iter().map(|t| (t.seq, t.redacted, t.purged)).collect();
-        assert_eq!(window, [(1, true, true), (2, false, false)], "{case}");
+        let expected = [(1, true, true), (2, false, false), (3, true, true)];
+        assert_eq!(window, expected, "{case}: purged with or without its forget");
+        let read = engine.metrics().unwrap().window_reads - read_before;
+        assert_eq!(read, 1, "{case}: placeholders read no tape");
+        let query = ExportQuery { at: None, after: None, max_bytes: usize::MAX, max_items: 10 };
+        let exported = engine.export("f", query).unwrap().entries.into_iter().filter_map(|e| {
+            let ExportEntry::Turn { turn, .. } = e else { return None };
+            Some((turn.seq, turn.redacted, turn.purged))
+        });
+        assert_eq!(exported.collect::<Vec<_>>(), expected, "{case}: export");
         let all =
             RecordQuery { before: None, limit: 50, kind: None, max_bytes: 1 << 20, visits: 50 };
         let records = engine.records("f", all).unwrap().records;
@@ -343,7 +355,7 @@ fn put_supersede_delete_condition_and_reopen() {
             Record::Turn { turn, .. } => turn.purged && turn.content.is_empty(),
             Record::Fact { revision, .. } => revision.purged && revision.content.is_empty(),
         });
-        assert_eq!(purged.count(), 3, "{case}");
+        assert_eq!(purged.count(), 4, "{case}");
         indexed(&engine);
         for (words, hits) in [("needle", 0), ("stays", 1)] {
             let (query, order) = (words.into(), SearchOrder::Newest);

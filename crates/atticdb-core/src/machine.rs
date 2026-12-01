@@ -229,9 +229,11 @@ impl Machine {
             .lsn
             .checked_add(1)
             .ok_or_else(|| EngineError::rejected(ErrorKind::ResourceExhausted("lsn")))?;
+        // Session slots keep a purged bit above every LSN.
         let last_lsn = self
             .lsn
             .checked_add(count as u64)
+            .filter(|&lsn| lsn < crate::session::PURGED)
             .ok_or_else(|| EngineError::rejected(ErrorKind::ResourceExhausted("lsn")))?;
         let txn = self
             .txn
@@ -398,7 +400,7 @@ impl Machine {
                     }
                     state.index.reserve(&key, 1)?;
                 }
-                state.index.publish(&key, turn.seq, record.lsn)?;
+                state.index.publish(&key, turn.seq, record.lsn, turn.purged)?;
                 state.dirty.insert((key, address(turn.seq).0));
                 if let Some(id) = turn.idem_key.filter(|_| replay) {
                     // Digests cover version 1 bytes, as the engine hashed them before compressing.
@@ -856,7 +858,7 @@ mod tests {
         initial.tenants.insert("t", 1, 1, 10_000).unwrap();
         let published = Key(1, "a".into(), "published".into());
         initial.index.reserve(&published, 1).unwrap();
-        initial.index.publish(&published, 1, 2).unwrap();
+        initial.index.publish(&published, 1, 2, false).unwrap();
         initial.dirty.insert((published.clone(), 0));
         initial.published_lsn = 2;
         initial.txn = 1;
