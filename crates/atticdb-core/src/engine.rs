@@ -728,7 +728,10 @@ impl Engine {
                 checkpoint::load(io.as_ref(), &dir, &opts)
             }
             Ok(Some(_)) => {
-                eprintln!("atticdb: a purge was interrupted, replaying the whole tape");
+                // Under purge's own lock, the running marker is that purge's. It says so itself.
+                if !(maintenance && opts.tape.held_lock.is_some()) {
+                    eprintln!("atticdb: a purge was interrupted, replaying the whole tape");
+                }
                 State::new(&opts)
             }
             Err(error) => {

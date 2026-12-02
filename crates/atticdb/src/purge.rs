@@ -42,7 +42,19 @@ fn try_run(data_dir: Option<&Path>, dry_run: bool, yes: bool) -> Result<u8, (u8,
     if !dir.join("MANIFEST").is_file() {
         return Err((1, format!("{} holds no store", dir.display())));
     }
-    if home && !dry_run {
+    if dry_run {
+        // Opening repairs a store, so the plan runs on a copy, as verify and dump do. The
+        // original stays locked and is only read.
+        return Ok(crate::ops::on_locked_copy(&dir, None, true, |copy| {
+            let (io, clock) = (Arc::new(StdIo::new()), Arc::new(SystemClock));
+            let purge = Purge::plan(io, clock, copy, options);
+            let purge = purge.map_err(|error| format!("cannot plan the purge: {error}"))?;
+            println!("{}", planned(purge.summary()));
+            println!("Dry run: nothing changed.");
+            Ok(())
+        }));
+    }
+    if home {
         if !yes {
             if !crate::setup::terminal() {
                 eprintln!("{NEEDS_TERMINAL}");
@@ -78,10 +90,6 @@ fn try_run(data_dir: Option<&Path>, dry_run: bool, yes: bool) -> Result<u8, (u8,
     })?;
     let plan = purge.summary().clone();
     println!("{}", planned(&plan));
-    if dry_run {
-        println!("Dry run: nothing changed.");
-        return Ok(0);
-    }
     let done = purge.run().map_err(|error| match error.kind {
         ErrorKind::Storage(Error::DiskFull) => (
             1,

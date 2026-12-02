@@ -304,13 +304,8 @@ fn a_forget_leaves_the_bytes_and_purge_erases_them_from_every_file() {
     // The checkpoint holding the retry digest, under a name no chain lists.
     std::fs::copy(checkpoint, data.join("ckpt-999999.zdb")).unwrap();
 
-    let mut command = bare();
-    let args = ["purge", "--data-dir", data.to_str().unwrap()];
-    command.args(args).current_dir(&dir.0).env("HOME", dir.0.join("h"));
-    let out = command.stdin(Stdio::null()).output().unwrap();
-    let (stdout, stderr) =
-        (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
+    let (code, stdout, stderr) = purge(&dir, &data, &[]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
     assert!(stdout.starts_with("purge: 5 forgotten records in 1 of "), "{stdout}");
     assert!(stdout.contains("purged 5 records in 1 segment. Checkpoint rebuilt."), "{stdout}");
     assert_eq!(found("purged"), Vec::<&str>::new(), "nothing forgotten is left in any file");
@@ -318,6 +313,78 @@ fn a_forget_leaves_the_bytes_and_purge_erases_them_from_every_file() {
     let engine = Engine::open(&data, options(CompressionMode::On)).unwrap();
     let window = engine.window(&scope, atticdb_core::WindowQuery::Last(10)).unwrap();
     assert!(window.iter().all(|turn| turn.redacted && turn.purged), "{window:?}");
+}
+
+/// Runs `atticdb purge --data-dir <data>` with `extra` flags. Returns the exit code, stdout
+/// and stderr.
+fn purge(dir: &Dir, data: &std::path::Path, extra: &[&str]) -> (Option<i32>, String, String) {
+    let mut command = bare();
+    command.args(["purge", "--data-dir", data.to_str().unwrap()]).args(extra);
+    let out = command.current_dir(&dir.0).env("HOME", dir.0.join("h")).stdin(Stdio::null());
+    let out = out.output().unwrap();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (out.status.code(), text(&out.stdout), text(&out.stderr))
+}
+
+/// Every file of `data`: its bytes and its modification time.
+type Files = std::collections::BTreeMap<String, (Vec<u8>, std::time::SystemTime)>;
+
+fn files_of(data: &std::path::Path) -> Files {
+    let entries = std::fs::read_dir(data).unwrap().map(Result::unwrap);
+    let read = |e: std::fs::DirEntry| {
+        let modified = e.metadata().unwrap().modified().unwrap();
+        (e.file_name().into_string().unwrap(), (std::fs::read(e.path()).unwrap(), modified))
+    };
+    entries.map(read).collect()
+}
+
+/// A dry run plans on a copy, as verify and dump read one, so it changes no file of the
+/// store, not even a time: on a clean store, with a stray checkpoint, and after a cut below
+/// the last purge. A real run warns of nothing on stderr.
+#[test]
+fn a_purge_dry_run_changes_no_file_and_a_clean_run_warns_of_nothing() {
+    use atticdb_core::{forget::Selector, Engine, EngineOptions, NewTurn, Role, Scope};
+    let dir = Dir::new();
+    let data = dir.0.join("data");
+    let mut options = EngineOptions::default();
+    options.tape.segment_size = 1 << 20;
+    let scope = Scope { tenant: "a".into(), agent: "a".into(), session: "s".into() };
+    let said = |text: &str| NewTurn { role: Role::User, content: text.into(), meta: vec![] };
+    let engine = Engine::open(&data, options).unwrap();
+    for text in ["one", "two", "three"] {
+        engine.append(&scope, vec![said(text)], None).unwrap();
+    }
+    let gone = engine.append(&scope, vec![said("gone")], None).unwrap();
+    engine.forget("a", Selector::Lsns(vec![gone.first_lsn]), None, None).unwrap();
+    engine.checkpoint().unwrap();
+    drop(engine);
+    let dry_run = |case: &str| {
+        let before = files_of(&data);
+        let (code, stdout, stderr) = purge(&dir, &data, &["--dry-run"]);
+        assert_eq!(code, Some(0), "{case}: {stdout}{stderr}");
+        assert!(stdout.ends_with("Dry run: nothing changed.\n"), "{case}: {stdout}");
+        assert!(files_of(&data) == before, "{case}: a dry run changed the store");
+        let copies = std::fs::read_dir(&dir.0).unwrap().map(|e| e.unwrap().file_name());
+        let copies = copies.filter(|name| name.to_string_lossy().contains(".verify-"));
+        assert_eq!(copies.count(), 0, "{case}: the copy is gone");
+        stdout
+    };
+    let plan = dry_run("clean");
+    assert!(plan.starts_with("purge: 1 forgotten record in 1 of "), "{plan}");
+    let checkpoint = std::fs::read_dir(&data)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("ckpt-"));
+    std::fs::copy(checkpoint.unwrap(), data.join("ckpt-999999.zdb")).unwrap();
+    dry_run("a stray checkpoint");
+
+    let (code, stdout, stderr) = purge(&dir, &data, &[]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains("purged 1 record in 1 segment."), "{stdout}");
+    assert_eq!(stderr, "", "a clean run warns of nothing");
+    // The cut drops the forget, which the last purge covered. Open would void `done_through`.
+    atticdb_tape::Tape::recover_truncate_at(&data, gone.first_lsn).unwrap();
+    dry_run("a cut below done_through");
 }
 
 /// The segment size a home's store gets. New homes get 16 MiB. A store keeps the size it was
