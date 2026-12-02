@@ -96,6 +96,10 @@ pub struct Grant {
 
 const FIELDS: &str = "tenant, name, token, agent, read and write";
 
+/// Patterns per grant, `read` and `write` together. A scoped search checks each session and
+/// fact key against them, so this bounds its cost.
+pub const MAX_PATTERNS: usize = 256;
+
 impl Grant {
     /// The grant of 1 `scoped_tokens` entry, from its fields less `tenant` and `token`.
     pub fn parse(mut fields: Map<String, Value>) -> Result<Self, String> {
@@ -115,8 +119,15 @@ impl Grant {
         if let Some(field) = fields.keys().next() {
             return Err(format!("unknown field {field:?}, expected {FIELDS}"));
         }
-        if [&read.keys, &read.sessions, &write.keys, &write.sessions].iter().all(|p| p.is_empty()) {
+        let lists = [&read.keys, &read.sessions, &write.keys, &write.sessions];
+        let count: usize = lists.iter().map(|patterns| patterns.len()).sum();
+        if count == 0 {
             return Err("a scoped token needs at least 1 read or write pattern".into());
+        }
+        if count > MAX_PATTERNS {
+            return Err(format!(
+                "{name} has {count} patterns, at most {MAX_PATTERNS} in read and write together"
+            ));
         }
         let mut read = read;
         read.keys.extend(write.keys.iter().cloned());
@@ -393,10 +404,17 @@ mod tests {
             (json!({"name": "a", "write": {"keys": ["a*b"]}}), "pattern"),
             (json!({"name": "a", "agent": "", "write": {"keys": ["*"]}}), "agent"),
             (json!({"name": "a", "role": "member", "write": {"keys": ["*"]}}), "unknown field"),
+            (
+                json!({"name": "a", "read": {"keys": vec!["k/*"; 200], "sessions": ["s"]},
+                       "write": {"keys": vec!["w"; 56]}}),
+                "a has 257 patterns, at most 256",
+            ),
         ];
         for (value, named) in cases {
             let error = grant(value.clone()).unwrap_err();
             assert!(error.contains(named), "{value}: {error}");
         }
+        let most = json!({"name": "a", "read": {"keys": vec!["k"; 255]}, "write": {"keys": ["w"]}});
+        assert!(grant(most).is_ok(), "256 patterns load");
     }
 }

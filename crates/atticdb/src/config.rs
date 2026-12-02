@@ -470,6 +470,14 @@ mod tests {
             (format!("[{}]", entry("acme", "alice", "short")), "32 to 1024 bytes"),
             (r#"[{"name": "alice"}]"#.to_owned(), "tenant"),
             (r#"{"alice": 1}"#.to_owned(), "scoped_tokens must be an array"),
+            (
+                format!(
+                    r#"[{{"tenant": "acme", "name": "alice", "token": "{alice}",
+                         "read": {{"keys": {keys}}}, "write": {{"sessions": ["s"]}}}}]"#,
+                    keys = serde_json::to_string(&vec!["k"; 256]).unwrap()
+                ),
+                "scoped_tokens[0]: alice has 257 patterns, at most 256",
+            ),
         ];
         for (scoped, named) in cases {
             let error = parse(&scoped).unwrap_err();

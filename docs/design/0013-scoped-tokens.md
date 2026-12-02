@@ -48,7 +48,7 @@ A new top-level `scoped_tokens` list in `atticdb.json`, beside `tenants`. Each e
 
 - **Patterns:** `*` is everything. `foo/*` is every name starting with `foo/`. Anything else is 1 exact name. A `*` anywhere but the end is refused at load.
 - **A token reads what it may write.** The read set is `read` plus `write`. So the sandbox above needs no `read`.
-- An entry with no pattern at all is refused at load. So is an unknown field.
+- An entry with no pattern at all is refused at load. So is an unknown field, or more than 256 patterns in `read` and `write` together. A scoped search checks every session and fact key against them, so the cap bounds its cost.
 - Sessions are matched by session name, for every agent. Turns have no member owner.
 
 ### Roles

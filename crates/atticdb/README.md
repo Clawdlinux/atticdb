@@ -588,7 +588,7 @@ Add them to the config under `scoped_tokens`, beside `tenants`, then restart `se
 
 - `tenant` names an entry of `tenants`. `name` is 1 to 255 bytes, unique per tenant, and shows in 403s and log lines. `token` follows the tenant token rules and is unique across the file.
 - `keys` match fact keys, `sessions` match session names for every agent. `*` is everything, `foo/*` every name starting with `foo/`, and anything else 1 exact name.
-- A token reads what it may write, plus `read`. An entry needs at least 1 pattern.
+- A token reads what it may write, plus `read`. An entry needs at least 1 pattern and holds at most 256, `read` and `write` together.
 - `agent`, when set, is the only agent it writes as. An empty agent in a body becomes this one, and another gets 403. On `/mcp` it replaces `clientInfo.name`.
 - Without `scoped_tokens`, nothing changes. Tenant tokens keep full access.
 
