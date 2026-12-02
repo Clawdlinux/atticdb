@@ -387,6 +387,29 @@ fn a_purge_dry_run_changes_no_file_and_a_clean_run_warns_of_nothing() {
     dry_run("a cut below done_through");
 }
 
+/// Purge can't stop the home's server on Windows. So it asks nothing, says to stop the server
+/// first, and exits 75 with the store unchanged.
+#[cfg(windows)]
+#[test]
+fn on_windows_a_home_purge_says_to_stop_the_server_first() {
+    let dir = Dir::new();
+    let (home, data) = (dir.0.join("home"), dir.0.join("home").join("data"));
+    std::fs::create_dir_all(&data).unwrap();
+    let mut options = atticdb_core::EngineOptions::default();
+    options.tape.segment_size = 1 << 20;
+    // An open engine holds `LOCK`, as the home's server does.
+    let engine = atticdb_core::Engine::open(&data, options).unwrap();
+    let mut command = bare();
+    command.arg("purge").current_dir(&dir.0).env("HOME", dir.0.join("h"));
+    let out = command.env("ATTICDB_HOME", &home).stdin(Stdio::null()).output().unwrap();
+    let (stdout, stderr) =
+        (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(75), "{stdout}{stderr}");
+    assert!(!stdout.contains("[y/N]"), "no question: {stdout}");
+    assert!(stderr.contains("end atticdb.exe in Task Manager"), "{stderr}");
+    drop(engine);
+}
+
 /// The segment size a home's store gets. New homes get 16 MiB. A store keeps the size it was
 /// made with, whatever the config says later.
 #[cfg(unix)]
