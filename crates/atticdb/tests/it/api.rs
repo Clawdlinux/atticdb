@@ -942,25 +942,50 @@ fn health_tracks_engine_state() {
 
 /// A child forked by another test thread holds a copy of every descriptor until it execs. So
 /// an old listener can outlive `shutdown` and answer the reopen's probe (#219). Here a child
-/// holds a copy as its stdin for 1 s, and `serve` must wait it out. The test checks the copy
-/// still answers right before `serve`, and that the child is gone once `serve` returns. So it
-/// can't pass without the wait.
+/// holds a copy as its stdin until the test kills it, and `serve` must wait it out. The test
+/// takes 2 of `serve`'s probes on its own copy, so `serve` saw the copy live and probed again.
+/// `install_unix` refuses a live socket, so `serve` can't succeed before the kill without the
+/// wait. The test never asks if the child is reaped: a dying child closes its copy before
+/// `waitpid` sees it exit.
 #[test]
 fn serve_waits_out_a_copy_of_the_old_listener() {
+    use std::io::ErrorKind::WouldBlock;
+    use std::time::{Duration, Instant};
     let dir = Dir::new();
     let path = dir.0.join("a");
     let engine = sim_engine(&SimDisk::new(6), |_| {});
     let (listener, _) = atticdb::listen::install_unix(&path, None, "0123456789abcdef").unwrap();
     let copy = std::os::fd::OwnedFd::from(listener.try_clone().unwrap());
-    let mut child =
-        support::command("sleep").arg("1").stdin(std::process::Stdio::from(copy)).spawn().unwrap();
-    drop(listener);
-    assert!(std::os::unix::net::UnixStream::connect(&path).is_ok(), "the copy should answer");
-    let running = serve(engine, &dir, MAX_CONNECTIONS);
-    assert!(child.try_wait().unwrap().is_some(), "serve returned while the copy listened");
-    assert_eq!(running.vias[1].call(None, None, "GET", "/healthz", None).0, 200);
-    running.server.shutdown();
-    assert!(child.wait().unwrap().success());
+    let child = support::Process::start(
+        support::command("sleep").arg("60").stdin(std::process::Stdio::from(copy)),
+    );
+    listener.set_nonblocking(true).unwrap();
+    std::thread::scope(|scope| {
+        // Owned here, so a failed assertion kills the child and frees `serve` before the join.
+        let mut child = child;
+        let serving = scope.spawn(|| serve(engine, &dir, MAX_CONNECTIONS));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut probes = 0;
+        while probes < 2 {
+            assert!(!serving.is_finished(), "serve returned while the copy listened");
+            match listener.accept() {
+                Ok(_) => probes += 1,
+                Err(error) if error.kind() == WouldBlock => {
+                    assert!(Instant::now() < deadline, "serve never probed the copy");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("accept: {error}"),
+            }
+        }
+        drop(listener);
+        assert!(std::os::unix::net::UnixStream::connect(&path).is_ok(), "the copy should answer");
+        assert!(!serving.is_finished(), "serve returned while the copy listened");
+        child.child.kill().unwrap();
+        child.child.wait().unwrap();
+        let running = serving.join().unwrap();
+        assert_eq!(running.vias[1].call(None, None, "GET", "/healthz", None).0, 200);
+        running.server.shutdown();
+    });
 }
 
 /// Once a lost `LOCK` stops the server, an open keep-alive connection is closed at once. A
