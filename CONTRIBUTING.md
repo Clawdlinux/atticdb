@@ -59,6 +59,7 @@ python3 -m pip install -r clients/python/requirements-test.txt
 cargo test -p atticdb --release --features fault-inject --test it -- --include-ignored
 cargo build -p atticdb --release --features fault-inject
 ATTICDB_BIN=target/release/atticdb python3 -m pytest clients/python/tests
+ATTICDB_BIN=target/release/atticdb python3 -m pytest tests/compat
 python3 -m pytest research/ctxcache/tests
 ATTICDB_BIN="$PWD/target/release/atticdb" python3 -m pytest research/locomo_retrieval/tests
 ATTICDB_BIN=target/release/atticdb python3 -m pytest research/setup_eval/tests
