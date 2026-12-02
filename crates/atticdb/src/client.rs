@@ -41,6 +41,13 @@ const CONFLICT: &str = "conflict: this fact changed, or you haven't read it in t
     fact_set again.";
 /// Most fact keys a guarded client remembers an LSN for (D120).
 const SEEN_CAP: usize = 10_000;
+/// Why a write with an `op_id` was refused: the op_id already saved other content (D129).
+const OP_ID_REUSED: &str = "not_committed: this op_id already saved different content. \
+    Nothing was written. Use a new op_id for a new write.";
+/// Most bytes in an `op_id`, as in a raw `idem_key`.
+const OP_ID_MAX: usize = 128;
+/// Ends a receipt's text when the server returned an earlier write's receipt.
+const DEDUPLICATED: &str = " (deduplicated: it was already saved)";
 /// What `atticdb forget` prints after its receipt line. Its usage says it too.
 const FORGET_HIDES: &str =
     "Content is hidden from normal AtticDB reads. It stays on disk until you run atticdb purge.";
@@ -694,19 +701,46 @@ impl Client {
                 meta @ Value::Object(_) => turn["meta"] = meta.clone(),
                 _ => return Err("meta must be an object".to_owned()),
             }
-            Ok((session_arg(args)?, turn))
+            Ok((session_arg(args)?, turn, self.op_key("memory_append", args)?))
         })();
-        let (session, mut turn) = match turn {
+        let (session, mut turn, op_key) = match turn {
             Ok(turn) => turn,
             Err(message) => return tool_error(message),
         };
         let hidden = redact(&mut turn);
         let session = session.unwrap_or_else(|| self.session.clone());
         let body = json!({"agent": self.agent, "session": session, "turns": [turn]});
-        reported(self.write("/v1/append", body), hidden)
+        reported(self.write_checked("/v1/append", body, op_key).0, hidden)
+    }
+
+    /// The retry key for the `op_id` in `args`, or `None` without one. An empty `op_id` is
+    /// none, as a model may fill an optional field with "".
+    ///
+    /// The key is BLAKE3 over this client's agent, `tool` and the op_id, as 64 hex digits. The
+    /// engine scopes retry keys by tenant and by session or fact key, not by agent. So the
+    /// agent in the hash keeps 2 agents apart. A random key has 32 hex digits, so they never meet.
+    fn op_key(&self, tool: &str, args: &Value) -> Result<Option<String>, String> {
+        let Some(op_id) = string(args, "op_id")?.filter(|op_id| !op_id.is_empty()) else {
+            return Ok(None);
+        };
+        if op_id.len() > OP_ID_MAX {
+            return Err(format!("op_id must be at most {OP_ID_MAX} bytes"));
+        }
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"atticdb op_id v1");
+        for part in [self.agent.as_str(), tool, &op_id] {
+            hash.update(&(part.len() as u64).to_le_bytes());
+            hash.update(part.as_bytes());
+        }
+        Ok(Some(hash.finalize().to_hex().to_string()))
     }
 
     fn fact_set(&mut self, args: &Value) -> Value {
+        self.set_fact(args, "fact_set")
+    }
+
+    /// `fact_set`, with the op_id key scoped to `tool`.
+    fn set_fact(&mut self, args: &Value, tool: &str) -> Value {
         let body = (|| {
             let key = string(args, "key")?.ok_or("key is required")?;
             let mut body = json!({"key": key, "agent": self.agent});
@@ -721,18 +755,20 @@ impl Client {
                 meta @ Value::Object(_) if !delete => body["meta"] = meta.clone(),
                 _ => return Err("meta must be an object, and only with content".into()),
             }
-            Ok((key, body, delete))
+            Ok((key, body, delete, self.op_key(tool, args)?))
         })();
-        let (key, mut body, delete) = match body {
+        let (key, mut body, delete, op_key) = match body {
             Ok(body) => body,
             Err(message) => return tool_error(message),
         };
+        // The engine looks up the retry key before it checks if_lsn. So a retry of a committed
+        // write gets its receipt, even when the key changed since.
         if let Some(seen) = &self.seen {
             body["if_lsn"] = json!(seen.get(&key));
         }
         let hidden = if delete { Counts::new() } else { redact(&mut body) };
         let target = if delete { "/v1/facts/delete" } else { "/v1/facts/put" };
-        let (result, conflict) = self.write_checked(target, body);
+        let (result, conflict) = self.write_checked(target, body, op_key);
         if conflict {
             return self.conflict(&key);
         }
@@ -851,7 +887,8 @@ impl Client {
                 json!({"unchanged": true, "key": key, "lsn": fact["lsn"], "blake3": blake3});
             return answer(format!("unchanged {key}"), structured);
         }
-        let mut result = self.fact_set(&json!({"key": key, "content": about, "meta": meta}));
+        let args = json!({"key": key, "content": about, "meta": meta, "op_id": args["op_id"]});
+        let mut result = self.set_fact(&args, "file_ref");
         if let Some(structured) = result["structuredContent"].as_object_mut() {
             structured.insert("key".into(), json!(key));
             structured.insert("blake3".into(), json!(blake3));
@@ -969,12 +1006,20 @@ impl Client {
 
     /// Posts a write under one new retry key, judged by the outcome rule across attempts.
     fn write(&mut self, target: &str, body: Value) -> Value {
-        self.write_checked(target, body).0
+        self.write_checked(target, body, None).0
     }
 
     /// [`Client::write`], and whether the write was refused as a `conflict` with its `if_lsn`.
-    fn write_checked(&mut self, target: &str, mut body: Value) -> (Value, bool) {
-        match crate::random_hex(16) {
+    /// `op_key` from [`Client::op_key`] replaces the random retry key, so a later call can
+    /// retry this one.
+    fn write_checked(
+        &mut self,
+        target: &str,
+        mut body: Value,
+        op_key: Option<String>,
+    ) -> (Value, bool) {
+        let op_id = op_key.is_some();
+        match op_key.map_or_else(|| crate::random_hex(16), Ok) {
             Ok(key) => body["idem_key"] = json!(key),
             Err(error) => return (tool_error(crate::platform::no_random(error)), false),
         }
@@ -995,12 +1040,18 @@ impl Client {
                     let message = reply["message"].as_str().unwrap_or("capture is paused");
                     Ok(tool_error(format!("paused: {message}")))
                 }
+                // Only an op_id can bring 1 key with 2 payloads: the engine refuses the second.
+                (Some(Outcome::NotCommitted), Ok(reply))
+                    if op_id && reply["error"] == "idempotency_conflict" =>
+                {
+                    Ok(tool_error(OP_ID_REUSED.into()))
+                }
                 (Some(outcome), reply) => {
                     let refused = reply.is_ok_and(|reply| reply["error"] == "conflict");
                     conflict = outcome == Outcome::NotCommitted && refused;
-                    Ok(failed(outcome, &detail))
+                    Ok(failed(outcome, &detail, op_id))
                 }
-                (None, _) => Err(failed(merge.finish(), &detail)),
+                (None, _) => Err(failed(merge.finish(), &detail, op_id)),
             }
         });
         (result, conflict)
@@ -1273,10 +1324,14 @@ fn committed(reply: &Value, target: &str) -> Value {
         structured["changed"] = json!(reply["changed"] != false);
         structured["paused"] = reply["paused"].clone();
     }
-    let text = match number {
+    let mut text = match number {
         Value::Null => "committed, receipt unavailable".into(),
         number => format!("committed {name}={number}"),
     };
+    // Some hosts show the model only the text.
+    if reply["deduplicated"] == true {
+        text += DEDUPLICATED;
+    }
     answer(text, structured)
 }
 
@@ -1371,11 +1426,17 @@ fn hits(reply: &Value) -> Value {
     answer(text.join("\n"), json!({"hits": hits, "next": reply["next"]}))
 }
 
-fn failed(outcome: Outcome, detail: &str) -> Value {
+/// The error for a write that didn't commit. With `op_id`, an unknown outcome says that a
+/// retry with the same op_id is safe.
+fn failed(outcome: Outcome, detail: &str, op_id: bool) -> Value {
     tool_error(match outcome {
         Outcome::NotCommitted => {
             format!("not_committed: nothing was written ({detail}); calling again is safe")
         }
+        _ if op_id => format!(
+            "unknown: the write may be saved. Call again with the same op_id: it saves at most \
+             once ({detail})"
+        ),
         _ => format!(
             "unknown: the write may be saved, and repeating the call may duplicate it ({detail})"
         ),

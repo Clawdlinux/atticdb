@@ -386,12 +386,19 @@ fn tools() -> Value {
     list
 }
 
+/// The last sentence of each write tool's description (D129).
+const OP_ID: &str =
+    "Use a new op_id, such as a UUID, for each new write. Pass the same op_id only when you \
+     retry after a timeout, so the write isn't saved twice.";
+
 fn tool_schemas() -> Value {
+    let op_id = json!({"type": "string", "maxLength": 128, "description": "A new unique id, such as a \
+        UUID, for each new write. Reuse it only to retry the same call."});
     json!({"tools": [
         {
             "name": "memory_append",
-            "description": "Save one note: what changed and why, with its evidence. Returns its \
-                sequence number.",
+            "description": format!("Save one note: what changed and why, with its evidence. \
+                Returns its sequence number. {OP_ID}"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -400,6 +407,7 @@ fn tool_schemas() -> Value {
                              "default": "assistant"},
                     "session": {"type": "string"},
                     "meta": {"type": "object"},
+                    "op_id": op_id,
                 },
                 "required": ["content"],
             },
@@ -418,14 +426,14 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "fact_set",
-            "description": "Save a rule or fact under a path-like key, for example \
+            "description": format!("Save a rule or fact under a path-like key, for example \
                 repo/payments/api/retry-rule. Put the reason and its evidence in the content. \
                 For example: Retry 3 times, not 5: 5 retries hit the gateway's 10/min limit \
                 (PAY-310). It replaces the key's current value, so a \
                 correction supersedes the old rule. Pass delete: true to remove the key. Every \
                 agent using this memory shares the same keys. If the key changed since you last \
                 read it, or you haven't read it yet, nothing is written. You get its current \
-                value: merge and set again.",
+                value: merge and set again. {OP_ID}"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -433,6 +441,7 @@ fn tool_schemas() -> Value {
                     "content": {"type": "string"},
                     "delete": {"type": "boolean"},
                     "meta": {"type": "object"},
+                    "op_id": op_id,
                 },
                 "required": ["key"],
             },
@@ -488,14 +497,16 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "file_ref",
-            "description": "Save a reference to a local file: an image, recording, document or \
-                any other file. AtticDB keeps the path, size, hash and your 1-line about, not \
-                the bytes. Saving the same path again after an edit adds a version.",
+            "description": format!("Save a reference to a local file: an image, recording, \
+                document or any other file. AtticDB keeps the path, size, hash and your 1-line \
+                about, not the bytes. Saving the same path again after an edit adds a version. \
+                {OP_ID}"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string"},
                     "about": {"type": "string"},
+                    "op_id": op_id,
                 },
                 "required": ["path", "about"],
             },
