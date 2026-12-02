@@ -145,6 +145,41 @@ fn semantic_hybrid_ranks_only_what_the_view_sees() {
     assert_eq!(owner.len(), 5, "the owner sees the hidden records: {owner:?}");
 }
 
+/// A husk takes no rank for a scoped view, even when a saved vector file still holds its
+/// vector: the word index keeps no owner for a record without text, and the walk never reads
+/// its text. Husked without a forget, the strictest case.
+#[test]
+fn semantic_hybrid_skips_husks_for_a_view() {
+    let model = TestEmbedder::new("test-1");
+    let disk = Arc::new(SimDisk::new(90));
+    let engine = open(disk.clone(), with_model(&model));
+    let at = |engine: &Engine, session: &str, text: &str| {
+        let turn = NewTurn { role: Role::User, content: text.into(), meta: vec![] };
+        engine.append(&scope(session), vec![turn], None).unwrap().first_lsn
+    };
+    let mut husked = vec![at(&engine, "secret", "acquisition")];
+    say(&engine, "secret", "acquisition");
+    husked.push(at(&engine, "mine", "acquisition deal"));
+    say(&engine, "mine", "zebra");
+    say(&engine, "mine", "acquisition merger");
+    embedded(&engine);
+    drop(engine);
+    crate::support::husk(&disk, &husked);
+    let engine = open(disk.clone(), with_model(&model));
+    embedded(&engine);
+    indexed(&engine);
+    let m = engine.metrics().unwrap();
+    let loaded = (m.vector_index_rebuilt, m.vector_index_records);
+    assert_eq!(loaded, (None, 5), "the saved file loads with the husks' vectors");
+    let view = Only("mine");
+    let want = ["acquisition merger", "zebra"];
+    let probe = search_in(&engine, "zebra acquisition", SearchOrder::Hybrid, &view);
+    assert_eq!(probe, want, "no husk weighs a word or takes a vector rank");
+    assert_eq!(search_in(&engine, "zebra merger", SearchOrder::Hybrid, &view), want);
+    let owner = search(&engine, "acquisition deal", SearchOrder::Hybrid);
+    assert!(!owner.iter().any(|hit| hit.contains("deal")), "a husk never shows: {owner:?}");
+}
+
 fn read_file(io: &dyn Io, path: &Path) -> Vec<u8> {
     let file = io.open(path).unwrap();
     let mut bytes = vec![0; io.len(file).unwrap() as usize];

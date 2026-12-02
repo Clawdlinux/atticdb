@@ -958,6 +958,52 @@ fn ranked_search_weighs_words_by_what_the_view_sees() {
     }
 }
 
+/// Purged records stay hidden from a scoped view, and its word weights skip them. A husk has
+/// no text, so the word index holds no owner for it. Husked without a forget, the strictest
+/// case: a purge only husks forgotten records.
+#[test]
+fn scoped_search_skips_husks_and_their_words() {
+    for walk in WALKS {
+        let disk = Arc::new(SimDisk::new(79));
+        let opts = || EngineOptions { search_walk_first: walk, ..options() };
+        let engine = open(disk.clone(), opts());
+        let mut husked = vec![say_at(&engine, "secret", "acquisition")];
+        say(&engine, &scope("secret"), "acquisition");
+        let fact = NewFact {
+            key: "acquisition".into(),
+            content: "acquisition".into(),
+            meta: vec![],
+            agent: "a".into(),
+        };
+        husked.push(engine.fact_put("tenant", fact, None, None).unwrap().lsn);
+        husked.push(say_at(&engine, "mine", "acquisition deal"));
+        say(&engine, &scope("mine"), "zebra");
+        say(&engine, &scope("mine"), "acquisition merger");
+        drop(engine);
+        crate::support::husk(&disk, &husked);
+        let engine = open(disk.clone(), opts());
+        indexed(&engine);
+        let view = Only("mine");
+        // The husk in `mine` would make `acquisition` the commoner word, and `zebra` first.
+        let want = ["mine:acquisition merger", "mine:zebra"];
+        assert_eq!(ranked_in(&engine, "tenant", r("zebra acquisition"), &view), want, "{walk}");
+        assert_eq!(ranked_in(&engine, "tenant", r("zebra merger"), &view), want, "{walk}");
+        let page = engine.search_in("tenant", q("acquisition"), &view).unwrap();
+        assert_eq!(page.hits.len(), 1, "walk {walk}: only the live turn: {:?}", page.hits);
+        let page = engine.records_in("tenant", rq(), &view).unwrap();
+        let lines: Vec<String> = page.records.iter().map(line).collect();
+        assert_eq!(lines.len(), 3, "walk {walk}: no record of `secret`: {lines:?}");
+        let purged = page.records.iter().filter(|record| match record {
+            Record::Turn { turn, .. } => turn.purged && turn.redacted && turn.content.is_empty(),
+            Record::Fact { .. } => false,
+        });
+        assert_eq!(purged.count(), 1, "walk {walk}: the husk in `mine` is a placeholder");
+        // The owner sees the live `secret` turn, never a husk.
+        let owner = ranked(&engine, "tenant", r("acquisition"));
+        assert_eq!(owner, ["mine:acquisition merger", "secret:acquisition"], "walk {walk}");
+    }
+}
+
 /// A newest-order page that runs out of visits among the index's candidates names a record
 /// it read, never the next candidate. Candidates the view can't see are never read.
 #[test]
