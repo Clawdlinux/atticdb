@@ -234,7 +234,16 @@ fn tool_calls_over_stdio() {
     for (i, tool) in [(0, "memory_append"), (2, "fact_set"), (6, "file_ref")] {
         assert!(described(i).ends_with(OP_ID_SENTENCE), "{tool}: {}", described(i));
         let op_id = &tools[i]["inputSchema"]["properties"]["op_id"];
-        assert_eq!(op_id, &json!({"type": "string", "maxLength": 128}), "{tool}");
+        assert_eq!(
+            (&op_id["type"], &op_id["maxLength"]),
+            (&json!("string"), &json!(128)),
+            "{tool}"
+        );
+        let hint = op_id["description"].as_str().unwrap_or_default();
+        assert!(
+            hint.contains("new unique id") && hint.contains("Reuse it only to retry"),
+            "{tool}"
+        );
     }
     let (set, get, list) =
         (&tools[2]["inputSchema"], &tools[3]["inputSchema"], &tools[4]["inputSchema"]);
@@ -1036,8 +1045,8 @@ fn file_ref_after_another_writer_still_saves() {
 /// The end of a receipt's text when the server deduplicated the write.
 const DEDUPLICATED: &str = " (deduplicated: it was already saved)";
 /// The last sentence of each write tool's description.
-const OP_ID_SENTENCE: &str =
-    "Pass the same op_id when you retry after a timeout, so the write isn't saved twice.";
+const OP_ID_SENTENCE: &str = "Use a new op_id, such as a UUID, for each new write. Pass the same \
+    op_id only when you retry after a timeout, so the write isn't saved twice.";
 /// The error for an op_id that already saved different content.
 const OP_ID_REUSED: &str = "not_committed: this op_id already saved different content. Nothing \
     was written. Use a new op_id for a new write.";

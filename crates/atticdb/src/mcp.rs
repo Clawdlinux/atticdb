@@ -388,10 +388,12 @@ fn tools() -> Value {
 
 /// The last sentence of each write tool's description (D129).
 const OP_ID: &str =
-    "Pass the same op_id when you retry after a timeout, so the write isn't saved twice.";
+    "Use a new op_id, such as a UUID, for each new write. Pass the same op_id only when you \
+     retry after a timeout, so the write isn't saved twice.";
 
 fn tool_schemas() -> Value {
-    let op_id = json!({"type": "string", "maxLength": 128});
+    let op_id = json!({"type": "string", "maxLength": 128, "description": "A new unique id, such as a \
+        UUID, for each new write. Reuse it only to retry the same call."});
     json!({"tools": [
         {
             "name": "memory_append",

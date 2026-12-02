@@ -720,6 +720,8 @@ A tool call can time out after its write was saved. A blind retry would then sav
 
 - With an `op_id`, the call's retry key is BLAKE3 over the agent, the tool and the `op_id`, as 64 hex digits. Without one, or with `""`, each call picks a random key, as before.
 - 2 agents never share a key, since the agent is in the hash. 2 tenants never do either, since the server keys retries by tenant.
+- A retry must come from the same agent name. A hosted client that changes its `clientInfo.name` between tries saves a second copy. A scoped token's pinned agent stays the same.
+- Use a new `op_id` for each new write. A reused one with the same content returns the old receipt and writes nothing, even if the key changed since.
 - A repeat of a saved call writes nothing. It returns the first receipt: the same `seq` or `lsn`, and `"deduplicated": true`. The text ends with `(deduplicated: it was already saved)`.
 - This holds after a server restart, while the key is in the dedup window. That is the tenant's last 1,000,000 retry keys by default.
 - A `fact_set` repeat gets its receipt even when the key changed since. The server checks the retry key before `if_lsn`, so there is no conflict and nothing is overwritten.
