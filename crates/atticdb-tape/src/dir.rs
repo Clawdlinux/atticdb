@@ -269,6 +269,8 @@ pub struct DataDir {
     manifest_version: u32,
     /// Shared with a [`HeldLock`] when the caller holds `LOCK` across opens.
     lock: Arc<LockGuard>,
+    /// This directory's turn on a [`HeldLock`], given back on drop.
+    _claim: Option<Claim>,
     first_spare_fill_skipped: bool,
 }
 
@@ -281,10 +283,23 @@ pub(crate) const PURGE_TMP: &str = "purge.tmp";
 /// them would let another process change the tape under its plan (design 0011). So it takes
 /// the lock once, passes it in [`crate::TapeOptions::held_lock`], and drops it when done.
 /// The lock is released when the last clone and every tape opened on it are dropped.
+///
+/// 1 tape or [`crate::Rewriter`] uses it at a time. Another open on it while one is open is
+/// [`Error::Configuration`].
 #[derive(Clone)]
 pub struct HeldLock {
     pub(crate) path: PathBuf,
     guard: Arc<LockGuard>,
+    busy: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// A directory's turn on a [`HeldLock`]. Dropping it frees the lock for the next open.
+struct Claim(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
 }
 
 impl std::fmt::Debug for HeldLock {
@@ -303,7 +318,17 @@ impl HeldLock {
             io.set_len(file, 0)?;
             io.write_at(file, 0, format!("pid={} {holder}\n", std::process::id()).as_bytes())?;
         }
-        Ok(Self { path: path.to_owned(), guard: Arc::new(guard) })
+        let busy = Arc::default();
+        Ok(Self { path: path.to_owned(), guard: Arc::new(guard), busy })
+    }
+
+    /// Takes the lock's turn, or fails while another directory has it.
+    fn claim(&self) -> Result<Claim> {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed};
+        match self.busy.compare_exchange(false, true, Acquire, Relaxed) {
+            Ok(_) => Ok(Claim(self.busy.clone())),
+            Err(_) => Err(Error::Configuration("the held lock is in use by another open".into())),
+        }
     }
 }
 
@@ -432,6 +457,7 @@ impl DataDir {
         held: Option<&HeldLock>,
     ) -> Result<Self> {
         let path = path.to_owned();
+        let claim = held.map(HeldLock::claim).transpose()?;
         let guard = match held {
             Some(held) => held.guard.clone(),
             None => Arc::new(io.try_lock_exclusive(&path.join("LOCK"))?),
@@ -446,6 +472,7 @@ impl DataDir {
             superblock: 0,
             manifest_version: manifest_new,
             lock: guard,
+            _claim: claim,
             first_spare_fill_skipped: false,
         };
         if dir.io.exists(&dir.path.join("MANIFEST"))? {

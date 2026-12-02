@@ -341,7 +341,15 @@ fn a_purge_rewrite_swaps_whole_segments_and_every_crash_image_reopens() {
         Err(Error::DataDirLocked { holder }) => assert!(holder.contains("purge"), "{holder}"),
         other => panic!("a held lock must refuse another open: {:?}", other.map(|(_, r)| r)),
     }
+    // 1 user of the held lock at a time: a tape and a Rewriter never write side by side.
+    let held = TapeOptions { held_lock: Some(lock.clone()), ..opts(512) };
+    let (tape, _) = Tape::open(io.clone(), clock(), "db", held.clone()).unwrap();
+    let busy = |result: atticdb_tape::Result<()>| matches!(result, Err(Error::Configuration(_)));
+    assert!(busy(Rewriter::open(io.clone(), &lock).map(drop)), "a Rewriter beside a tape");
+    assert!(busy(Tape::open(io.clone(), clock(), "db", held).map(drop)), "2 tapes");
+    drop(tape);
     let mut rewriter = Rewriter::open(io.clone(), &lock).unwrap();
+    assert!(busy(Rewriter::open(io.clone(), &lock).map(drop)), "2 Rewriters");
     rewriter.raise_manifest_version(atticdb_tape::MANIFEST_PURGED).unwrap();
     let images = io.capture();
     for (&segment, (planned, _)) in &plan {

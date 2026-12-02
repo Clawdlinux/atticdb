@@ -75,6 +75,32 @@ impl From<NewFactText<'_>> for atticdb_core::NewFact {
     }
 }
 
+/// A `VECTORS` file covering `lsn`, whose record has the header `mark`, with 1 row: a
+/// 1-dimension vector of the record at `row`. Its layout is the vector index's.
+fn vectors_file(lsn: u64, mark: [u64; 4], row: u64) -> Vec<u8> {
+    let mut bytes = b"ATTICVEC".to_vec();
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.push(b'm');
+    bytes.extend_from_slice(&lsn.to_le_bytes());
+    let [kind, txn, time, tenant] = mark;
+    bytes.push(1);
+    bytes.push(kind as u8);
+    bytes.extend_from_slice(&txn.to_le_bytes());
+    bytes.extend_from_slice(&time.to_le_bytes());
+    bytes.extend_from_slice(&(tenant as u32).to_le_bytes());
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    bytes.extend_from_slice(&(tenant as u32).to_le_bytes());
+    bytes.extend_from_slice(&1u64.to_le_bytes());
+    bytes.extend_from_slice(&row.to_le_bytes());
+    bytes.extend_from_slice(&1f32.to_le_bytes());
+    bytes.push(1);
+    let crc = atticdb_tape::crc32c(&bytes);
+    bytes.extend_from_slice(&crc.to_le_bytes());
+    bytes
+}
+
 /// Every file of the closed store at `db`, as raw bytes.
 fn raw(io: &dyn Io) -> Vec<u8> {
     let paths = io.list(Path::new("db")).unwrap();
@@ -152,6 +178,13 @@ fn a_purge_erases_forgotten_content_under_1_lock_and_every_crash_image_opens() {
         let engine = open(io.clone(), options());
         let w = written(&engine);
         drop(engine);
+        // A `VECTORS` current by its header, but with a row for a record the purge husks.
+        let disk = Arc::new(io.inner.clone());
+        let vectors = vectors_file(w.durable, mark(&disk, w.durable), w.keyed.first_lsn);
+        let file = io.create(Path::new("db/VECTORS")).unwrap();
+        io.write_at(file, 0, &vectors).unwrap();
+        io.sync_data(file).unwrap();
+        io.close(file).unwrap();
         let before = raw(io.as_ref());
         assert_eq!(found(&before, &w.gone), w.gone.len(), "{case}: forget leaves the bytes");
 
@@ -205,6 +238,13 @@ fn a_purge_erases_forgotten_content_under_1_lock_and_every_crash_image_opens() {
         assert!(at("rename db/PURGE.tmp db/PURGE") < at("remove db/CHECKPOINT"), "{case}");
         assert!(at("remove db/CHECKPOINT") < at("rename db/MANIFEST.tmp"), "{case}");
         assert!(at("rename db/MANIFEST.tmp") < swap, "{case}");
+        // `VECTORS` goes before the first swap. On POSIX a folder sync makes that durable.
+        let removed = at("remove db/VECTORS");
+        assert!(removed < swap, "{case}");
+        if case == "posix" {
+            assert_eq!(events[removed + 1], "dir-sync db", "{case}");
+        }
+        assert!(!io.exists(Path::new("db/VECTORS")).unwrap(), "{case}");
         assert!(last("rename db/CHECKPOINT.next") < last("rename db/PURGE.tmp"), "{case}");
 
         let open_on = |disk: &SimDisk| {

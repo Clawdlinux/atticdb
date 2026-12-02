@@ -209,7 +209,8 @@ pub struct Purge {
     clock: Arc<dyn Clock>,
     dir: PathBuf,
     opts: EngineOptions,
-    rewriter: Rewriter,
+    /// Taken by [`Purge::run`], which drops it before the rebuild opens on the same lock.
+    rewriter: Option<Rewriter>,
     plan: Plan,
     summary: PurgePlan,
     /// `PURGE` as it was found, `None` when it can't be read.
@@ -263,6 +264,7 @@ impl Purge {
             target,
             interrupted: marker.is_none_or(|marker| marker.is_some_and(|m| m.running)),
         };
+        let rewriter = Some(rewriter);
         Ok(Self { io, clock, dir, opts, rewriter, plan, summary, marker, mark, floor, _lock: lock })
     }
 
@@ -286,6 +288,7 @@ impl Purge {
         let old = self.marker.flatten();
         let (done_through, mark) = old.map_or((0, None), |old| (old.done_through, old.mark));
         let target = self.summary.target;
+        let mut rewriter = self.rewriter.take().ok_or(atticdb_tape::Error::Poisoned)?;
         if !self.plan.is_empty() || self.summary.interrupted {
             if !self.plan.is_empty() {
                 self.room()?;
@@ -296,7 +299,7 @@ impl Purge {
             crate::checkpoint::sweep(io.as_ref(), &dir, &[])?;
             if !self.plan.is_empty() {
                 // Older builds then refuse the store before they read a husk.
-                self.rewriter.raise_manifest_version(MANIFEST_PURGED)?;
+                rewriter.raise_manifest_version(MANIFEST_PURGED)?;
             }
             // A current `VECTORS` holds no vector a forget hides, so it is kept. One with a
             // vector of a record about to be husked goes, whatever its header says. It goes
@@ -315,8 +318,10 @@ impl Purge {
             }
             for (&segment, planned) in &self.plan {
                 self.room()?;
-                self.rewriter.rewrite_segment(segment, planned, husk)?;
+                rewriter.rewrite_segment(segment, planned, husk)?;
             }
+            // The held lock takes 1 open at a time.
+            drop(rewriter);
             // Running, so this open replays the whole tape. It also keeps `VECTORS` only
             // when current, and starts with an empty hot cache.
             let engine = Engine::open_maintenance_with(
@@ -335,7 +340,7 @@ impl Purge {
 
     /// Fails with `DiskFull` unless the floor plus 1 segment is free.
     fn room(&self) -> Result<()> {
-        let needed = self.floor.saturating_add(self.rewriter.segment_size());
+        let needed = self.floor.saturating_add(self.summary.segment_bytes);
         match self.io.available_bytes(&self.dir)? >= needed {
             true => Ok(()),
             false => Err(EngineError::from(atticdb_tape::Error::DiskFull)),
