@@ -1,9 +1,11 @@
 //! Bearer token authentication. The tenant comes only from the matching token.
 
-use crate::config::{Tenant, Token};
+use crate::config::{ScopedToken, Tenant, Token};
 use crate::http::{Head, Response};
+use crate::scope::Access;
 use serde_json::Value;
 use std::fmt;
+use std::sync::Arc;
 
 /// The request header that carries a client's nonce on `GET /healthz`.
 pub const NONCE_HEADER: &str = "X-Atticdb-Nonce";
@@ -12,9 +14,9 @@ pub const NONCE_BYTES: usize = 32;
 /// The `derive_key` context of a token's proof key.
 const PROOF_CONTEXT: &str = "atticdb healthz proof v2";
 
-/// Token hashes for every configured tenant.
+/// Token hashes for every configured tenant and scoped token.
 pub struct Auth {
-    tenants: Vec<(String, blake3::Hash)>,
+    tokens: Vec<(Access, blake3::Hash)>,
     /// Each tenant's [`proof_key`], in config order. Only Windows answers with proofs.
     #[cfg(windows)]
     proof_keys: Vec<[u8; 32]>,
@@ -22,7 +24,7 @@ pub struct Auth {
 
 impl fmt::Debug for Auth {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Auth").field("tenants", &self.tenants.len()).finish()
+        f.debug_struct("Auth").field("tokens", &self.tokens.len()).finish()
     }
 }
 
@@ -31,12 +33,14 @@ impl Auth {
     pub fn new(tenants: &[Tenant]) -> Self {
         #[cfg(windows)]
         let proof_keys = tenants.iter().map(|tenant| proof_key(&tenant.token)).collect();
-        let tenants = tenants
+        let tokens = tenants
             .iter()
-            .map(|tenant| (tenant.name.clone(), blake3::hash(tenant.token.expose().as_bytes())))
+            .map(|tenant| {
+                (Access::owner(&tenant.name), blake3::hash(tenant.token.expose().as_bytes()))
+            })
             .collect();
         Self {
-            tenants,
+            tokens,
             #[cfg(windows)]
             proof_keys,
         }
@@ -56,19 +60,33 @@ impl Auth {
         proofs.map(|hash| Some(hash?.to_hex().to_string())).collect()
     }
 
-    /// Returns the tenant whose token the request presents, or `None` for a missing,
-    /// repeated, malformed or unknown `Authorization` header. The presented token is
-    /// hashed and compared with every tenant's hash in constant time, without early exit.
-    pub fn tenant(&self, head: &Head) -> Option<&str> {
+    /// Adds scoped tokens. Each is hashed once, as tenant tokens are. They prove nothing on
+    /// `/healthz`: discovery checks only the home's tenant token.
+    pub fn with_scoped(mut self, scoped: &[ScopedToken]) -> Self {
+        self.tokens.extend(scoped.iter().map(|scoped| {
+            let access = Access {
+                tenant: scoped.tenant.clone(),
+                grant: Some(Arc::new(scoped.grant.clone())),
+            };
+            (access, blake3::hash(scoped.token.expose().as_bytes()))
+        }));
+        self
+    }
+
+    /// Returns the tenant whose token the request presents, with the token's scope, or
+    /// `None` for a missing, repeated, malformed or unknown `Authorization` header. The
+    /// presented token is hashed and compared with every token's hash in constant time,
+    /// without early exit.
+    pub fn access(&self, head: &Head) -> Option<&Access> {
         let mut values = head.headers("authorization");
         let (Some(value), None) = (values.next(), values.next()) else {
             return None;
         };
         let presented = blake3::hash(bearer(value)?);
         let mut found = None;
-        for (name, hash) in &self.tenants {
+        for (access, hash) in &self.tokens {
             if *hash == presented {
-                found = Some(name.as_str());
+                found = Some(access);
             }
         }
         found

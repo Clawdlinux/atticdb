@@ -1020,7 +1020,7 @@ fn lost_lock_closes_keep_alive_connections() {
     }
     assert_eq!(durable(), before, "nothing was committed");
     let target = "/v1/window?agent=a&session=s&last=10";
-    let window = atticdb::api::window(&engine, "a", target);
+    let window = atticdb::api::window(&engine, &atticdb::scope::Access::owner("a"), target);
     let window: Value = serde_json::from_slice(&window.body).unwrap();
     assert_eq!(window["turns"], json!([]), "{window}");
     waiter.join().unwrap().shutdown();

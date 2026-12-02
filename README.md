@@ -151,7 +151,7 @@ AtticDB saves facts under keys that work like folder paths. Use these top-level 
 | `user/<topic>` | Your preferences and style | Yes, in every repo |
 | `repo/<repo>/<area>/<topic>` | This project's rules and decisions | Yes, in that repo |
 | `agent/<agent>/<topic>` | Notes for 1 app only | Not yet |
-| `team/<team>/` | Reserved for sync later | Don't write here yet |
+| `team/<topic>` | A team's shared rules, in a [team tenant](docs/memory-tree.md#team-tenants) | Not yet |
 | `atticdb/` | Reserved for AtticDB, such as the pause switches | Don't write here |
 
 `<repo>` is the main folder name of the repo you work in. `<area>` is optional. It helps once a repo has many rules, as in `repo/myrepo/api/retry`.
@@ -338,6 +338,7 @@ Whoever runs the server gives you `<host>` and `<token>`. The token picks your t
 - Notes name the app that wrote them. The name comes from the app's MCP `clientInfo.name`.
 - The entries below are named `atticdb-hosted`, so they don't replace the local `atticdb` entry from `atticdb setup`. Keep 1 of the 2 in each app, or the model sees 2 memories.
 - Keep `<token>` out of repos and shared config files.
+- A team can share 1 tenant, with a scoped token per member. It reads the whole tenant. It writes only `user/<member>/`, `repo/`, `team/` and `kb/`. A sandbox can get a token for 1 session and 1 key prefix. Reads outside a token's scope come back filtered, and writes get 403 `out_of_scope`. See [Scoped tokens](crates/atticdb/README.md#scoped-tokens).
 
 Copilot CLI, in `~/.copilot/mcp-config.json`. Docs: [Adding MCP servers for Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers).
 

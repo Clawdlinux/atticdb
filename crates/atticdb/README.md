@@ -29,7 +29,7 @@ atticdb verify --data-dir ./data                  # checks a stopped data dir on
 atticdb recover --truncate-at <lsn> --data-dir ./data
 ```
 
-The config is JSON: `{"data_dir", "listen", "unix_socket", "unix_socket_group", "compression", "search_index_mib", "segment_mib", "semantic_model", "tenants": [{"name", "token"}]}`.
+The config is JSON: `{"data_dir", "listen", "unix_socket", "unix_socket_group", "compression", "search_index_mib", "segment_mib", "semantic_model", "tenants": [{"name", "token"}], "scoped_tokens": [...]}`. See [Scoped tokens](#scoped-tokens) for the last one.
 Flags override fields. It must be a regular file owned by you with no group or other bits.
 Tenant names are 1 to 255 bytes. Tokens are 32 to 1024 bytes of visible ASCII, so the `Authorization` header fits the 16 KiB request head. Duplicate names or tokens fail.
 
@@ -565,6 +565,47 @@ Write errors. Every body carries `outcome`:
 | 507 | `disk_full` | Usually `not_committed`. `unknown` when cleanup after the space error failed |
 | 500 | `storage` or `corrupt_index` | The engine's outcome |
 
+## Scoped tokens
+
+A tenant's own token can do everything in it. A scoped token reads and writes only part of 1 tenant (design [0013](../../docs/design/0013-scoped-tokens.md), D126). It's for a team sharing 1 tenant, and for untrusted code in a sandbox.
+
+Add them to the config under `scoped_tokens`, beside `tenants`, then restart `serve`. There's no command to make them: use the same random token recipe as for a tenant.
+
+```json
+{
+  "tenants": [{"name": "acme", "token": "<owner token>"}],
+  "scoped_tokens": [
+    {"tenant": "acme", "name": "alice", "token": "<alice's token>",
+     "read": {"keys": ["*"], "sessions": ["*"]},
+     "write": {"keys": ["user/alice/*", "repo/*", "team/*", "kb/*"], "sessions": ["*"]}},
+    {"tenant": "acme", "name": "reader", "token": "<read-only token>",
+     "read": {"keys": ["*"], "sessions": ["*"]}},
+    {"tenant": "acme", "name": "run-42", "token": "<sandbox token>", "agent": "sandbox",
+     "write": {"keys": ["sandbox/run-42/*"], "sessions": ["run-42"]}}
+  ]
+}
+```
+
+- `tenant` names an entry of `tenants`. `name` is 1 to 255 bytes, unique per tenant, and shows in 403s and log lines. `token` follows the tenant token rules and is unique across the file.
+- `keys` match fact keys, `sessions` match session names for every agent. `*` is everything, `foo/*` every name starting with `foo/`, and anything else 1 exact name.
+- A token reads what it may write, plus `read`. An entry needs at least 1 pattern and holds at most 256, `read` and `write` together.
+- `agent`, when set, is the only agent it writes as. An empty agent in a body becomes this one, and another gets 403. On `/mcp` it replaces `clientInfo.name`.
+- Without `scoped_tokens`, nothing changes. Tenant tokens keep full access.
+
+Reads are filtered. A key outside the scope reads as missing, and a session as empty. Lists, search, records, sessions and export leave such records out. They're skipped inside the walk, so they fill no page, and no `next` cursor ever names one. Relevance and hybrid order weigh words only by the records the token reads. So the order of its hits says nothing about the rest. `GET /v1/pause` stays open, since the chat-start hook reads it.
+
+Writes outside the scope get 403 and write nothing:
+
+```json
+{"outcome": "not_committed", "error": "out_of_scope", "scope": "alice",
+ "message": "token alice may not write key user/bob/notes. It writes keys user/alice/*, repo/*, team/*, kb/* and appends to sessions *"}
+```
+
+- Some routes are refused from the head, before the body is read. That's an append with no write sessions, a fact write or forget with no write keys, and `POST /v1/pause`.
+- A scoped token never writes under `atticdb/`, even with `*`.
+- It forgets only fact keys it may write. Forgets by session or by LSN need the owner's token. An LSN can name any record, and a session's notes belong to the whole team.
+- Studio forwards with the token it was given. With a scoped token, its pause switches and session forgets get these 403s.
+
 ## The outcome rule
 
 Branch on `outcome`, never on the status alone. One call is one `idem_key`, reused by every retry.
@@ -689,13 +730,15 @@ The rest come from `/mcp` itself, with JSON-RPC error bodies. That includes the 
 | 400 | A message other than `initialize` without `Mcp-Session-Id`, or an unknown `MCP-Protocol-Version` |
 | 401 | No token or a bad one, as on every route |
 | 403 | `forbidden_host`: a `Host` that isn't loopback, as on every TCP route. Or, with a JSON-RPC body, an `Origin` that starts with `http://` or `https://`. No `Origin`, `null` and other schemes, such as `vscode-file://`, are allowed |
-| 404 | A session id that's unknown, expired, or made with another tenant's token. Start a new session |
+| 404 | A session id that's unknown, expired, or made with another token. Start a new session |
 | 405 | Any method but `POST` |
 | 413 | A body over 8 MiB |
 | 431 | A request head over 16 KiB |
 | 501 | A chunked body. Send `Content-Length` |
 
-Sessions live in memory only. At most 64 per tenant and 4,096 in all. A session idle for 1 h is dropped. When a cap is hit, the least recently used one goes. A restart drops them all, and clients start again after the 404.
+A scoped token's session keeps its scope, and its pinned `agent` replaces the one from `clientInfo.name`. See [Scoped tokens](#scoped-tokens).
+
+Sessions live in memory only. At most 64 per tenant, all its tokens together, and 4,096 in all. A session idle for 1 h is dropped. When a cap is hit, the least recently used one goes. A restart drops them all, and clients start again after the 404.
 
 `serve` still binds loopback only, and the `Host` check stays. So put a TLS proxy on the same machine and have it set `Host` to `127.0.0.1`. Log lines never hold tokens or session ids.
 

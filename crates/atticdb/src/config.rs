@@ -5,6 +5,7 @@
 
 #[cfg(not(unix))]
 use crate::platform::OpenOptionsExt;
+use crate::scope::Grant;
 use serde_json::{json, Value};
 use std::fmt;
 use std::fs::{File, OpenOptions};
@@ -26,7 +27,7 @@ pub const MIN_SEGMENT_MIB: u64 = 16;
 /// Largest `segment_mib`.
 pub const MAX_SEGMENT_MIB: u64 = 1024;
 const FIELDS: &str = "data_dir, listen, unix_socket, unix_socket_group, compression, \
-                      search_index_mib, segment_mib, semantic_model, tenants";
+                      search_index_mib, segment_mib, semantic_model, tenants, scoped_tokens";
 
 /// A tenant's bearer token. `Debug` never shows it.
 #[derive(Clone, Eq, PartialEq)]
@@ -63,6 +64,17 @@ pub struct Tenant {
     pub name: String,
     /// The token that selects this tenant.
     pub token: Token,
+}
+
+/// A token that reads and writes only part of 1 tenant. See [`crate::scope`].
+#[derive(Clone, Debug)]
+pub struct ScopedToken {
+    /// A tenant in [`Config::tenants`].
+    pub tenant: String,
+    /// The token. Unique across tenant and scoped tokens.
+    pub token: Token,
+    /// What it may do.
+    pub grant: Grant,
 }
 
 /// The TCP listen setting.
@@ -108,6 +120,8 @@ pub struct Config {
     pub semantic_model: Option<PathBuf>,
     /// At least one tenant. Tokens are unique.
     pub tenants: Vec<Tenant>,
+    /// Tokens scoped to part of a tenant. Their tokens are unique too.
+    pub scoped_tokens: Vec<ScopedToken>,
 }
 
 impl Config {
@@ -283,11 +297,21 @@ fn parse(text: &str) -> Result<Config, String> {
             }
             "listen" => config.listen = Some(Listen::parse(&non_empty(value, "listen")?)?),
             "tenants" => config.tenants = tenants(value)?,
+            "scoped_tokens" => config.scoped_tokens = scoped_tokens(value)?,
             _ => return Err(format!("unknown top-level field, expected one of: {FIELDS}")),
         }
     }
     if config.tenants.is_empty() {
         return Err("tenants must name at least one tenant".into());
+    }
+    for (index, scoped) in config.scoped_tokens.iter().enumerate() {
+        let fail = |message: &str| format!("scoped_tokens[{index}]: {message}");
+        if config.tenant(&scoped.tenant).is_none() {
+            return Err(fail("tenant must name an entry of tenants"));
+        }
+        if config.tenants.iter().any(|tenant| tenant.token == scoped.token) {
+            return Err(fail("shares a token with a tenant"));
+        }
     }
     Ok(config)
 }
@@ -326,6 +350,37 @@ fn tenants(value: Value) -> Result<Vec<Tenant>, String> {
         tenants.push(Tenant { name, token });
     }
     Ok(tenants)
+}
+
+fn scoped_tokens(value: Value) -> Result<Vec<ScopedToken>, String> {
+    let shape =
+        "scoped_tokens must be an array of {\"tenant\": ..., \"name\": ..., \"token\": ...} \
+                 objects";
+    let Value::Array(entries) = value else {
+        return Err(shape.into());
+    };
+    let mut scoped: Vec<ScopedToken> = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.into_iter().enumerate() {
+        let fail = |message: &str| format!("scoped_tokens[{index}]: {message}");
+        let Value::Object(mut fields) = entry else {
+            return Err(fail(shape));
+        };
+        let (Some(Value::String(tenant)), Some(Value::String(token))) =
+            (fields.remove("tenant"), fields.remove("token"))
+        else {
+            return Err(fail("needs a string \"tenant\" and a string \"token\""));
+        };
+        let token = Token::new(token).map_err(fail)?;
+        let grant = Grant::parse(fields).map_err(|message| fail(&message))?;
+        if scoped.iter().any(|other| other.token == token) {
+            return Err(fail("two scoped tokens share a token"));
+        }
+        if scoped.iter().any(|other| other.tenant == tenant && other.grant.name == grant.name) {
+            return Err(fail("two scoped tokens of 1 tenant share a name"));
+        }
+        scoped.push(ScopedToken { tenant, token, grant });
+    }
+    Ok(scoped)
 }
 
 fn check_tenant_name(name: &str) -> Result<(), &'static str> {
@@ -376,6 +431,58 @@ mod tests {
         for value in ["-1", "1.5", r#""64""#, "1048577"] {
             let error = parse(&format!(r#""search_index_mib": {value}, "#)).unwrap_err();
             assert!(error.contains("search_index_mib"), "{value}: {error}");
+        }
+    }
+
+    #[test]
+    fn scoped_tokens_name_a_tenant_and_keep_tokens_unique() {
+        let (owner, alice, bob) = ("o".repeat(32), "a".repeat(32), "b".repeat(32));
+        let parse = |scoped: &str| {
+            super::parse(&format!(
+                r#"{{"tenants": [{{"name": "acme", "token": "{owner}"}}], "scoped_tokens": {scoped}}}"#
+            ))
+        };
+        let entry = |tenant: &str, name: &str, token: &str| {
+            format!(
+                r#"{{"tenant": "{tenant}", "name": "{name}", "token": "{token}",
+                     "write": {{"keys": ["user/{name}/*"]}}}}"#
+            )
+        };
+        let config =
+            parse(&format!("[{}, {}]", entry("acme", "alice", &alice), entry("acme", "bob", &bob)));
+        let config = config.unwrap();
+        assert_eq!(config.scoped_tokens.len(), 2);
+        assert_eq!(config.scoped_tokens[1].grant.name, "bob");
+        let debug = format!("{config:?}");
+        assert!(!debug.contains(&alice) && !debug.contains(&owner), "Debug redacts tokens");
+        assert_eq!(parse("[]").unwrap().scoped_tokens.len(), 0);
+        let cases = [
+            (format!("[{}]", entry("other", "alice", &alice)), "tenant must name"),
+            (format!("[{}]", entry("acme", "alice", &owner)), "shares a token with a tenant"),
+            (
+                format!("[{}, {}]", entry("acme", "alice", &alice), entry("acme", "bob", &alice)),
+                "share a token",
+            ),
+            (
+                format!("[{}, {}]", entry("acme", "alice", &alice), entry("acme", "alice", &bob)),
+                "share a name",
+            ),
+            (format!("[{}]", entry("acme", "alice", "short")), "32 to 1024 bytes"),
+            (r#"[{"name": "alice"}]"#.to_owned(), "tenant"),
+            (r#"{"alice": 1}"#.to_owned(), "scoped_tokens must be an array"),
+            (
+                format!(
+                    r#"[{{"tenant": "acme", "name": "alice", "token": "{alice}",
+                         "read": {{"keys": {keys}}}, "write": {{"sessions": ["s"]}}}}]"#,
+                    keys = serde_json::to_string(&vec!["k"; 256]).unwrap()
+                ),
+                "scoped_tokens[0]: alice has 257 patterns, at most 256",
+            ),
+        ];
+        for (scoped, named) in cases {
+            let error = parse(&scoped).unwrap_err();
+            assert!(error.contains(named), "{scoped}: {error}");
+            assert!(!error.contains(&alice) && !error.contains(&owner), "no token in {error}");
         }
     }
 

@@ -16,7 +16,11 @@
 //! set before the builder starts, so a rebuild never holds forgotten text. Hides never undo,
 //! so a skipped record stays hidden. A forget of a record already indexed keeps its tokens
 //! until the next restart.
+//!
+//! It also keeps each record's owner: its session or fact key. Ranked search uses it to weigh
+//! words, and to pick candidates, only from the records a [`View`] sees.
 
+use crate::engine::View;
 use crate::facts::FactKey;
 use crate::forgets::Forgets;
 use crate::session::Key;
@@ -68,9 +72,32 @@ struct Terms {
     grams: HashMap<u32, Postings>,
     /// Records added with at least 1 token. Ranked search's `N`.
     records: u64,
+    /// The LSNs of those records with an owner, ascending, and each one's owner id.
+    record_lsns: Vec<u64>,
+    record_owners: Vec<u32>,
+    /// Each owner of a record once, with its id.
+    owners: HashMap<Name, u32>,
+    /// Records per owner id.
+    owner_records: Vec<u64>,
     /// Gives every token the same hash, so tests reach `collided`.
     #[cfg(test)]
     collide: bool,
+}
+
+/// A record's owner, as a [`View`] checks it.
+#[derive(Debug, Eq, Hash, PartialEq)]
+enum Name {
+    Session(Box<str>, Box<str>),
+    Key(Box<str>),
+}
+
+/// The owners 1 [`View`] sees in 1 tenant, by owner id. Ids only grow, so it stays right for
+/// the records indexed when it was made. A later owner reads as unseen.
+#[derive(Debug, Default)]
+pub(crate) struct Seen {
+    owners: Vec<bool>,
+    /// Indexed records the view sees. Ranked search's `N` for it.
+    pub(crate) records: u64,
 }
 
 /// Ascending values, such as LSNs or token ids, as LEB128 deltas.
@@ -124,14 +151,19 @@ fn gram(bytes: &[u8]) -> u32 {
 const TERM_OVERHEAD: usize = 56;
 /// Heap cost charged per new trigram: its map entry and `Postings`.
 const GRAM_OVERHEAD: usize = 64;
+/// Heap cost charged per record with a token: its LSN and owner id.
+const RECORD_OVERHEAD: usize = 12;
+/// Heap cost charged per new owner beyond its names: the map entry and its record count.
+const OWNER_OVERHEAD: usize = 64;
 
 impl Index {
     fn new(budget: usize) -> Self {
         Self { budget, ..Self::default() }
     }
 
-    /// Adds 1 record. Returns false once the budget stops indexing; `lsn` then stays put.
-    fn add(&mut self, tenant: u32, lsn: u64, fields: &[Vec<u8>]) -> bool {
+    /// Adds 1 record of `owner`. Returns false once the budget stops indexing; `lsn` then
+    /// stays put.
+    fn add(&mut self, tenant: u32, lsn: u64, owner: &Owner, fields: &[Vec<u8>]) -> bool {
         if self.stopped.is_some() {
             return false;
         }
@@ -191,9 +223,61 @@ impl Index {
         // like a kind that holds no text. Empty or blank text adds no token either.
         if !seen.is_empty() {
             terms.records += 1;
+            let name = match owner {
+                Owner::Session(Key(_, agent, session)) => {
+                    Some(Name::Session(agent.as_str().into(), session.as_str().into()))
+                }
+                Owner::Fact((_, key)) => Some(Name::Key(key.as_str().into())),
+                Owner::None => None,
+            };
+            if let Some(name) = name {
+                let next = terms.owner_records.len() as u32;
+                let id = *terms.owners.entry(name).or_insert_with_key(|name| {
+                    self.bytes += OWNER_OVERHEAD
+                        + match name {
+                            Name::Session(agent, session) => agent.len() + session.len(),
+                            Name::Key(key) => key.len(),
+                        };
+                    next
+                });
+                if id == next {
+                    terms.owner_records.push(0);
+                }
+                terms.owner_records[id as usize] += 1;
+                terms.record_lsns.push(lsn);
+                terms.record_owners.push(id);
+                self.bytes += RECORD_OVERHEAD;
+            }
         }
         self.lsn = lsn;
         true
+    }
+
+    /// What `view` sees of `tenant`'s indexed records. Asks `view` once per session and fact
+    /// key the index holds.
+    pub(crate) fn seen(&self, tenant: u32, view: &dyn View) -> Seen {
+        let Some(terms) = self.tenants.get(&tenant) else { return Seen::default() };
+        let mut seen = Seen { owners: vec![false; terms.owner_records.len()], records: 0 };
+        for (name, &id) in &terms.owners {
+            let sees = match name {
+                Name::Session(agent, session) => view.session(agent, session),
+                Name::Key(key) => view.key(key),
+            };
+            if sees {
+                seen.owners[id as usize] = true;
+                seen.records += terms.owner_records[id as usize];
+            }
+        }
+        seen
+    }
+
+    /// Whether `seen`, made for `tenant`, sees the record at `lsn`. False for a record the
+    /// index doesn't hold.
+    pub(crate) fn sees(&self, tenant: u32, seen: &Seen, lsn: u64) -> bool {
+        let Some(terms) = self.tenants.get(&tenant) else { return false };
+        let at = terms.record_lsns.partition_point(|&held| held < lsn);
+        terms.record_lsns.get(at) == Some(&lsn)
+            && seen.owners.get(terms.record_owners[at] as usize).copied().unwrap_or(false)
     }
 
     /// LSNs below `below` holding every word of `words`, or its singular, newest first. A
@@ -405,8 +489,8 @@ fn catch_up(source: &Source, index: &Mutex<Index>) -> Result<(), String> {
                 }
             }
             let mut index = lock()?;
-            for (tenant, lsn, _, fields) in batch.drain(..) {
-                if !index.add(tenant, lsn, &fields) {
+            for (tenant, lsn, owner, fields) in batch.drain(..) {
+                if !index.add(tenant, lsn, &owner, &fields) {
                     return Ok(());
                 }
             }
@@ -502,6 +586,10 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
+    fn turn_in(session: &str) -> Owner {
+        Owner::Session(Key(1, "agent".into(), session.into()))
+    }
+
     #[test]
     fn colliding_hashes_and_wide_lsn_gaps_keep_postings_exact() {
         let mut index = Index::new(usize::MAX);
@@ -514,7 +602,7 @@ mod tests {
             ((1 << 40) + 1, b"\xffbeta"),
         ];
         for (lsn, text) in records {
-            assert!(index.add(1, lsn, &[text.to_vec()]));
+            assert!(index.add(1, lsn, &turn_in("s"), &[text.to_vec()]));
         }
         let find = |word: &str, below| index.candidates(1, &[(word.into(), None)], below);
         assert_eq!(find("alpha", u64::MAX), [1 << 40, 70_000, 1]);
@@ -538,17 +626,55 @@ mod tests {
     fn records_and_lsns_count_what_was_added() {
         let mut index = Index::new(usize::MAX);
         for (lsn, text) in [(3, "Painted lake"), (5, "a lake"), (9, "the painters")] {
-            assert!(index.add(1, lsn, &[text.as_bytes().to_vec()]));
+            assert!(index.add(1, lsn, &turn_in("s"), &[text.as_bytes().to_vec()]));
         }
-        assert!(index.add(1, 10, &[]), "a record without text");
-        assert!(index.add(1, 12, &[Vec::new()]), "an empty field");
-        assert!(index.add(1, 13, &[b" \t\n ".to_vec()]), "a blank field");
-        assert!(index.add(2, 11, &[b"lake".to_vec()]));
+        assert!(index.add(1, 10, &Owner::None, &[]), "a record without text");
+        assert!(index.add(1, 12, &turn_in("s"), &[Vec::new()]), "an empty field");
+        assert!(index.add(1, 13, &turn_in("s"), &[b" \t\n ".to_vec()]), "a blank field");
+        assert!(index.add(2, 11, &turn_in("s"), &[b"lake".to_vec()]));
         assert_eq!((index.records(1), index.records(2), index.records(3)), (3, 1, 0));
         assert_eq!(index.lsns(1, "paint", None, u64::MAX), [3, 9]);
         assert_eq!(index.lsns(1, "paint", None, 9), [3], "below is exclusive");
         assert_eq!(index.lsns(1, "lakes", Some("lake"), u64::MAX), [3, 5], "the singular");
         assert_eq!(index.lsns(1, "zebra", None, u64::MAX), Vec::<u64>::new());
         assert_eq!(index.lsns(3, "lake", None, u64::MAX), Vec::<u64>::new());
+    }
+
+    /// Sees fact keys under `k/` and the turns of session `s1`.
+    struct Part;
+
+    impl View for Part {
+        fn key(&self, key: &str) -> bool {
+            key.starts_with("k/")
+        }
+
+        fn session(&self, _: &str, session: &str) -> bool {
+            session == "s1"
+        }
+    }
+
+    #[test]
+    fn seen_counts_and_finds_only_what_a_view_sees() {
+        let mut index = Index::new(usize::MAX);
+        let fact = |key: &str| Owner::Fact((1, key.into()));
+        let records = [
+            (2, turn_in("s1"), "lake"),
+            (4, turn_in("s2"), "lake"),
+            (5, fact("k/a"), "k/a lake"),
+            (7, fact("x/b"), "x/b lake"),
+            (8, turn_in("s1"), "lake trip"),
+            (9, turn_in("s1"), " "),
+        ];
+        for (lsn, owner, text) in &records {
+            assert!(index.add(1, *lsn, owner, &[text.as_bytes().to_vec()]));
+        }
+        assert!(index.add(2, 3, &turn_in("s1"), &[b"lake".to_vec()]), "another tenant");
+        let seen = index.seen(1, &Part);
+        assert_eq!((seen.records, index.records(1)), (3, 5), "blank text isn't a record");
+        let sees: Vec<u64> = (0..12).filter(|&lsn| index.sees(1, &seen, lsn)).collect();
+        assert_eq!(sees, [2, 5, 8]);
+        assert_eq!(index.seen(3, &Part).records, 0);
+        let all = index.seen(1, &crate::engine::Everything);
+        assert_eq!(all.records, 5);
     }
 }

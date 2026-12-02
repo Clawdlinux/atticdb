@@ -15,6 +15,7 @@ use crate::client::{Store, StoreFlags};
 use crate::http::Response;
 #[cfg(not(unix))]
 use crate::platform::{DirBuilderExt, OpenOptionsExt};
+use crate::scope::Access;
 use atticdb_core::{Engine, EngineError, ErrorKind, ExportEntry, ExportPos, ExportQuery, Role};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -58,13 +59,13 @@ struct Chunk {
 }
 
 /// `GET /v1/export?format=markdown[&at=&after_*=&skip=&offset=&max_bytes=]`. The body is at
-/// most `max_bytes`, exactly.
-pub(crate) fn page(engine: &Engine, tenant: &str, target: &str) -> Response {
+/// most `max_bytes`, exactly. Entries a scoped token can't read are left out.
+pub(crate) fn page(engine: &Engine, access: &Access, target: &str) -> Response {
     let (cursor, max_bytes) = match parse(target) {
         Ok(parsed) => parsed,
         Err(message) => return invalid(&message),
     };
-    match build(engine, tenant, cursor.as_ref(), max_bytes) {
+    match build(engine, access, cursor.as_ref(), max_bytes) {
         Ok((at, chunks, next)) => {
             let body = body(at, &chunks, next.as_ref());
             let bytes = serde_json::to_vec(&body).unwrap_or_default();
@@ -146,7 +147,7 @@ fn parse(target: &str) -> Result<(Option<Cursor>, usize), String> {
 /// Renders 1 page: chunks within `max_bytes` less the reserve, and the cursor after them.
 fn build(
     engine: &Engine,
-    tenant: &str,
+    access: &Access,
     cursor: Option<&Cursor>,
     max_bytes: usize,
 ) -> Result<(u64, Vec<Chunk>, Option<Cursor>), Response> {
@@ -157,7 +158,8 @@ fn build(
         max_bytes: budget,
         max_items: MAX_WINDOW_TURNS,
     };
-    let page = engine.export(tenant, query).map_err(failed)?;
+    // The engine skips what a scoped token can't read, so no cursor names it.
+    let page = engine.export_in(&access.tenant, query, access).map_err(failed)?;
     let at = page.at;
     // A cursor inside an entry needs that entry first, and visible. A forget may have hidden
     // it, and an empty page has no entry to check in the loop below.

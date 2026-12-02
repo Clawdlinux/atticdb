@@ -1,6 +1,8 @@
 //! `POST /mcp` on `serve`, over loopback TCP with raw HTTP.
 
-use crate::support::{serve, sim_engine, Dir, Running, Via, TOKEN_A, TOKEN_B};
+use crate::support::{
+    serve, serve_scoped, sim_engine, team, Dir, Running, Via, ALICE, BOB, SANDBOX, TOKEN_A, TOKEN_B,
+};
 use atticdb::serve::MAX_CONNECTIONS;
 use atticdb_tape::SimDisk;
 use serde_json::{json, Value};
@@ -34,6 +36,21 @@ impl Server {
         let dir = Dir::new();
         let running = serve(sim_engine(&SimDisk::new(4), |_| {}), &dir, MAX_CONNECTIONS);
         Self { running, _dir: dir }
+    }
+
+    /// [`Self::start`], with the [`team`] scoped tokens on tenant `a`.
+    fn team() -> Self {
+        let dir = Dir::new();
+        let running = serve_scoped(sim_engine(&SimDisk::new(4), |_| {}), &dir, &team());
+        Self { running, _dir: dir }
+    }
+
+    /// 1 store route as `token`, for checks behind the `/mcp` calls.
+    fn store(&self, token: &str, method: &str, target: &str) -> Value {
+        let via = &self.running.vias[0];
+        let (status, body) = via.call(Some("127.0.0.1"), Some(token), method, target, None);
+        assert_eq!(status, 200, "{target}: {body}");
+        body
     }
 
     /// 1 request over TCP on its own connection. `headers` are extra lines, such as
@@ -292,4 +309,82 @@ fn mcp_answers_on_the_unix_socket() {
     let listed = send(unix, "POST", Some(TOKEN_A), &[("Mcp-Session-Id", &id)], &list);
     assert_eq!(listed.status, 200, "{}", listed.body);
     assert_eq!(listed.json()["result"]["tools"].as_array().unwrap().len(), 7, "{}", listed.body);
+}
+
+/// 1 team tenant, 2 members over `/mcp`. Each writes their own `user/<me>/` and the shared
+/// `team/`, and both read all of it. Neither can write the other's `user/`.
+#[test]
+fn two_members_share_team_and_keep_their_own_user_folders() {
+    let server = Server::team();
+    let (alice, bob) = (server.session_as(ALICE, "Claude Code"), server.session_as(BOB, "Copilot"));
+    let set = |token: &str, id: &str, key: &str, content: &str| {
+        server.call(token, id, "fact_set", json!({"key": key, "content": content}))
+    };
+    assert!(committed(&set(ALICE, &alice, "user/alice/editor", "vim")), "alice's own");
+    assert!(committed(&set(BOB, &bob, "user/bob/editor", "emacs")), "bob's own");
+    assert!(committed(&set(ALICE, &alice, "team/deploy", "Deploy on Fridays.")), "shared");
+    for (token, id) in [(ALICE, &alice), (BOB, &bob)] {
+        let got = server.call(token, id, "fact_get", json!({"key": "team/deploy"}));
+        let fact = &got["structuredContent"]["fact"];
+        assert_eq!(fact["content"], "Deploy on Fridays.", "{got}");
+        assert_eq!(fact["agent"], "claude-code", "{got}");
+        let list = server.call(token, id, "fact_list", json!({"prefix": "user/"}));
+        let facts = list["structuredContent"]["facts"].as_array().unwrap();
+        let keys: Vec<&Value> = facts.iter().map(|fact| &fact["key"]).collect();
+        assert_eq!(keys, [&json!("user/alice/editor"), &json!("user/bob/editor")], "{list}");
+    }
+    assert!(committed(&set(BOB, &bob, "team/deploy", "Deploy on Tuesdays.")), "bob read it");
+    for (token, id, key) in [(ALICE, &alice, "user/bob/editor"), (BOB, &bob, "user/alice/x")] {
+        let refused = set(token, id, key, "mine now");
+        assert_eq!(refused["isError"], true, "{key}: {refused}");
+        let text = refused["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("out_of_scope") && text.contains(key), "{text}");
+    }
+    let got = server.store(TOKEN_A, "GET", "/v1/facts/get?key=user%2Fbob%2Feditor");
+    assert_eq!(got["fact"]["content"], "emacs", "the owner sees bob's value unchanged");
+    let got = server.store(TOKEN_A, "GET", "/v1/facts/get?key=team%2Fdeploy");
+    assert_eq!(got["fact"]["content"], "Deploy on Tuesdays.");
+}
+
+/// A scoped token's `/mcp` session keeps the token's scope. Its pinned agent wins over
+/// `clientInfo.name`, and no other token's session id works with it.
+#[test]
+fn hosted_sessions_keep_the_token_scope() {
+    let server = Server::team();
+    let owner = server.session(TOKEN_A);
+    for token in [SANDBOX, ALICE] {
+        let list = server.post(token, Some(&owner), &rpc(2, "tools/list"));
+        assert_eq!(list.status, 404, "the owner's session for {token}: {}", list.body);
+    }
+    let alice = server.session(ALICE);
+    let list = server.post(SANDBOX, Some(&alice), &rpc(2, "tools/list"));
+    assert_eq!(list.status, 404, "another scoped token's session: {}", list.body);
+
+    let sandbox = server.session_as(SANDBOX, "Owner");
+    let note = json!({"content": "step 1 done", "session": "run-42"});
+    let appended = server.call(SANDBOX, &sandbox, "memory_append", note);
+    assert!(committed(&appended), "{appended}");
+    let window = server.store(TOKEN_A, "GET", "/v1/window?agent=sandbox&session=run-42&last=5");
+    assert_eq!(window["turns"][0]["content"], "step 1 done", "written as the pinned agent");
+    let set = json!({"key": "sandbox/run-42/out", "content": "ok"});
+    assert!(committed(&server.call(SANDBOX, &sandbox, "fact_set", set)));
+    let set = json!({"key": "user/me", "content": "x"});
+    let refused = server.call(SANDBOX, &sandbox, "fact_set", set);
+    let text = refused["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("out_of_scope: token run-42 may not write key user/me"), "{text}");
+    let elsewhere = json!({"content": "x", "session": "repo-r"});
+    let refused = server.call(SANDBOX, &sandbox, "memory_append", elsewhere);
+    assert_eq!(refused["isError"], true, "{refused}");
+    // The owner's fact is out of the sandbox's sight.
+    let owner_set = json!({"key": "team/plan", "content": "SECRET"});
+    assert!(committed(&server.call(TOKEN_A, &owner, "fact_set", owner_set)));
+    for (tool, args) in [
+        ("fact_get", json!({"key": "team/plan"})),
+        ("fact_list", json!({"prefix": ""})),
+        ("memory_search", json!({"query": "SECRET"})),
+        ("fact_history", json!({"key": "team/plan"})),
+    ] {
+        let result = server.call(SANDBOX, &sandbox, tool, args);
+        assert!(!result.to_string().contains("SECRET"), "{tool}: {result}");
+    }
 }

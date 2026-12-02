@@ -1,7 +1,8 @@
-use crate::support::{indexed, open, options, scope, turn};
+use crate::support::{indexed, open, options, scope, turn, Only};
 use atticdb_core::{
-    forget::Selector, Engine, EngineOptions, ErrorKind, Hit, NewFact, NewTurn, Outcome, Record,
-    RecordKind, RecordQuery, Role, Scope, SearchOrder, SearchQuery, SessionQuery, WindowQuery,
+    forget::Selector, Engine, EngineOptions, ErrorKind, Everything, Hit, NewFact, NewTurn, Outcome,
+    Record, RecordKind, RecordQuery, Role, Scope, SearchOrder, SearchQuery, SessionQuery, View,
+    WindowQuery,
 };
 use atticdb_tape::SimDisk;
 use std::sync::Arc;
@@ -666,7 +667,12 @@ fn r(words: &str) -> SearchQuery {
 
 /// The 1 page of a ranked search, as `session:content` or `key=content`.
 fn ranked(engine: &Engine, tenant: &str, query: SearchQuery) -> Vec<String> {
-    let page = engine.search(tenant, query).unwrap();
+    ranked_in(engine, tenant, query, &Everything)
+}
+
+/// [`ranked`] over only what `view` sees.
+fn ranked_in(engine: &Engine, tenant: &str, query: SearchQuery, view: &dyn View) -> Vec<String> {
+    let page = engine.search_in(tenant, query, view).unwrap();
     assert_eq!(page.next, None, "ranked results have no next page");
     page.hits
         .into_iter()
@@ -917,6 +923,129 @@ fn ranked_search_scores_records_above_the_index_watermark() {
     ];
     assert_eq!(ranked(&engine, "tenant", r("caroline sunrise")), expected);
     assert_eq!(ranked(&engine, "tenant", r("zebra")), ["s:zebra crossing"], "unseen by the index");
+}
+
+/// A reader that sees 1 session can't learn whether a word is in records it can't see. It
+/// could compare the order of 2 of its own hits: 1 holding a word only it has, 1 holding the
+/// probed word. So weights count only what the view sees, and hidden records use no visit.
+#[test]
+fn ranked_search_weighs_words_by_what_the_view_sees() {
+    for walk in WALKS {
+        let opts = EngineOptions { search_walk_first: walk, ..options() };
+        let engine = open(Arc::new(SimDisk::new(77)), opts);
+        for _ in 0..3 {
+            say(&engine, &scope("secret"), "zebra acquisition");
+            say(&engine, &scope("secret"), "acquisition");
+        }
+        set(&engine, "deal", "acquisition");
+        say(&engine, &scope("mine"), "zebra");
+        say(&engine, &scope("mine"), "acquisition merger");
+        indexed(&engine);
+        let view = Only("mine");
+        // Both words are in 1 visible record each, so both pairs tie. Ties go newest first.
+        let want = ["mine:acquisition merger", "mine:zebra"];
+        let probe = ranked_in(&engine, "tenant", r("zebra acquisition"), &view);
+        let control = ranked_in(&engine, "tenant", r("zebra merger"), &view);
+        assert_eq!(probe, want, "walk {walk}: the probed word is in hidden records");
+        assert_eq!(control, want, "walk {walk}");
+        // The hidden records score highest, but cost no visit: 2 visits read both hits.
+        let two = SearchQuery { visits: 2, ..r("zebra acquisition") };
+        assert_eq!(ranked_in(&engine, "tenant", two, &view), want, "walk {walk}");
+        // The owner sees the hidden records, and the word they share weighs less.
+        let owner = ranked(&engine, "tenant", r("zebra acquisition"));
+        assert_eq!(owner[..3], ["secret:zebra acquisition"; 3], "walk {walk}");
+        assert_eq!(owner[3], "mine:zebra", "walk {walk}");
+    }
+}
+
+/// Purged records stay hidden from a scoped view, and its word weights skip them. A husk has
+/// no text, so the word index holds no owner for it. Husked without a forget, the strictest
+/// case: a purge only husks forgotten records.
+#[test]
+fn scoped_search_skips_husks_and_their_words() {
+    for walk in WALKS {
+        let disk = Arc::new(SimDisk::new(79));
+        let opts = || EngineOptions { search_walk_first: walk, ..options() };
+        let engine = open(disk.clone(), opts());
+        let mut husked = vec![say_at(&engine, "secret", "acquisition")];
+        say(&engine, &scope("secret"), "acquisition");
+        let fact = NewFact {
+            key: "acquisition".into(),
+            content: "acquisition".into(),
+            meta: vec![],
+            agent: "a".into(),
+        };
+        husked.push(engine.fact_put("tenant", fact, None, None).unwrap().lsn);
+        husked.push(say_at(&engine, "mine", "acquisition deal"));
+        say(&engine, &scope("mine"), "zebra");
+        say(&engine, &scope("mine"), "acquisition merger");
+        drop(engine);
+        crate::support::husk(&disk, &husked);
+        let engine = open(disk.clone(), opts());
+        indexed(&engine);
+        let view = Only("mine");
+        // The husk in `mine` would make `acquisition` the commoner word, and `zebra` first.
+        let want = ["mine:acquisition merger", "mine:zebra"];
+        assert_eq!(ranked_in(&engine, "tenant", r("zebra acquisition"), &view), want, "{walk}");
+        assert_eq!(ranked_in(&engine, "tenant", r("zebra merger"), &view), want, "{walk}");
+        let page = engine.search_in("tenant", q("acquisition"), &view).unwrap();
+        assert_eq!(page.hits.len(), 1, "walk {walk}: only the live turn: {:?}", page.hits);
+        let page = engine.records_in("tenant", rq(), &view).unwrap();
+        let lines: Vec<String> = page.records.iter().map(line).collect();
+        assert_eq!(lines.len(), 3, "walk {walk}: no record of `secret`: {lines:?}");
+        let purged = page.records.iter().filter(|record| match record {
+            Record::Turn { turn, .. } => turn.purged && turn.redacted && turn.content.is_empty(),
+            Record::Fact { .. } => false,
+        });
+        assert_eq!(purged.count(), 1, "walk {walk}: the husk in `mine` is a placeholder");
+        // The owner sees the live `secret` turn, never a husk.
+        let owner = ranked(&engine, "tenant", r("acquisition"));
+        assert_eq!(owner, ["mine:acquisition merger", "secret:acquisition"], "walk {walk}");
+    }
+}
+
+/// A newest-order page that runs out of visits among the index's candidates names a record
+/// it read, never the next candidate. Candidates the view can't see are never read.
+#[test]
+fn search_cursors_name_only_records_the_view_read() {
+    let opts = EngineOptions { search_walk_first: 0, ..options() };
+    let engine = open(Arc::new(SimDisk::new(78)), opts);
+    let mut hidden = Vec::new();
+    let mut visible = Vec::new();
+    for round in 0..3 {
+        let appended = say_at(&engine, "mine", &format!("kayak {round}"));
+        visible.push(appended);
+        say(&engine, &scope("mine"), "lunch was fine");
+        for _ in 0..2 {
+            hidden.push(say_at(&engine, "secret", "kayak trip"));
+        }
+        say(&engine, &scope("mine"), "music tonight");
+    }
+    indexed(&engine);
+    let view = Only("mine");
+    for visits in 1..=4 {
+        let (mut before, mut found) = (None, Vec::new());
+        loop {
+            let query = SearchQuery { before, visits, ..q("kayak") };
+            let page = engine.search_in("tenant", query, &view).unwrap();
+            found.extend(page.hits.iter().map(|hit| match hit {
+                Hit::Turn { turn, .. } => turn.lsn,
+                Hit::Fact(fact) => fact.lsn,
+            }));
+            let Some(next) = page.next else { break };
+            assert!(!hidden.contains(&next) && !hidden.contains(&(next - 1)), "{visits}: {next}");
+            assert!(visible.contains(&next), "{visits}: {next} is a hit it read");
+            before = Some(next);
+        }
+        visible.sort_unstable_by(|a, b| b.cmp(a));
+        assert_eq!(found, visible, "visits {visits}: every hit once, newest first");
+    }
+}
+
+/// Appends 1 turn to `session`. Returns its LSN.
+fn say_at(engine: &Engine, session: &str, text: &str) -> u64 {
+    let turn = NewTurn { role: Role::User, content: text.into(), meta: vec![] };
+    engine.append(&scope(session), vec![turn], None).unwrap().first_lsn
 }
 
 /// An engine without a model can't update a vector index left by one that had it. So it

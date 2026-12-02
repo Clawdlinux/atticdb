@@ -150,8 +150,16 @@ impl Vectors {
         true
     }
 
-    /// Up to `k` LSNs below `below`, most similar to `query` first. Ties go newest first.
-    pub(crate) fn top(&self, tenant: u32, query: &[f32], below: u64, k: usize) -> Vec<u64> {
+    /// Up to `k` LSNs below `below` that `keep` keeps, most similar to `query` first. Ties go
+    /// newest first.
+    pub(crate) fn top(
+        &self,
+        tenant: u32,
+        query: &[f32],
+        below: u64,
+        k: usize,
+        keep: impl Fn(u64) -> bool,
+    ) -> Vec<u64> {
         let Some(rows) = self.tenants.get(&tenant) else { return Vec::new() };
         let Some(query) = unit(query).filter(|query| query.len() == self.dim) else {
             return Vec::new();
@@ -159,6 +167,9 @@ impl Vectors {
         let end = rows.lsns.partition_point(|&lsn| lsn < below);
         let mut best = BinaryHeap::with_capacity(k + 1);
         for (row, (&lsn, &scale)) in rows.lsns[..end].iter().zip(&rows.scales).enumerate() {
+            if !keep(lsn) {
+                continue;
+            }
             let codes = &rows.codes[row * self.dim..(row + 1) * self.dim];
             let dot: f32 = query.iter().zip(codes).map(|(q, &code)| q * f32::from(code)).sum();
             best.push(Reverse(Candidate { score: f64::from(dot * scale), lsn }));
@@ -657,14 +668,23 @@ mod tests {
         let loaded = Vectors::decode(&bytes, "m", 3, usize::MAX).unwrap();
         assert_eq!((loaded.lsn, loaded.mark, loaded.records), (5, Some(mark(5)), 3));
         assert_eq!((loaded.forget_floor, loaded.bytes), (5, vectors.bytes));
-        assert_eq!(loaded.top(1, &[1.0, 0.0, 0.0], u64::MAX, 5), [1, 5]);
-        assert_eq!(loaded.top(1, &[0.0, 1.0, 0.0], u64::MAX, 5), [5, 1]);
-        assert_eq!(loaded.top(1, &[1.0, 0.0, 0.0], 5, 5), [1], "below is exclusive");
-        assert_eq!(loaded.top(1, &[1.0, 0.0, 0.0], u64::MAX, 1), [1]);
-        assert_eq!(loaded.top(2, &[0.0, 0.0, 9.0], u64::MAX, 5), [3]);
-        assert_eq!(loaded.top(3, &[1.0, 0.0, 0.0], u64::MAX, 5), Vec::<u64>::new());
-        assert_eq!(loaded.top(1, &[0.0; 3], u64::MAX, 5), Vec::<u64>::new(), "zero query");
-        assert_eq!(loaded.top(1, &[1.0; 2], u64::MAX, 5), Vec::<u64>::new(), "wrong length");
+        assert_eq!(loaded.top(1, &[1.0, 0.0, 0.0], u64::MAX, 5, |_| true), [1, 5]);
+        assert_eq!(loaded.top(1, &[0.0, 1.0, 0.0], u64::MAX, 5, |_| true), [5, 1]);
+        assert_eq!(loaded.top(1, &[1.0, 0.0, 0.0], 5, 5, |_| true), [1], "below is exclusive");
+        assert_eq!(loaded.top(1, &[1.0, 0.0, 0.0], u64::MAX, 1, |_| true), [1]);
+        assert_eq!(loaded.top(1, &[1.0, 0.0, 0.0], u64::MAX, 5, |lsn| lsn != 1), [5], "kept only");
+        assert_eq!(loaded.top(2, &[0.0, 0.0, 9.0], u64::MAX, 5, |_| true), [3]);
+        assert_eq!(loaded.top(3, &[1.0, 0.0, 0.0], u64::MAX, 5, |_| true), Vec::<u64>::new());
+        assert_eq!(
+            loaded.top(1, &[0.0; 3], u64::MAX, 5, |_| true),
+            Vec::<u64>::new(),
+            "zero query"
+        );
+        assert_eq!(
+            loaded.top(1, &[1.0; 2], u64::MAX, 5, |_| true),
+            Vec::<u64>::new(),
+            "wrong length"
+        );
 
         let mut flipped = bytes.clone();
         flipped[20] ^= 1;
@@ -723,8 +743,8 @@ mod tests {
         assert_eq!((loaded.lsn, loaded.records), (rows, rows as usize));
         let query = [1.0, 0.0, -1.0, 0.0];
         for tenant in 0..3 {
-            let want = vectors.top(tenant, &query, u64::MAX, 5);
-            assert_eq!(loaded.top(tenant, &query, u64::MAX, 5), want, "tenant {tenant}");
+            let want = vectors.top(tenant, &query, u64::MAX, 5, |_| true);
+            assert_eq!(loaded.top(tenant, &query, u64::MAX, 5, |_| true), want, "tenant {tenant}");
         }
     }
 

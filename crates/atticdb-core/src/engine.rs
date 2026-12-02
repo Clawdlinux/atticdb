@@ -220,6 +220,39 @@ pub enum SearchOrder {
     #[cfg(feature = "semantic")]
     Hybrid,
 }
+/// What a reader may see. A record outside it is skipped as if it weren't there: it fills no
+/// page and costs no byte budget, and no cursor names it. Calls run under the state lock, so
+/// they must be quick.
+pub trait View {
+    /// Whether fact `key` is visible.
+    fn key(&self, key: &str) -> bool;
+    /// Whether the turns of `agent`'s `session` are visible.
+    fn session(&self, agent: &str, session: &str) -> bool;
+    /// Whether every record is visible. Ranked search then skips the work of weighing words
+    /// by visible records only. Return true only when `key` and `session` always do.
+    fn all(&self) -> bool {
+        false
+    }
+}
+
+/// A [`View`] of every record.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Everything;
+
+impl View for Everything {
+    fn key(&self, _: &str) -> bool {
+        true
+    }
+
+    fn session(&self, _: &str, _: &str) -> bool {
+        true
+    }
+
+    fn all(&self) -> bool {
+        true
+    }
+}
+
 /// A search: every word of `query` must appear, ignoring case, in a record. In relevance
 /// order, at least 1 of its query words.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -1728,15 +1761,25 @@ impl Engine {
     /// In relevance order, a hit needs only 1 query word. Hits are ranked by summed IDF in 1
     /// page of at most `query.limit`, with no `next`.
     pub fn search(&self, tenant: &str, query: SearchQuery) -> Result<SearchPage> {
+        self.search_in(tenant, query, &Everything)
+    }
+
+    /// [`Engine::search`] over only what `view` sees.
+    pub fn search_in(
+        &self,
+        tenant: &str,
+        query: SearchQuery,
+        view: &dyn View,
+    ) -> Result<SearchPage> {
         if query.order == SearchOrder::Relevance {
-            return self.search_ranked(tenant, query);
+            return self.search_ranked(tenant, query, view);
         }
         #[cfg(feature = "semantic")]
         if query.order == SearchOrder::Hybrid {
             if self.vectors.is_none() {
                 return Err(EngineError::rejected(ErrorKind::InvalidInput));
             }
-            return self.search_ranked(tenant, query);
+            return self.search_ranked(tenant, query, view);
         }
         let words: Vec<String> = query.query.split_whitespace().map(str::to_lowercase).collect();
         let stems: Vec<Option<String>> = words.iter().map(|word| singular(word)).collect();
@@ -1771,14 +1814,20 @@ impl Engine {
         };
         let (mut hits, mut bytes, mut visited, mut reader) =
             (Vec::new(), 0usize, 0usize, self.tape.reader());
+        // The last LSN visited. Out of visits, `next` resumes below it: in the walk that's
+        // `lsn + 1`. Among the index's candidates, `lsn + 1` would name a candidate no check
+        // has read.
+        let mut last = top + 1;
         // Visits 1 record. `Some(next)` ends the page.
         let mut visit = |lsn: u64| -> Result<Option<Option<u64>>> {
             if visited == query.visits {
-                return Ok(Some(Some(lsn + 1)));
+                return Ok(Some(Some(last)));
             }
-            visited += 1;
+            (visited, last) = (visited + 1, lsn);
             let Some(frame) = reader.read_if(lsn, mine)? else { return Ok(None) };
-            let Some((hit, size)) = self.search_pick(&frame, found)? else { return Ok(None) };
+            let Some((hit, size)) = self.search_pick(&frame, view, found)? else {
+                return Ok(None);
+            };
             bytes = bytes.saturating_add(size);
             if bytes > query.max_bytes && !hits.is_empty() {
                 return Ok(Some(Some(lsn + 1)));
@@ -1796,7 +1845,15 @@ impl Engine {
         if next.is_none() && indexed > 0 {
             let terms: Vec<(String, Option<String>)> =
                 words.iter().cloned().zip(stems.iter().cloned()).collect();
-            let candidates = self.indexer.with(|index| index.candidates(id, &terms, indexed + 1));
+            // A candidate `view` can't see is never visited, so it uses no visit.
+            let candidates = self.indexer.with(|index| {
+                let mut found = index.candidates(id, &terms, indexed + 1);
+                if !view.all() {
+                    let seen = index.seen(id, view);
+                    found.retain(|&lsn| index.sees(id, &seen, lsn));
+                }
+                found
+            });
             for lsn in candidates.unwrap_or_default() {
                 next = visit(lsn)?;
                 if next.is_some() {
@@ -1819,7 +1876,16 @@ impl Engine {
     /// watermark from postings. Every word is scored, however common. The newest records are
     /// walked and scored from their text, with the same `df`. Then the best are read in order
     /// through the same checks as newest order.
-    fn search_ranked(&self, tenant: &str, query: SearchQuery) -> Result<SearchPage> {
+    ///
+    /// Unless `view` sees [`View::all`], `N`, `df` and the index's candidates count only the
+    /// records it sees. Else the order of 2 visible hits would say whether a word is in hidden
+    /// records. That asks `view` once per session and fact key the index holds.
+    fn search_ranked(
+        &self,
+        tenant: &str,
+        query: SearchQuery,
+        view: &dyn View,
+    ) -> Result<SearchPage> {
         let words = crate::rank::query_words(&query.query);
         if words.is_empty() || query.limit == 0 || query.visits == 0 {
             return Err(EngineError::rejected(ErrorKind::InvalidInput));
@@ -1831,17 +1897,32 @@ impl Engine {
         // Release the state lock before any tape read.
         drop(state);
         let top = query.before.map_or(snapshot, |before| before.saturating_sub(1).min(snapshot));
-        // `df` counts every indexed LSN, so `before` and the walk don't change a word's weight.
-        let (watermark, n, mut postings) = self
+        // `df` counts every indexed LSN `view` sees, so `before` and the walk don't change a
+        // word's weight.
+        let all = view.all();
+        let (watermark, n, mut postings, seen) = self
             .indexer
             .current(|index| {
+                let seen = (!all).then(|| index.seen(id, view));
                 let pairs = words.iter().zip(&stems);
                 let lists: Vec<Vec<u64>> = pairs
-                    .map(|(word, stem)| index.lsns(id, word, stem.as_deref(), u64::MAX))
+                    .map(|(word, stem)| {
+                        let mut lsns = index.lsns(id, word, stem.as_deref(), u64::MAX);
+                        if let Some(seen) = &seen {
+                            lsns.retain(|&lsn| index.sees(id, seen, lsn));
+                        }
+                        lsns
+                    })
                     .collect();
-                (index.lsn, index.records(id), lists)
+                let n = seen.as_ref().map_or_else(|| index.records(id), |seen| seen.records);
+                (index.lsn, n, lists, seen)
             })
             .unwrap_or_default();
+        // Without the index, a partial view sees nothing through it.
+        #[cfg(feature = "semantic")]
+        let seen = (!all).then(|| seen.unwrap_or_default());
+        #[cfg(not(feature = "semantic"))]
+        let _ = seen;
         postings.resize(words.len(), Vec::new());
         let indexed = watermark.min(top.saturating_sub(self.walk_first));
         // Below `indexed`, scores come from postings. Weights add in query order on both paths.
@@ -1871,6 +1952,9 @@ impl Engine {
         // The lowest LSN the walk read. Hybrid search reads records at or above it for free.
         #[cfg(feature = "semantic")]
         let mut walked_floor = top + 1;
+        // The walked records `view` sees, for hybrid search's vector list.
+        #[cfg(feature = "semantic")]
+        let mut walked_seen = HashSet::new();
         let mut ranked: Vec<Candidate> =
             scores.into_iter().map(|(lsn, score)| Candidate { score, lsn }).collect();
         let from_index = ranked.len();
@@ -1887,13 +1971,19 @@ impl Engine {
                 walked_floor = lsn;
             }
             let Some(frame) = reader.read_if(lsn, mine)? else { continue };
-            let got = std::cell::Cell::new(None);
+            // `search_pick` calls `found` only for a record `view` sees.
+            let (got, reached) = (std::cell::Cell::new(None), std::cell::Cell::new(false));
             let found = |fields: &[&[u8]]| {
+                reached.set(true);
                 got.set(score(fields));
                 got.get().is_some()
             };
-            if self.search_pick(&frame, found)?.is_some() {
+            if self.search_pick(&frame, view, found)?.is_some() {
                 ranked.extend(got.get().map(|score| Candidate { score, lsn }));
+            }
+            #[cfg(feature = "semantic")]
+            if reached.get() && seen.is_some() {
+                walked_seen.insert(lsn);
             }
         }
         // Below, each index candidate costs 1 visit and a walked one costs none. So phase 2
@@ -1911,7 +2001,8 @@ impl Engine {
             // Every candidate is read through the same checks. One the walk didn't read costs
             // a visit, as in relevance order. A vector candidate needs no query word.
             let (mut hits, mut bytes) = (Vec::new(), 0usize);
-            for lsn in self.fuse(id, &query.query, top, ranked) {
+            let seen = seen.as_ref().map(|seen| (seen, &walked_seen));
+            for lsn in self.fuse(id, &query.query, top, ranked, seen) {
                 if lsn < walked_floor {
                     if visited == query.visits {
                         continue;
@@ -1919,7 +2010,9 @@ impl Engine {
                     visited += 1;
                 }
                 let Some(frame) = reader.read_if(lsn, mine)? else { continue };
-                let Some((hit, size)) = self.search_pick(&frame, |_| true)? else { continue };
+                let Some((hit, size)) = self.search_pick(&frame, view, |_| true)? else {
+                    continue;
+                };
                 bytes = bytes.saturating_add(size);
                 if bytes > query.max_bytes && !hits.is_empty() {
                     break;
@@ -1945,7 +2038,7 @@ impl Engine {
             }
             let Some(frame) = reader.read_if(lsn, mine)? else { continue };
             let found = |fields: &[&[u8]]| score(fields).is_some();
-            let Some((hit, size)) = self.search_pick(&frame, found)? else { continue };
+            let Some((hit, size)) = self.search_pick(&frame, view, found)? else { continue };
             bytes = bytes.saturating_add(size);
             if bytes > query.max_bytes && !hits.is_empty() {
                 break;
@@ -1961,15 +2054,38 @@ impl Engine {
     /// The word ranking fused with the vector ranking for `text`, best first. Each list gives
     /// its top [`FUSE_DEPTH`]. A record scores `1 / (RRF_K + rank)` per list it is in, rank
     /// from 1. Ties go newest first. The constants are the usual ones, fixed before LoCoMo ran.
+    ///
+    /// With `seen`, the vector list holds only records the view sees: in the word index's
+    /// owners or among the walked LSNs. So a hidden record takes no rank. `words` holds only
+    /// visible records already.
     #[cfg(feature = "semantic")]
-    fn fuse(&self, id: u32, text: &str, top: u64, mut words: Vec<Candidate>) -> Vec<u64> {
+    fn fuse(
+        &self,
+        id: u32,
+        text: &str,
+        top: u64,
+        mut words: Vec<Candidate>,
+        seen: Option<(&crate::search_index::Seen, &HashSet<u64>)>,
+    ) -> Vec<u64> {
         words.sort_unstable_by(|a, b| b.cmp(a));
         words.truncate(FUSE_DEPTH);
         let words: Vec<u64> = words.into_iter().map(|found| found.lsn).collect();
         // The query is embedded before the index lock is taken.
         let nearest = self.vectors.as_ref().and_then(|vectors| {
             let query = vectors.embedder().embed(text);
-            vectors.with(|index| index.top(id, &query, top + 1, FUSE_DEPTH))
+            let nearest = |keep: &dyn Fn(u64) -> bool| {
+                vectors.with(|index| index.top(id, &query, top + 1, FUSE_DEPTH, keep))
+            };
+            match seen {
+                None => nearest(&|_| true),
+                // The word index's lock, then the vectors'. Nothing takes them the other way.
+                Some((seen, walked)) => self
+                    .indexer
+                    .with(|index| {
+                        nearest(&|lsn| walked.contains(&lsn) || index.sees(id, seen, lsn))
+                    })
+                    .flatten(),
+            }
         });
         let mut fused: HashMap<u64, f64> = HashMap::new();
         for list in [words, nearest.unwrap_or_default()] {
@@ -1991,10 +2107,12 @@ impl Engine {
 
     /// Reads 1 search candidate as a hit with its size, or None. A hidden turn is never
     /// inflated. A fact counts only while it is its key's current value. `found` says whether
-    /// the record's text matches: turn content, or fact key and content.
+    /// the record's text matches: turn content, or fact key and content. A record `view`
+    /// doesn't see is None before its text is read.
     fn search_pick(
         &self,
         frame: &Frame,
+        view: &dyn View,
         found: impl Fn(&[&[u8]]) -> bool,
     ) -> Result<Option<(Hit, usize)>> {
         // A fact counts only while it is its key's newest durable revision and not deleted,
@@ -2014,7 +2132,10 @@ impl Engine {
             Kind::Turn => {
                 // Parsed without inflating, checked, then inflated only when visible.
                 let parsed = parse_turn(frame)?;
-                if parsed.purged || self.hides_turn(frame, &parsed)? {
+                if !view.session(parsed.agent_id, parsed.session_id)
+                    || parsed.purged
+                    || self.hides_turn(frame, &parsed)?
+                {
                     return Ok(None);
                 }
                 let (agent, session, turn) = turn_parsed(frame, parsed)?;
@@ -2025,7 +2146,9 @@ impl Engine {
             }
             Kind::Fact => {
                 let corrupt = |_| EngineError::rejected(ErrorKind::CorruptIndex);
-                if crate::fact::is_husk(&frame.payload) {
+                let header = crate::fact::header(&frame.payload).map_err(corrupt)?;
+                // A husk has no text. A key `view` doesn't see is skipped before the decode.
+                if header.purged || !view.key(&header.key) {
                     return Ok(None);
                 }
                 let fact = crate::fact::decode(&frame.payload).map_err(corrupt)?;
@@ -2051,6 +2174,16 @@ impl Engine {
     /// revisions and deletes show too: it is the log, not the current state. Visits at most
     /// `query.visits` records; `next` resumes below them.
     pub fn records(&self, tenant: &str, query: RecordQuery) -> Result<RecordPage> {
+        self.records_in(tenant, query, &Everything)
+    }
+
+    /// [`Engine::records`] over only what `view` sees.
+    pub fn records_in(
+        &self,
+        tenant: &str,
+        query: RecordQuery,
+        view: &dyn View,
+    ) -> Result<RecordPage> {
         let walk = Walk {
             before: query.before,
             limit: query.limit,
@@ -2069,6 +2202,9 @@ impl Engine {
             let record = match frame.header.kind {
                 Kind::Turn => {
                     let parsed = parse_turn(frame)?;
+                    if !view.session(parsed.agent_id, parsed.session_id) {
+                        return Ok(None);
+                    }
                     if parsed.purged || self.hides_turn(frame, &parsed)? {
                         let (agent, session) = (parsed.agent_id.into(), parsed.session_id.into());
                         let turn = Turn::redacted(lsn, parsed.seq, parsed.purged);
@@ -2080,6 +2216,9 @@ impl Engine {
                 }
                 Kind::Fact => {
                     let header = crate::fact::header(&frame.payload).map_err(corrupt)?;
+                    if !view.key(&header.key) {
+                        return Ok(None);
+                    }
                     let key = header.key.clone();
                     let revision = self.fact_revision(frame, header)?;
                     Record::Fact { key, revision }
@@ -2195,6 +2334,16 @@ impl Engine {
     /// 1,000,000 sessions, a first page holds it about 25 to 30 ms. All figures are from
     /// release mode on an Apple M4.
     pub fn sessions(&self, tenant: &str, query: SessionQuery) -> Result<SessionPage> {
+        self.sessions_in(tenant, query, &Everything)
+    }
+
+    /// [`Engine::sessions`] over only the sessions `view` sees, totals included.
+    pub fn sessions_in(
+        &self,
+        tenant: &str,
+        query: SessionQuery,
+        view: &dyn View,
+    ) -> Result<SessionPage> {
         if query.limit == 0 {
             return Err(EngineError::rejected(ErrorKind::InvalidInput));
         }
@@ -2210,7 +2359,7 @@ impl Engine {
         let (mut smallest, mut more) = (BinaryHeap::new(), false);
         for (Key(owner, agent, session), entry) in &state.index.sessions {
             // `len` counts published turns. A session with only reserved ones is skipped.
-            if *owner != id || entry.len == 0 {
+            if *owner != id || entry.len == 0 || !view.session(agent, session) {
                 continue;
             }
             page.total_sessions += 1;
@@ -2254,6 +2403,16 @@ impl Engine {
     /// whose revision at `at` was trimmed gives `Conflict`. Reads use the hot cache but never
     /// insert into it, so an export doesn't evict agents' recent turns.
     pub fn export(&self, tenant: &str, query: ExportQuery) -> Result<ExportPage> {
+        self.export_in(tenant, query, &Everything)
+    }
+
+    /// [`Engine::export`] over only what `view` sees. `next` names a visible entry, or none.
+    pub fn export_in(
+        &self,
+        tenant: &str,
+        query: ExportQuery,
+        view: &dyn View,
+    ) -> Result<ExportPage> {
         let durable = self.tape.durable_lsn();
         let at = query.at.unwrap_or(durable);
         if query.max_items == 0 || at > durable {
@@ -2267,13 +2426,13 @@ impl Engine {
         let mut fill = Fill { at, entries: Vec::new(), bytes: 0, max_bytes, max_items };
         let start = query.after.unwrap_or(ExportPos::Fact { key: String::new() });
         let (agent, session, seq) = match start {
-            ExportPos::Fact { key } => match self.export_facts(id, key, &mut fill)? {
+            ExportPos::Fact { key } => match self.export_facts(id, key, &mut fill, view)? {
                 Some(next) => return Ok(ExportPage { at, entries: fill.entries, next }),
                 None => (String::new(), String::new(), 0),
             },
             ExportPos::Turn { agent, session, seq } => (agent, session, seq),
         };
-        let next = self.export_turns(tenant, id, (agent, session, seq), &mut fill)?;
+        let next = self.export_turns(tenant, id, (agent, session, seq), &mut fill, view)?;
         Ok(ExportPage { at, entries: fill.entries, next })
     }
 
@@ -2284,6 +2443,7 @@ impl Engine {
         id: u32,
         key: String,
         fill: &mut Fill,
+        view: &dyn View,
     ) -> Result<Option<Option<ExportPos>>> {
         let mut from = Bound::Included((id, key));
         loop {
@@ -2295,6 +2455,9 @@ impl Engine {
                         break;
                     }
                     last = Some(fact_key);
+                    if !view.key(&fact_key.1) {
+                        continue;
+                    }
                     let Some(rev) = visible(revs, fill.at).last() else {
                         // The revision at `at` may be one the index no longer holds.
                         if revs.dropped {
@@ -2316,7 +2479,7 @@ impl Engine {
                 if fill.full() {
                     let next = match picks.get(i + 1) {
                         Some((key, _)) => Some(ExportPos::Fact { key: key.clone() }),
-                        None => self.after_fact(id, key)?,
+                        None => self.after_fact(id, key, view)?,
                     };
                     return Ok(Some(next));
                 }
@@ -2325,28 +2488,46 @@ impl Engine {
         }
     }
 
-    /// The export position after fact `key`: the next key, else the first session.
-    fn after_fact(&self, id: u32, key: &str) -> Result<Option<ExportPos>> {
-        let next = {
-            let state = lock(&self.state)?;
-            let from = Bound::Excluded((id, key.to_owned()));
-            let mut keys = state.facts.map.range((from, Bound::Unbounded)).map(|(key, _)| key);
-            keys.next().filter(|(owner, _)| *owner == id).map(|(_, key)| key.clone())
-        };
-        Ok(match next {
-            Some(key) => Some(ExportPos::Fact { key }),
-            None => self.after_session(id, ("", ""), true)?,
-        })
+    /// The export position after fact `key`: the next key `view` sees, else the first session
+    /// it sees. Holds the state lock for at most 1,024 keys at a time.
+    fn after_fact(&self, id: u32, key: &str, view: &dyn View) -> Result<Option<ExportPos>> {
+        let mut from = Bound::Excluded((id, key.to_owned()));
+        loop {
+            let (found, last) = {
+                let state = lock(&self.state)?;
+                let keys = state.facts.map.range((from, Bound::Unbounded)).take(1024);
+                let (mut found, mut last) = (None, None);
+                for ((owner, key), _) in keys {
+                    if *owner != id {
+                        last = None;
+                        break;
+                    }
+                    last = Some(key.clone());
+                    if view.key(key) {
+                        found = Some(key.clone());
+                        break;
+                    }
+                }
+                (found, last)
+            };
+            if let Some(key) = found {
+                return Ok(Some(ExportPos::Fact { key }));
+            }
+            let Some(last) = last else { break };
+            from = Bound::Excluded((id, last));
+        }
+        self.after_session(id, ("", ""), true, view)
     }
 
-    /// The first turn of the first session at or after `from`, or after it.
+    /// The first turn of the first session `view` sees at or after `from`, or after it.
     fn after_session(
         &self,
         id: u32,
         from: (&str, &str),
         inclusive: bool,
+        view: &dyn View,
     ) -> Result<Option<ExportPos>> {
-        let first = self.sessions_from(id, from, inclusive, 1)?.into_iter().next();
+        let first = self.sessions_from(id, from, inclusive, 1, view)?.into_iter().next();
         Ok(first.map(|(agent, session, _)| ExportPos::Turn { agent, session, seq: 1 }))
     }
 
@@ -2358,12 +2539,13 @@ impl Engine {
         id: u32,
         (agent, session, seq): (String, String, u64),
         fill: &mut Fill,
+        view: &dyn View,
     ) -> Result<Option<ExportPos>> {
         let (mut from, mut inclusive) = ((agent, session), true);
         // 1 more than a page can fill, so the one after the last filled is known.
         let limit = fill.max_items.saturating_add(1);
         loop {
-            let batch = self.sessions_from(id, (&from.0, &from.1), inclusive, limit)?;
+            let batch = self.sessions_from(id, (&from.0, &from.1), inclusive, limit, view)?;
             for (i, (agent, session, len)) in batch.iter().enumerate() {
                 let start = match inclusive && (agent, session) == (&from.0, &from.1) {
                     true => seq.max(1),
@@ -2402,7 +2584,7 @@ impl Engine {
                         let (agent, session) = (agent.clone(), session.clone());
                         Ok(Some(ExportPos::Turn { agent, session, seq: 1 }))
                     }
-                    None => self.after_session(id, (agent, session), false),
+                    None => self.after_session(id, (agent, session), false, view),
                 };
             }
             if batch.len() < limit {
@@ -2414,8 +2596,8 @@ impl Engine {
         }
     }
 
-    /// The `limit` smallest sessions of tenant `id` with a published turn, with their turn
-    /// counts. They start at `from`, or after it when not `inclusive`. It makes 1 pass over
+    /// The `limit` smallest sessions of tenant `id` that have a published turn and that `view`
+    /// sees, with their turn counts. They start at `from`, or after it when not `inclusive`. It makes 1 pass over
     /// the session index under the state lock, as `sessions` does.
     fn sessions_from(
         &self,
@@ -2423,12 +2605,14 @@ impl Engine {
         from: (&str, &str),
         inclusive: bool,
         limit: usize,
+        view: &dyn View,
     ) -> Result<Vec<(String, String, u64)>> {
         let state = lock(&self.state)?;
         let mut smallest = BinaryHeap::new();
         for (Key(owner, agent, session), entry) in &state.index.sessions {
             let key = (agent.as_str(), session.as_str());
-            if *owner != id || entry.len == 0 || key < from || (!inclusive && key == from) {
+            let skip = *owner != id || entry.len == 0 || key < from || (!inclusive && key == from);
+            if skip || !view.session(agent, session) {
                 continue;
             }
             if smallest.len() < limit {

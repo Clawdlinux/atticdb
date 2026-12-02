@@ -1,5 +1,5 @@
 use atticdb_core::{
-    fact, Appended, Engine, EngineOptions, FactQuery, NewFact, NewTurn, Role, Scope,
+    fact, Appended, Engine, EngineOptions, FactQuery, NewFact, NewTurn, Role, Scope, View,
 };
 use atticdb_tape::sim::SimClock;
 use atticdb_tape::{HookIo, Io, Kind, Op, SimDisk, TapeOptions};
@@ -8,6 +8,19 @@ use std::time::Duration;
 
 pub(crate) fn scope(session: &str) -> Scope {
     Scope { tenant: "tenant".into(), agent: "agent".into(), session: session.into() }
+}
+
+/// A [`View`] of 1 session's turns, for every agent, and no fact.
+pub(crate) struct Only(pub(crate) &'static str);
+
+impl View for Only {
+    fn key(&self, _: &str) -> bool {
+        false
+    }
+
+    fn session(&self, _: &str, session: &str) -> bool {
+        session == self.0
+    }
 }
 
 pub(crate) fn turn(value: u64) -> NewTurn {

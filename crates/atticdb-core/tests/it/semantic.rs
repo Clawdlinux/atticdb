@@ -1,9 +1,9 @@
 //! Hybrid search and its vector index (D121), with an offline test model.
 
-use crate::support::{open, options, scope, writes, TestEmbedder};
+use crate::support::{indexed, open, options, scope, writes, Only, TestEmbedder};
 use atticdb_core::{
-    forget::Selector, Engine, EngineOptions, ErrorKind, Hit, NewFact, NewTurn, Role, SearchOrder,
-    SearchQuery,
+    forget::Selector, Engine, EngineOptions, ErrorKind, Everything, Hit, NewFact, NewTurn, Role,
+    SearchOrder, SearchQuery, View,
 };
 use atticdb_tape::sim::SimClock;
 use atticdb_tape::{HookIo, Io, Op, SimDisk};
@@ -21,6 +21,11 @@ fn with_model(model: &Arc<TestEmbedder>) -> EngineOptions {
 }
 
 fn search(engine: &Engine, words: &str, order: SearchOrder) -> Vec<String> {
+    search_in(engine, words, order, &Everything)
+}
+
+/// [`search`] over only what `view` sees.
+fn search_in(engine: &Engine, words: &str, order: SearchOrder, view: &dyn View) -> Vec<String> {
     let query = SearchQuery {
         query: words.into(),
         before: None,
@@ -29,7 +34,7 @@ fn search(engine: &Engine, words: &str, order: SearchOrder) -> Vec<String> {
         visits: 1 << 20,
         order,
     };
-    let page = engine.search("tenant", query).unwrap();
+    let page = engine.search_in("tenant", query, view).unwrap();
     assert_eq!(page.next, None, "{words}: ranked results have no next page");
     page.hits
         .into_iter()
@@ -114,6 +119,65 @@ fn hybrid_search_finds_notes_by_meaning_and_keeps_exact_lookups() {
     assert!(!plain.semantic() && engine.semantic());
     let m = plain.metrics().unwrap();
     assert_eq!((m.vector_index_lsn, m.vector_index_stopped.as_deref()), (0, Some("off")));
+}
+
+/// Hybrid order fuses only what the view sees. Hidden records weigh no word and take no rank
+/// in either list, so the order of 2 visible hits says nothing about them.
+#[test]
+fn semantic_hybrid_ranks_only_what_the_view_sees() {
+    let model = TestEmbedder::new("test-1");
+    let engine = open(Arc::new(SimDisk::new(87)), with_model(&model));
+    for _ in 0..3 {
+        say(&engine, "secret", "acquisition");
+    }
+    say(&engine, "mine", "zebra");
+    say(&engine, "mine", "acquisition merger");
+    embedded(&engine);
+    // The word index gives each word's weight. Wait for it too.
+    indexed(&engine);
+    let view = Only("mine");
+    // Each list ranks both hits, 1 first in each, so they tie. Ties go newest first.
+    let want = ["acquisition merger", "zebra"];
+    let probe = search_in(&engine, "zebra acquisition", SearchOrder::Hybrid, &view);
+    assert_eq!(probe, want, "the probed word is in hidden records");
+    assert_eq!(search_in(&engine, "zebra merger", SearchOrder::Hybrid, &view), want);
+    let owner = search(&engine, "zebra acquisition", SearchOrder::Hybrid);
+    assert_eq!(owner.len(), 5, "the owner sees the hidden records: {owner:?}");
+}
+
+/// A husk takes no rank for a scoped view, even when a saved vector file still holds its
+/// vector: the word index keeps no owner for a record without text, and the walk never reads
+/// its text. Husked without a forget, the strictest case.
+#[test]
+fn semantic_hybrid_skips_husks_for_a_view() {
+    let model = TestEmbedder::new("test-1");
+    let disk = Arc::new(SimDisk::new(90));
+    let engine = open(disk.clone(), with_model(&model));
+    let at = |engine: &Engine, session: &str, text: &str| {
+        let turn = NewTurn { role: Role::User, content: text.into(), meta: vec![] };
+        engine.append(&scope(session), vec![turn], None).unwrap().first_lsn
+    };
+    let mut husked = vec![at(&engine, "secret", "acquisition")];
+    say(&engine, "secret", "acquisition");
+    husked.push(at(&engine, "mine", "acquisition deal"));
+    say(&engine, "mine", "zebra");
+    say(&engine, "mine", "acquisition merger");
+    embedded(&engine);
+    drop(engine);
+    crate::support::husk(&disk, &husked);
+    let engine = open(disk.clone(), with_model(&model));
+    embedded(&engine);
+    indexed(&engine);
+    let m = engine.metrics().unwrap();
+    let loaded = (m.vector_index_rebuilt, m.vector_index_records);
+    assert_eq!(loaded, (None, 5), "the saved file loads with the husks' vectors");
+    let view = Only("mine");
+    let want = ["acquisition merger", "zebra"];
+    let probe = search_in(&engine, "zebra acquisition", SearchOrder::Hybrid, &view);
+    assert_eq!(probe, want, "no husk weighs a word or takes a vector rank");
+    assert_eq!(search_in(&engine, "zebra merger", SearchOrder::Hybrid, &view), want);
+    let owner = search(&engine, "acquisition deal", SearchOrder::Hybrid);
+    assert!(!owner.iter().any(|hit| hit.contains("deal")), "a husk never shows: {owner:?}");
 }
 
 fn read_file(io: &dyn Io, path: &Path) -> Vec<u8> {

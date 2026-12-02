@@ -32,6 +32,7 @@ use crate::http::{self, Limits, Response, ServerConn, Stream};
 use crate::listen;
 #[cfg(unix)]
 use crate::listen::{self, Installed};
+use crate::scope::Access;
 use atticdb_core::{Engine, EngineError, EngineOptions, ErrorKind, Health};
 use atticdb_tape::{Error, Tape};
 use rustix::event::{PollFd, PollFlags, Timespec};
@@ -189,12 +190,12 @@ impl Shared {
         let check = |head: &crate::http::Head| {
             let started = Instant::now();
             api::check(&self.config.auth, head, tcp)
-                .map(|(route, tenant)| (route, tenant, started))
+                .map(|(route, access)| (route, access, started))
                 .inspect_err(|response| {
                     self.log(&head.method, head.path(), response, "-", started);
                 })
         };
-        while let Some((request, (route, tenant, started))) = conn.next_request(check) {
+        while let Some((request, (route, access, started))) = conn.next_request(check) {
             // Admitted once the body is in, under the tracker lock and only before a stop.
             // After a stop a body still arriving reads EOF, and a read one gets 503 `busy`.
             // Either way nothing was written, and the client retries with the same key.
@@ -205,7 +206,12 @@ impl Shared {
                 open
             };
             let (method, path) = (request.head.method.clone(), request.head.path().to_owned());
-            let tenant = tenant.unwrap_or_default();
+            // Health, stats and metrics have no token. Their access is never used.
+            let access = access.unwrap_or_else(|| Access::owner(""));
+            let tenant = match access.token_name() {
+                "" => access.tenant.clone(),
+                token => format!("{} token={token}", access.tenant),
+            };
             if !admitted {
                 let response = api::busy();
                 let _ = conn.respond_and_close(&response);
@@ -228,10 +234,10 @@ impl Shared {
                 Route::Metrics => api::metrics(&self.engine),
                 Route::Mcp => {
                     let (engine, body) = (&self.engine, &request.body);
-                    hosted::mcp(&self.sessions, engine, &tenant, &request.head, body)
+                    hosted::mcp(&self.sessions, engine, &access, &request.head, body)
                 }
                 _ => {
-                    api::dispatch(&self.engine, &tenant, route, &request.head.target, request.body)
+                    api::dispatch(&self.engine, &access, route, &request.head.target, request.body)
                 }
             };
             let _ = conn.respond(&response);
@@ -563,7 +569,7 @@ fn try_start(config: Config, exit_on_poison: bool, log_requests: bool) -> Result
     let listeners = Listeners { tcp, unix: Some(unix) };
     #[cfg(not(unix))]
     let listeners = Listeners { tcp };
-    let auth = Auth::new(&config.tenants);
+    let auth = Auth::new(&config.tenants).with_scoped(&config.scoped_tokens);
     let max_connections = MAX_CONNECTIONS;
     let lock_path = Some(data_dir.join("LOCK"));
     let config =

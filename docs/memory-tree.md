@@ -8,10 +8,11 @@ The [top README](../README.md#memory-tree) has the short version.
 
 | Key | What goes there | Loaded at chat start |
 |---|---|---|
-| `user/<topic>` | Your preferences and style, for every repo | Yes, in every repo |
+| `user/<topic>` | Your preferences and style, for every repo. In a team tenant, `user/<member>/<topic>` | Yes, in every repo |
 | `repo/<repo>/<area>/<topic>` | 1 project's rules and decisions | Yes, in that repo |
 | `agent/<agent>/<topic>` | Notes for 1 app only | Not yet |
-| `team/<team>/` | Reserved for sync between machines, later | Don't write here yet |
+| `team/<topic>` | A team's shared rules, in a team tenant | Not yet |
+| `kb/<topic>` | Pages an agent curates from notes, later (0009 Phase 2) | Not yet |
 | `atticdb/` | Reserved for AtticDB itself | Don't write here |
 
 `<repo>` is the main folder name of the repo you work in. A git worktree uses its main repo's name.
@@ -41,15 +42,19 @@ atticdb fact set --key repo/myrepo/decisions/search --content "No index. A scan 
 Notes 1 app keeps for itself, such as a tool quirk only that app hits.
 Chat start doesn't load them. An agent reads them with `fact_list` and prefix `agent/<agent>/`.
 
-### `team/<team>/`
+### Team tenants
 
-Reserved. Syncing memory across machines is a later step, and it will use this folder.
-Don't write here yet, so nothing clashes with it later.
+A team can share 1 hosted tenant, with a scoped token per member (design [0013](design/0013-scoped-tokens.md)).
+Then each member's rules go under `user/<member>/`, and rules for everyone go under `team/`.
+A member's token reads the whole tenant. It writes only `user/<member>/`, `repo/`, `team/` and `kb/`, so nobody can change another member's `user/` folder.
+Chat start still reads all of `user/`, so each member's chat sees the others' rules too.
+[Scoped tokens](../crates/atticdb/README.md#scoped-tokens) has the config.
 
 ### `atticdb/`
 
 Reserved for AtticDB's own keys. The pause switches live under `atticdb/pause/`.
 Fact writes and forgets under `atticdb/pause/` are refused with `reserved`. Only `POST /v1/pause` writes them. `atticdb pause`, `atticdb resume` and studio's switches send it.
+A scoped token can't write anywhere under `atticdb/`.
 Keep your own facts out of `atticdb/`.
 
 ## What chat start loads
