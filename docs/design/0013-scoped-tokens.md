@@ -144,4 +144,5 @@ A config without `scoped_tokens` loads and behaves as before. Tenant tokens keep
 - **No write-only tokens.** A token reads what it writes.
 - **No per-token quotas.** One token can still fill the tenant (#211 caps per session).
 - **MCP instructions still call `team/` reserved** (`mcp.rs:338`). Agents of a team tenant need a different line. That's a prompt change, with its own eval.
+- **Search time can hint at how common a word is in hidden records.** A scoped search builds the full candidate list, then drops what the token can't read (`engine.rs:1723`, `:1783`). A word in 20,000 hidden turns took about 14 ms against 1 ms for an absent word in a debug build. A word in 1 hidden record is within noise, so a token can't confirm a single record. Keeping postings per owner would close it. Not done, since the signal is coarse and needs many queries.
 - **No log of who wrote what.** The log line names the token: `tenant=acme token=alice`. It's written only with `--log-requests` or on a 5xx (`serve.rs:250-262`).
