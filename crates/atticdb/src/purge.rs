@@ -1,11 +1,13 @@
 //! `atticdb purge`: erases forgotten records from the store's files (design 0011).
 //!
-//! It runs offline, on 1 hold of the store's `LOCK`. With no `--data-dir` it purges the home,
-//! and stops the home's server first, after asking.
+//! It runs offline, on 1 hold of the store's `LOCK`. With no `--data-dir` it purges the home.
+//! On Unix it asks, then stops the home's server. Windows can't stop it, so there purge asks
+//! nothing, and a running server makes it exit 75.
 
 use crate::serve::EXIT_LOCKED;
 use atticdb_core::{EngineOptions, ErrorKind, Purge, PurgePlan};
 use atticdb_tape::{Error, StdIo, SystemClock};
+#[cfg(unix)]
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,6 +18,7 @@ const LEAVES: &str = "Forgotten content is gone from the store's files. Names, k
 /// What purge can't reach.
 const COPIES: &str = "Old disk blocks, snapshots and backups may still hold copies. See \
                       \"What purge erases\" in the README.";
+#[cfg(unix)]
 const NEEDS_TERMINAL: &str = "atticdb purge needs a terminal, or --yes.";
 
 /// Runs `atticdb purge`. Returns the exit code: 0 when it purged, had nothing to do, was a
@@ -54,6 +57,8 @@ fn try_run(data_dir: Option<&Path>, dry_run: bool, yes: bool) -> Result<u8, (u8,
             Ok(())
         }));
     }
+    // Only Unix can stop the home's server. On Windows a running one makes purge exit 75 below.
+    #[cfg(unix)]
     if home {
         if !yes {
             if !crate::setup::terminal() {
@@ -73,19 +78,21 @@ fn try_run(data_dir: Option<&Path>, dry_run: bool, yes: bool) -> Result<u8, (u8,
                 }
             }
         }
-        #[cfg(unix)]
         crate::upgrade::stop_server(&dir);
     }
+    #[cfg(not(unix))]
+    let _ = yes;
     let (io, clock) = (Arc::new(StdIo::new()), Arc::new(SystemClock));
     let purge = Purge::plan(io, clock, &dir, options).map_err(|error| match error.kind {
-        ErrorKind::Storage(Error::DataDirLocked { holder }) => (
-            EXIT_LOCKED,
-            format!(
-                "{} is locked by {}. Stop the server first: purge runs offline.",
-                dir.display(),
-                holder.trim()
-            ),
-        ),
+        ErrorKind::Storage(Error::DataDirLocked { holder }) => {
+            let stop = match cfg!(windows) && home {
+                true => {
+                    "Stop it first: end atticdb.exe in Task Manager, then run atticdb purge again."
+                }
+                false => "Stop the server first: purge runs offline.",
+            };
+            (EXIT_LOCKED, format!("{} is locked by {}. {stop}", dir.display(), holder.trim()))
+        }
         _ => (1, format!("cannot open {}: {error}", dir.display())),
     })?;
     let plan = purge.summary().clone();
@@ -161,6 +168,7 @@ fn mib(bytes: u64) -> String {
 }
 
 /// Prints `prompt` and reads 1 answer from stdin, trimmed. `None` at the end of stdin.
+#[cfg(unix)]
 fn ask(prompt: &str) -> Option<String> {
     print!("{prompt}");
     let _ = std::io::stdout().flush();

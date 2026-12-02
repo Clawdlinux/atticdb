@@ -306,6 +306,7 @@ atticdb purge             # erase it
 Purge erases the content of forgotten records from the store's files. Run it after a forget that matters, such as a pasted secret.
 It runs with the server stopped. With no flags it purges your home. It asks first, then stops the home's server.
 The next tool call starts the server again. `--yes` skips the question.
+On Windows purge can't stop the server. It asks nothing. If the server runs, it exits 75: end `atticdb.exe` in Task Manager first.
 `--data-dir <dir>` purges another store. If a server holds that store, purge exits 75 and changes nothing.
 It rewrites only the segments that hold forgotten records, 1 at a time. Each needs 1 segment free above the free-space floor.
 Purge frees no space. A store that is read-only from a full disk stays that way.

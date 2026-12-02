@@ -72,6 +72,7 @@ pub const USAGE: &str = "usage:
   What stays visible: https://github.com/Clawdlinux/atticdb#what-a-forget-leaves-visible
   purge erases forgotten content from the store's files. It runs with the server stopped.
   With no --data-dir it purges the home, and stops its server after asking, unless --yes.
+  Windows can't stop it: stop the server first. There purge asks nothing.
   With --data-dir a running server makes it exit 75. --dry-run prints the plan only.
   It needs 1 segment free above the free-space floor. It frees no space.
   forget session needs --agent and --session. The other forget verbs take neither.

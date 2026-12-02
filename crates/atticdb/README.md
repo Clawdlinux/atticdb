@@ -511,9 +511,10 @@ atticdb purge [--data-dir <dir>] [--dry-run] [--yes]
 It erases the content of forgotten records from the store's files (design 0011). See [Purge forgotten records](../../README.md#purge-forgotten-records) for what it erases and what it leaves.
 
 - With no `--data-dir` it purges the home. It asks first, then stops the home's server as `upgrade` does. `--yes` skips the question. Without a terminal on stdin it needs `--yes`.
+  On Windows it can't stop the server, so it asks nothing. A running server makes it exit 75 and say to end `atticdb.exe` in Task Manager first.
   The home's server config gives the engine options, its `semantic_model` included. A purge embeds nothing, and keeps a current `VECTORS`.
 - With `--data-dir` it never stops a server. A held lock exits 75 and changes nothing. Hosted, the operator runs it this way in a maintenance window. Tenants can't request it.
-- `--dry-run` prints the plan line and changes nothing.
+- `--dry-run` prints the plan line and changes nothing. It plans on a copy, as `verify` does, with the store's `LOCK` held, so it needs as much free space as the store, unless the filesystem clones files. The copy goes next to the data directory.
 - It holds the store's `LOCK` once, from the plan to the end. `LOCK` names `purge` meanwhile.
 - Before each segment it needs the free-space floor plus 1 segment free. Else it stops with exit 1 and loses nothing.
 - After a failure or a crash, each segment file is whole, old or new. Run it again to finish. The server starts and serves meanwhile, with a full replay at each start.
