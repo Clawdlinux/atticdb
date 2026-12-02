@@ -163,7 +163,7 @@ Purge is store-wide: 1 run erases every tenant's forgotten records. So a hosted 
 
 Purge runs on an engine opened in a maintenance mode, with these rules:
 
-- **1 lock hold.** `atticdb purge` takes `LOCK` once and holds it from step 1 to step 8. Its `LOCK` text names `purge` (`dir.rs:427-431`). No step closes and reopens the tape. The step 7 rebuild reuses the held lock.
+- **1 lock hold.** `atticdb purge` takes `LOCK` once and holds it from step 1 to step 8. Its `LOCK` text names `purge` (`dir.rs:427-431`). As built (D128), a `HeldLock` keeps it, and every tape of the run opens on it through `TapeOptions::held_lock`. The plan's maintenance open closes before the rewrite, and the step 7 rebuild is a second maintenance open on the same lock. The lock is never released in between.
 - **No writes.** It accepts no appends, starts no embedder and no vector builder.
 - **Vectors kept.** It skips `drop_vectors` at open (`engine.rs:725`, `engine.rs:1055-1067`). Step 6 decides about `VECTORS` instead.
 
@@ -179,7 +179,7 @@ A current file holds no forgotten vector. Its load check compares headers only (
 1. **Open.** Maintenance open. Normal recovery runs: it resumes a cut, trims a torn tail and raises the superblock. The engine has the forget set.
 2. **Plan.** Walk every durable `Turn` and `Fact`. Keep the hidden ones that aren't husks yet. Record each LSN with its header, grouped by segment. The target is the durable LSN.
 3. **Space.** Check free space before writing anything. See "Disk space".
-4. **Intent.** `atomic_install` `PURGE` with state `running` and the target. This runs on every purge. Then remove `CHECKPOINT` and the `ckpt-*` files, and sync the directory. Then raise the MANIFEST to version 4.
+4. **Intent.** `atomic_install` `PURGE` with state `running` and the target. This runs on every purge with records to erase, or after an interrupted run. Then remove `CHECKPOINT` and the `ckpt-*` files, and sync the directory. Then, when the plan has records, raise the MANIFEST to version 4. Then delete `VECTORS` when it holds a vector of a planned record, or when this run follows an interrupted one (D128).
 5. **Per segment S, in ascending order:**
    1. Remove a stale `purge.tmp`. Create it and allocate the segment size, as `prepare_segment` does (`dir.rs:544-556`).
    2. Stream S into it, 1 whole transaction at a time (at most 4 MiB). Copy every byte, except: each planned payload becomes its husk. A header that differs from the plan aborts the run.
@@ -187,9 +187,9 @@ A current file holds no forgotten vector. Its load check compares headers only (
    4. Sync `purge.tmp`.
    5. Rename `purge.tmp` over `seg-S.zdb`. This is S's commit point. The old file, with the forgotten bytes, loses its name.
    6. Sync the directory.
-   7. Swap the tape's open handle for S to the new file.
+   7. No tape is open during the rewrite, so no read handle needs swapping. `Rewriter` works on the held lock alone.
 6. **Vectors.** Delete `VECTORS.next`. Keep `VECTORS` only if load's checks pass: LSN at most durable, header mark matches, no forget above it (`vector_index.rs:383-397`). Else delete it.
-7. **Rebuild.** Reset the engine state and replay the tape from LSN 1. Save a full checkpoint. Remove any `ckpt-*` file outside its chain.
+7. **Rebuild.** A second maintenance open on the held lock. `PURGE` says running, so it replays the tape from LSN 1 and removes every checkpoint file. It does step 6 too. It saves a full checkpoint. Its hot cache starts empty.
 8. **Done.** `atomic_install` `PURGE` with state `done`. Release `LOCK`.
 
 #### The checkpoint barrier
@@ -249,8 +249,8 @@ The mark is the kind, txn, commit time and tenant of the record at `done_through
 - An operator cut may drop `done_through` and reuse its LSN. So every engine open checks it before the writer starts.
   If `done_through` is above the durable LSN, or its mark differs, open voids it to 0 with an `atomic_install`.
   The first open after a cut sees the lower durable LSN, so no reused LSN slips past.
-- `forgets_unpurged` counts `Forget` records above `done_through`. Open counts them in the background with header-only reads (`read_if`, as `vector_index.rs:444-454`). Each published forget adds 1.
-- Until that count is done, stats report it as unknown. Doctor never prints "nothing waiting" from an unknown count.
+- `forgets_unpurged` counts `Forget` records above `done_through`. As built (D128), open counts them from recovery's walk of every frame, which `RecoveryReport::forget_lsns` lists. No second scan runs, so the count is known when open returns. Each published forget adds 1.
+- A maintenance open has no count. Doctor never prints "nothing waiting" without one.
 
 ### Indexes
 
@@ -340,7 +340,7 @@ purge: interrupted. Run atticdb purge to finish it.
 ```
 
 Doctor reads `PURGE` without the lock, as it reads the MANIFEST (`dir.rs:297-303`, `doctor.rs:391`).
-The waiting count comes from the server's stats. With no server, or an unknown count, doctor prints only the `PURGE` state.
+The waiting count comes from the server's stats. With no server, or on Windows, which serves no stats, doctor prints only the `PURGE` state.
 
 ## Test plan
 
@@ -398,7 +398,9 @@ Per `TESTING.md`: extend existing tests first, 1 scenario with many assertions, 
 ## Left to the builder
 
 - The API split. Suggested: a tape primitive rewrites given LSNs through a same-length payload callback, and the core plans and orchestrates.
+  Built that way: `Rewriter::rewrite_segment` in the tape, `Purge` in the core.
 - How the step 7 rebuild reuses the held lock. For example, a tape reopen that takes the held `DataDir`.
+  Built as `HeldLock`, which any tape and `Rewriter` open on (D128).
 - How a digestless count reaches `receipt()` on the tape path. For example, a longer cached reply.
 - Rename `HotCache::purge` and `Engine::purge` (`atticdb-core/src/hot_cache.rs:164`, `engine.rs:1083`) to `evict_hidden`, so "purge" means 1 thing.
 
