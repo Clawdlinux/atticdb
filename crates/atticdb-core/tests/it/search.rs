@@ -1,7 +1,8 @@
-use crate::support::{indexed, open, options, scope, turn};
+use crate::support::{indexed, open, options, scope, turn, Only};
 use atticdb_core::{
-    forget::Selector, Engine, EngineOptions, ErrorKind, Hit, NewFact, NewTurn, Outcome, Record,
-    RecordKind, RecordQuery, Role, Scope, SearchOrder, SearchQuery, SessionQuery, WindowQuery,
+    forget::Selector, Engine, EngineOptions, ErrorKind, Everything, Hit, NewFact, NewTurn, Outcome,
+    Record, RecordKind, RecordQuery, Role, Scope, SearchOrder, SearchQuery, SessionQuery, View,
+    WindowQuery,
 };
 use atticdb_tape::SimDisk;
 use std::sync::Arc;
@@ -666,7 +667,12 @@ fn r(words: &str) -> SearchQuery {
 
 /// The 1 page of a ranked search, as `session:content` or `key=content`.
 fn ranked(engine: &Engine, tenant: &str, query: SearchQuery) -> Vec<String> {
-    let page = engine.search(tenant, query).unwrap();
+    ranked_in(engine, tenant, query, &Everything)
+}
+
+/// [`ranked`] over only what `view` sees.
+fn ranked_in(engine: &Engine, tenant: &str, query: SearchQuery, view: &dyn View) -> Vec<String> {
+    let page = engine.search_in(tenant, query, view).unwrap();
     assert_eq!(page.next, None, "ranked results have no next page");
     page.hits
         .into_iter()
@@ -917,6 +923,39 @@ fn ranked_search_scores_records_above_the_index_watermark() {
     ];
     assert_eq!(ranked(&engine, "tenant", r("caroline sunrise")), expected);
     assert_eq!(ranked(&engine, "tenant", r("zebra")), ["s:zebra crossing"], "unseen by the index");
+}
+
+/// A reader that sees 1 session can't learn whether a word is in records it can't see. It
+/// could compare the order of 2 of its own hits: 1 holding a word only it has, 1 holding the
+/// probed word. So weights count only what the view sees, and hidden records use no visit.
+#[test]
+fn ranked_search_weighs_words_by_what_the_view_sees() {
+    for walk in WALKS {
+        let opts = EngineOptions { search_walk_first: walk, ..options() };
+        let engine = open(Arc::new(SimDisk::new(77)), opts);
+        for _ in 0..3 {
+            say(&engine, &scope("secret"), "zebra acquisition");
+            say(&engine, &scope("secret"), "acquisition");
+        }
+        set(&engine, "deal", "acquisition");
+        say(&engine, &scope("mine"), "zebra");
+        say(&engine, &scope("mine"), "acquisition merger");
+        indexed(&engine);
+        let view = Only("mine");
+        // Both words are in 1 visible record each, so both pairs tie. Ties go newest first.
+        let want = ["mine:acquisition merger", "mine:zebra"];
+        let probe = ranked_in(&engine, "tenant", r("zebra acquisition"), &view);
+        let control = ranked_in(&engine, "tenant", r("zebra merger"), &view);
+        assert_eq!(probe, want, "walk {walk}: the probed word is in hidden records");
+        assert_eq!(control, want, "walk {walk}");
+        // The hidden records score highest, but cost no visit: 2 visits read both hits.
+        let two = SearchQuery { visits: 2, ..r("zebra acquisition") };
+        assert_eq!(ranked_in(&engine, "tenant", two, &view), want, "walk {walk}");
+        // The owner sees the hidden records, and the word they share weighs less.
+        let owner = ranked(&engine, "tenant", r("zebra acquisition"));
+        assert_eq!(owner[..3], ["secret:zebra acquisition"; 3], "walk {walk}");
+        assert_eq!(owner[3], "mine:zebra", "walk {walk}");
+    }
 }
 
 /// An engine without a model can't update a vector index left by one that had it. So it

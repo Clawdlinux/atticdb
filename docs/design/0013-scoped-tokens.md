@@ -82,7 +82,7 @@ Members get `kb/*` because 0009 Phase 2 has any connected agent run the curate p
 | `GET /v1/facts/get`, `/history` | A key outside the read set reads as missing: `fact: null`, no revisions. |
 | `GET /v1/facts/list` | The list is narrowed per read pattern. Each prefix pattern that meets the query's prefix is listed on its own. Each exact key is read with a get. The results merge in key order. Nothing outside is walked, so every `next` is a readable key. |
 | `GET /v1/window` | A session outside the read set reads as empty. |
-| `GET /v1/search` | The engine walk skips hits outside the read set, as if they weren't there (`Engine::search_in`). They fill no page, and `next` is a visible hit's LSN. The one exception is a walk that runs out of visits. Its `next` is a tape position shared by all tenants, as it is for owners today. |
+| `GET /v1/search` | The engine walk skips hits outside the read set, as if they weren't there (`Engine::search_in`). They fill no page, and `next` is a visible hit's LSN. The one exception is a walk that runs out of visits. Its `next` is a tape position shared by all tenants, as it is for owners today. Relevance and hybrid order weigh words only by readable records. See "Ranked search" below. |
 | `GET /v1/records` | Same as search, by `Engine::records_in`. |
 | `GET /v1/sessions` | The engine skips sessions outside the read set, totals included (`Engine::sessions_in`). `next` is a visible session. |
 | `GET /v1/export` | The engine skips entries outside the read set (`Engine::export_in`). They use no byte budget, and `next` names a visible fact or session. |
@@ -96,6 +96,18 @@ Members get `kb/*` because 0009 Phase 2 has any connected agent run the curate p
 Reads never 403 on scope. A scoped token sees a store that holds only its scope. That also means it can't probe for keys outside it.
 
 No cursor names what a token can't read. Filtering a page after the engine builds it isn't enough. The engine's `next` would still name the next hidden key or session. So the filter runs inside the walk, through 1 engine trait, `View`. A tenant token reads through `Everything`, so its pages don't change.
+
+### Ranked search
+
+Filtering hits isn't enough for `order=relevance`. A word's IDF comes from `N` and `df`, and those counted every record of the tenant. So a token could probe a word it can't read. It writes 2 records: `ref` holds a word only it has, `cand` holds the probe word. If the probe word is in hidden records, its weight drops, and `ref` ranks above `cand`. Repeating the `ref` word gives counts. Hybrid order leaked the same way, and hidden records also took ranks in both fused lists.
+
+So for a scoped token, the word index counts only what the token reads:
+- The index keeps each record's owner: its session or fact key. That's 12 bytes per record, plus each owner's name once, inside `search_index_mib`.
+- Per query, the engine asks the token's `View` once per session and fact key the index holds. `N` sums the records of the owners it sees. `df` and the index's candidates keep only their LSNs. A hidden record never scores, and uses no visit.
+- Hybrid order drops vectors of records the token can't read before it fuses. A record above the word index's watermark counts as readable only if the walk read it.
+- A token that reads every key and session (`*` and `*`) and the owner skip all this. Their results don't change.
+
+We didn't refuse `order=relevance` for scoped tokens. It's the default for `memory_search` and `atticdb search`, so refusing it would break search on every scoped `/mcp` session. The exact count costs 1 pattern match per owner per query, the same as `GET /v1/sessions` does today.
 
 ### The 403
 

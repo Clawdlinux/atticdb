@@ -366,6 +366,44 @@ fn reads_show_only_the_scope() {
     }
 }
 
+/// The order of a scoped token's own relevance hits says nothing about records it can't read.
+/// Its probe pairs a word only it has with a word that may be hidden elsewhere.
+#[test]
+fn relevance_order_says_nothing_about_hidden_records() {
+    let store = Store::start();
+    for i in 0..3 {
+        let body = append("copilot", "hidden-s", "acquisition", &format!("deal {i}"));
+        assert_eq!(store.post(TOKEN_A, "/v1/append", &body).0, 200);
+    }
+    let fact = put("sandbox/run-42/ref", "quokka", "ref");
+    assert_eq!(store.post(SANDBOX, "/v1/facts/put", &fact).0, 200);
+    let turn = append("", "run-42", "acquisition merger", "cand");
+    assert_eq!(store.post(SANDBOX, "/v1/append", &turn).0, 200);
+    // Words weigh by the word index, built in the background.
+    let started = std::time::Instant::now();
+    loop {
+        let (_, stats) = store.running.vias[1].call(None, None, "GET", "/v1/stats", None);
+        if stats["search_index_lsn"] == stats["durable_lsn"] {
+            break;
+        }
+        assert!(started.elapsed().as_secs() < 20, "the index never caught up: {stats}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let order = |token: &str, words: &str| -> Vec<String> {
+        let target = format!("/v1/search?q={words}&order=relevance&limit=100");
+        let (status, page) = store.get(token, &target);
+        assert_eq!(status, 200, "{target}: {page}");
+        let hits = page["hits"].as_array().unwrap();
+        hits.iter().map(|hit| hit["content"].as_str().unwrap().to_owned()).collect()
+    };
+    // 1 visible record holds each word, so both pairs tie. Ties go newest first.
+    let want = ["acquisition merger", "quokka"];
+    assert_eq!(order(SANDBOX, "quokka%20acquisition"), want, "acquisition is in hidden notes");
+    assert_eq!(order(SANDBOX, "quokka%20merger"), want);
+    // A member reads every record, so the shared word weighs less for it.
+    assert_eq!(order(ALICE, "quokka%20acquisition")[0], "quokka");
+}
+
 /// A scoped token can't reach AtticDB's own keys, forget by LSN, set a pause switch, or change
 /// its scope. `wide` may write every key and session, and still gets none of these.
 #[test]

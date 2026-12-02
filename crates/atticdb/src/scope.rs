@@ -139,6 +139,12 @@ impl Grant {
         self.read.sessions.iter().any(|pattern| pattern.matches(session))
     }
 
+    /// Whether this token reads every key and session.
+    pub fn reads_all(&self) -> bool {
+        let all = |patterns: &[Pattern]| patterns.contains(&Pattern::All);
+        all(&self.read.keys) && all(&self.read.sessions)
+    }
+
     /// What a list under `prefix` may read: the key prefixes to list and the exact keys to
     /// get. A range inside another is left out, and so is a key inside a range. So a list never
     /// walks a key outside the scope, and every cursor it returns is readable. `None` when
@@ -309,6 +315,10 @@ impl View for Access {
 
     fn session(&self, _: &str, session: &str) -> bool {
         self.reads_session(session)
+    }
+
+    fn all(&self) -> bool {
+        self.grant.as_ref().is_none_or(|grant| grant.reads_all())
     }
 }
 

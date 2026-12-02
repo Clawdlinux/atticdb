@@ -228,6 +228,11 @@ pub trait View {
     fn key(&self, key: &str) -> bool;
     /// Whether the turns of `agent`'s `session` are visible.
     fn session(&self, agent: &str, session: &str) -> bool;
+    /// Whether every record is visible. Ranked search then skips the work of weighing words
+    /// by visible records only. Return true only when `key` and `session` always do.
+    fn all(&self) -> bool {
+        false
+    }
 }
 
 /// A [`View`] of every record.
@@ -240,6 +245,10 @@ impl View for Everything {
     }
 
     fn session(&self, _: &str, _: &str) -> bool {
+        true
+    }
+
+    fn all(&self) -> bool {
         true
     }
 }
@@ -1855,6 +1864,10 @@ impl Engine {
     /// watermark from postings. Every word is scored, however common. The newest records are
     /// walked and scored from their text, with the same `df`. Then the best are read in order
     /// through the same checks as newest order.
+    ///
+    /// Unless `view` sees [`View::all`], `N`, `df` and the index's candidates count only the
+    /// records it sees. Else the order of 2 visible hits would say whether a word is in hidden
+    /// records. That asks `view` once per session and fact key the index holds.
     fn search_ranked(
         &self,
         tenant: &str,
@@ -1872,17 +1885,32 @@ impl Engine {
         // Release the state lock before any tape read.
         drop(state);
         let top = query.before.map_or(snapshot, |before| before.saturating_sub(1).min(snapshot));
-        // `df` counts every indexed LSN, so `before` and the walk don't change a word's weight.
-        let (watermark, n, mut postings) = self
+        // `df` counts every indexed LSN `view` sees, so `before` and the walk don't change a
+        // word's weight.
+        let all = view.all();
+        let (watermark, n, mut postings, seen) = self
             .indexer
             .current(|index| {
+                let seen = (!all).then(|| index.seen(id, view));
                 let pairs = words.iter().zip(&stems);
                 let lists: Vec<Vec<u64>> = pairs
-                    .map(|(word, stem)| index.lsns(id, word, stem.as_deref(), u64::MAX))
+                    .map(|(word, stem)| {
+                        let mut lsns = index.lsns(id, word, stem.as_deref(), u64::MAX);
+                        if let Some(seen) = &seen {
+                            lsns.retain(|&lsn| index.sees(id, seen, lsn));
+                        }
+                        lsns
+                    })
                     .collect();
-                (index.lsn, index.records(id), lists)
+                let n = seen.as_ref().map_or_else(|| index.records(id), |seen| seen.records);
+                (index.lsn, n, lists, seen)
             })
             .unwrap_or_default();
+        // Without the index, a partial view sees nothing through it.
+        #[cfg(feature = "semantic")]
+        let seen = (!all).then(|| seen.unwrap_or_default());
+        #[cfg(not(feature = "semantic"))]
+        let _ = seen;
         postings.resize(words.len(), Vec::new());
         let indexed = watermark.min(top.saturating_sub(self.walk_first));
         // Below `indexed`, scores come from postings. Weights add in query order on both paths.
@@ -1912,6 +1940,9 @@ impl Engine {
         // The lowest LSN the walk read. Hybrid search reads records at or above it for free.
         #[cfg(feature = "semantic")]
         let mut walked_floor = top + 1;
+        // The walked records `view` sees, for hybrid search's vector list.
+        #[cfg(feature = "semantic")]
+        let mut walked_seen = HashSet::new();
         let mut ranked: Vec<Candidate> =
             scores.into_iter().map(|(lsn, score)| Candidate { score, lsn }).collect();
         let from_index = ranked.len();
@@ -1928,13 +1959,19 @@ impl Engine {
                 walked_floor = lsn;
             }
             let Some(frame) = reader.read_if(lsn, mine)? else { continue };
-            let got = std::cell::Cell::new(None);
+            // `search_pick` calls `found` only for a record `view` sees.
+            let (got, reached) = (std::cell::Cell::new(None), std::cell::Cell::new(false));
             let found = |fields: &[&[u8]]| {
+                reached.set(true);
                 got.set(score(fields));
                 got.get().is_some()
             };
             if self.search_pick(&frame, view, found)?.is_some() {
                 ranked.extend(got.get().map(|score| Candidate { score, lsn }));
+            }
+            #[cfg(feature = "semantic")]
+            if reached.get() && seen.is_some() {
+                walked_seen.insert(lsn);
             }
         }
         // Below, each index candidate costs 1 visit and a walked one costs none. So phase 2
@@ -1952,7 +1989,8 @@ impl Engine {
             // Every candidate is read through the same checks. One the walk didn't read costs
             // a visit, as in relevance order. A vector candidate needs no query word.
             let (mut hits, mut bytes) = (Vec::new(), 0usize);
-            for lsn in self.fuse(id, &query.query, top, ranked) {
+            let seen = seen.as_ref().map(|seen| (seen, &walked_seen));
+            for lsn in self.fuse(id, &query.query, top, ranked, seen) {
                 if lsn < walked_floor {
                     if visited == query.visits {
                         continue;
@@ -2004,15 +2042,38 @@ impl Engine {
     /// The word ranking fused with the vector ranking for `text`, best first. Each list gives
     /// its top [`FUSE_DEPTH`]. A record scores `1 / (RRF_K + rank)` per list it is in, rank
     /// from 1. Ties go newest first. The constants are the usual ones, fixed before LoCoMo ran.
+    ///
+    /// With `seen`, the vector list holds only records the view sees: in the word index's
+    /// owners or among the walked LSNs. So a hidden record takes no rank. `words` holds only
+    /// visible records already.
     #[cfg(feature = "semantic")]
-    fn fuse(&self, id: u32, text: &str, top: u64, mut words: Vec<Candidate>) -> Vec<u64> {
+    fn fuse(
+        &self,
+        id: u32,
+        text: &str,
+        top: u64,
+        mut words: Vec<Candidate>,
+        seen: Option<(&crate::search_index::Seen, &HashSet<u64>)>,
+    ) -> Vec<u64> {
         words.sort_unstable_by(|a, b| b.cmp(a));
         words.truncate(FUSE_DEPTH);
         let words: Vec<u64> = words.into_iter().map(|found| found.lsn).collect();
         // The query is embedded before the index lock is taken.
         let nearest = self.vectors.as_ref().and_then(|vectors| {
             let query = vectors.embedder().embed(text);
-            vectors.with(|index| index.top(id, &query, top + 1, FUSE_DEPTH))
+            let nearest = |keep: &dyn Fn(u64) -> bool| {
+                vectors.with(|index| index.top(id, &query, top + 1, FUSE_DEPTH, keep))
+            };
+            match seen {
+                None => nearest(&|_| true),
+                // The word index's lock, then the vectors'. Nothing takes them the other way.
+                Some((seen, walked)) => self
+                    .indexer
+                    .with(|index| {
+                        nearest(&|lsn| walked.contains(&lsn) || index.sees(id, seen, lsn))
+                    })
+                    .flatten(),
+            }
         });
         let mut fused: HashMap<u64, f64> = HashMap::new();
         for list in [words, nearest.unwrap_or_default()] {
