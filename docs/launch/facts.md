@@ -73,17 +73,19 @@ This tests each server's native MCP tools, not custom client-side locking.
 
 Source: [bench/H2H.md](../../bench/H2H.md) and [bench/h2h.sh](../../bench/h2h.sh).
 Azure `Standard_L8s_v3`, Linux ext4, 256-byte appends, `fsync` before every ack, medians of 7 interleaved reps.
+Premium SSD v2 rows: 2026-10-24. Local NVMe row: 2026-12-02 at `ffd43be`, after `#286` (H2H.md, Regression).
 
 | Disk and load | AtticDB | Redis 8.10.2 | Valkey 9.1.2 | DiceDB 1.0.0 | SQLite 3.45.1 WAL FULL |
 |---|---:|---:|---:|---:|---:|
 | Premium SSD v2, 16 writers (acks/s) | 9,328 | 5,151 | 5,096 | 5,086 | 1,421 |
 | Premium SSD v2, 16 writers (max latency) | 4.2 ms | 16.3 ms | 25.8 ms | 11.3 ms | 46,788 ms |
 | Premium SSD v2, 64 writers, 5 ms think (p50) | 1.3 ms | 2.9 ms | 2.9 ms | 2.8 ms | 3.9 ms |
-| Local NVMe, 16 writers (acks/s) | 48,611 | 44,572 | 42,928 | 44,693 | 24,936 |
+| Local NVMe, 16 writers (acks/s) | 42,487 | 44,261 | 43,904 | 45,172 | 24,281 |
 
 Losses to state plainly:
 - SQLite runs in process and wins closed-loop `p50` at every writer count (`32 µs` on NVMe, `704 µs` on SSD v2).
 - On Premium SSD v2, SQLite has lower `p99` at 4 writers (`2.0 ms` vs `2.4 ms`) and 16 writers (`1.7 ms` vs `2.7 ms`). Its max latency spikes to `9.9 s` and `46.8 s` on WAL checkpoints.
+- On local NVMe at 16 writers, Redis, Valkey and DiceDB ack more than AtticDB. Default turn compression costs AtticDB about 15% there: `49,982` acks/s with it off.
 - Past 16 writers on local NVMe, a single writer thread caps AtticDB near `68K` acks/s (`#52`).
 
 ### 3. Equal-budget retrieval vs SQLite FTS5

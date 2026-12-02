@@ -2,6 +2,8 @@
 
 Local NVMe: run on 2026-11-30 at AtticDB `f025efe`. Premium SSD v2: run on 2026-10-24 at `02b43e5`, not rerun, since that disk no longer exists. Raw rows: [h2h-nvme.tsv](h2h-nvme.tsv), [h2h-premium-v2.tsv](h2h-premium-v2.tsv), and the agent-shaped `h2h-*-think5.tsv` and `h2h-*-think50.tsv`. Runbook: [h2h.sh](h2h.sh). Changes against 2026-10-24 are in [Since 2026-10-24](#since-2026-10-24).
 
+The NVMe tables predate #286, which fixed an append throughput regression from #271. Closed-loop NVMe on main after the fix, run on 2026-12-02 at `ffd43be`, is in [Regression](#regression).
+
 ![Durable acks per second and p99 latency, by disk and writer count](h2h.svg)
 
 Redraw with `python3 bench/h2h_chart.py`. The chart shows the closed-loop runs.
@@ -93,7 +95,7 @@ AtticDB beats Redis, Valkey and DiceDB in every cell on this disk. It acks 1.8x 
 
 ## Local NVMe
 
-From 2026-11-30, AtticDB `f025efe`.
+From 2026-11-30, AtticDB `f025efe`. These tables predate #286. Against main now, AtticDB's 16-writer acks/s here is 5% low and its p99 1.8x high. See [Regression](#regression).
 
 | Writers | System | Acks/s | p50 µs | p99 µs | p99 range µs | p99.9 µs | max µs |
 |---|---|---|---|---|---|---|---|
@@ -178,10 +180,60 @@ What moved:
   - `8382317`, the commit before: 51,917 acks/s, 10.3 requests per sync group.
   - `4ab6fca`: 6,539 acks/s, 1.1 requests per group. `f025efe` gets 6,421 to 6,820.
   - At 16 writers, `8382317` against `f025efe`, 2 fast reps each: 43,423 and 43,729 against 40,668 and 40,440 acks/s. p99 553 and 546 against 932 and 974 µs.
-  - A cpu-clock profile of `f025efe` at 32 writers spends 53% in the kernel's wakeup path (`_raw_spin_unlock_irqrestore`, `finish_task_switch`). We haven't confirmed the mechanism. A likely one: each take wakes every waiting connection thread, and only the oldest ticket may go.
+  - A cpu-clock profile of `f025efe` at 32 writers spends 53% in the kernel's wakeup path (`_raw_spin_unlock_irqrestore`, `finish_task_switch`). #286 confirmed the mechanism and fixed it. See [Regression](#regression).
 - Turn compression is new since 2026-10-24 and on by default. With it off, 16 writers ack 45,527 to 46,281/s against 39,891 to 40,473 with it on, 3 reps each. p99 stays about 950 to 1,050 µs either way. Turning the word index off gains about 4%.
 - AtticDB's 64-writer acks/s counts as worse by the rule, but it moved 0.8%: 11,687 to 11,593. Think time sets that number.
 - Under agent load AtticDB's p50 rose: 148 to 187 µs at 64 writers, and 138 to 181 at 256. Its p99 medians fell, 416 to 344 and 558 to 294, but stay inside the old ranges.
+
+## Regression
+
+AtticDB's durable appends on NVMe regressed after #271, and #286 fixed most of it. The 2026-11-30 run above found it. At 16 writers AtticDB fell from 48,611 to 40,190 acks/s, and p99 rose from 502 to 1,027 µs. At 32 writers it fell to about 6,500 acks/s. `8382317`, the commit before #271, got 51,917 there.
+
+Cause. `4ab6fca` (#271) made `http::Budget` first come, first served. Every take got a ticket, and every take and free called `notify_all`. Every append takes a `PARSERS` slot, a budget of 2. So each free woke every waiting connection thread, and only the oldest could go. A free slot then sat idle until that thread got a CPU. Sync groups shrank: 32 writers went from 10.3 requests per group to 1.1.
+
+Fix. `ffd43be` (#286, D127) makes the parse slots a counting semaphore with no queue. A free slot goes to whichever taker runs first, and a free wakes 1 waiter. The send budget stays first come, first served, but wakes only the oldest waiter.
+
+### Rerun, 2026-12-02
+
+Same VM and setup as above. Closed loop, 5,000 appends of 256 bytes per writer, a fresh data directory per run, Docker and monitoring stopped. Main at `ffd43be`, AtticDB and Redis at 16, 32 and 64 writers, 5 interleaved reps: [h2h-nvme-fix.tsv](h2h-nvme-fix.tsv). A same-day control at `d59bc03`, main just before #286, AtticDB at 16 and 32 writers, 3 reps: [h2h-nvme-pre-fix.tsv](h2h-nvme-pre-fix.tsv). Slow mode excluded 1 of 30 runs in the first (Redis, 16 writers, rep 1) and none in the control.
+
+Medians, with the range across reps. Requests per sync group come from `/metrics`.
+
+| Writers | Build | Runs | Acks/s | p99 µs | Requests per group |
+|---|---|---|---|---|---|
+| 16 | `f025efe`, before #286 | 2026-11-30, 7 reps | 40,190 (39,667 to 40,461) | 1,027 (990 to 1,046) | 4.0 to 4.1 |
+| 16 | `d59bc03`, before #286 | 3 reps | 39,422 (39,060 to 39,578) | 1,031 (973 to 1,052) | 4.0 to 4.1 |
+| 16 | `ffd43be`, after #286 | 5 reps | 42,130 (42,013 to 42,511) | 572 (568 to 581) | 4.6 |
+| 16 | Redis | 5 reps | 43,716 (41,958 to 44,328) | 558 (547 to 584) | |
+| 32 | `f025efe`, before #286 | 2026-11-30, 4 runs, 8,000 per writer | 6,621 (6,547 to 6,820) | 6,318 (6,165 to 6,428) | 1.1 |
+| 32 | `d59bc03`, before #286 | 3 reps | 6,565 (6,366 to 6,930) | 6,320 (6,121 to 6,509) | 1.1 to 1.2 |
+| 32 | `ffd43be`, after #286 | 5 reps | 50,093 (49,910 to 50,170) | 1,017 (995 to 1,031) | 10.2 to 10.3 |
+| 32 | Redis | 5 reps | 60,224 (57,850 to 61,135) | 914 (900 to 957) | |
+| 64 | `f025efe`, before #286 | 2026-11-30, 1 run, 8,000 per writer | 2,947 | 26,004 | |
+| 64 | `ffd43be`, after #286 | 5 reps | 53,835 (53,451 to 53,950) | 1,932 (1,912 to 2,035) | 23.7 to 24.3 |
+| 64 | Redis | 5 reps | 72,328 (71,865 to 76,024) | 1,651 (1,557 to 1,665) | |
+
+What it shows:
+- 32 writers: 7.6x the same-day control, 50,093 against 6,565 acks/s. Requests per group are back to 10.2, as before #271. It's within 4% of `8382317`'s 51,917, a single run at 8,000 per writer.
+- 64 writers: 53,835 acks/s, against 2,947 before the fix.
+- 16 writers: 7% more acks than the control, and p99 fell from 1,031 to 572 µs. `8382317` got 43,423 and 43,729 acks/s and a p99 of 546 and 553 µs on 2026-11-30.
+- **16-writer AtticDB is still under 2026-10-24's 48,611 acks/s.** Main gets 42,130.
+- The rest of the gap is turn compression. It's new since 2026-10-24 and `auto` in new configs. `02b43e5` had none. An ad hoc A/B on `ffd43be`, 3 interleaved reps each, `"compression": "off"` against the default:
+
+| Writers | Compression | Acks/s | p99 µs | Requests per group |
+|---|---|---|---|---|
+| 16 | auto | 42,439 (42,369 to 42,440) | 573 (570 to 575) | 4.6 |
+| 16 | off | 49,982 (49,754 to 50,199) | 473 (467 to 474) | 5.3 |
+| 32 | auto | 50,293 (50,252 to 50,541) | 1,015 (985 to 1,040) | 10.1 to 10.2 |
+| 32 | off | 61,088 (60,990 to 61,271) | 798 (797 to 816) | 11.4 to 11.5 |
+
+- With compression off, main beats 48,611 at 16 writers, and Redis's 60,224 at 32.
+- With the default config, Redis still leads past 16 writers. Per rep, AtticDB gets 0.96x Redis at 16 writers, 0.83x at 32 and 0.74x at 64. Host CPU was 68% to 83% busy for AtticDB runs and 19% to 32% for Redis, client included. [#52](https://github.com/Clawdlinux/atticdb/issues/52) tracks it.
+
+The full closed-loop matrix on `ffd43be`, all 5 systems at 1, 4 and 16 writers with 7 reps, is in [h2h-nvme-fix-all.tsv](h2h-nvme-fix-all.tsv). Slow mode excluded 3 of 105 runs there. 1 stayed slow after 2 reruns: Valkey at 4 writers, rep 1. #286 didn't move AtticDB at 1 or 4 writers:
+- 1 writer: 8,367 acks/s (6,846 to 8,959) against 8,596 on `f025efe`. p99 139 against 140 µs.
+- 4 writers: 20,966 (20,887 to 21,225) against 21,232. p99 244 against 240 µs. The drop from 24,516 on 2026-10-24 is still there. We haven't measured its cause. Compression is a candidate.
+- 16 writers: 42,487 (42,224 to 42,642), p99 565 µs. Redis, Valkey and DiceDB get 43,904 to 45,172, p99 538 to 557.
 
 ## Why
 
@@ -234,4 +286,4 @@ The client shares the server's vCPUs. On an L16s_v3 we pinned the server to vCPU
 
 ## Not covered
 
-PostgreSQL, Ultra Disk, replicated setups, reads, payloads other than 256 bytes, and writes without `fsync`. Past 16 writers on NVMe, AtticDB `f025efe` collapses: see [Since 2026-10-24](#since-2026-10-24) and [#52](https://github.com/Clawdlinux/atticdb/issues/52).
+PostgreSQL, Ultra Disk, replicated setups, reads, payloads other than 256 bytes, and writes without `fsync`. Past 16 writers on NVMe, AtticDB `f025efe` collapses. #286 fixed that, but Redis still leads there: see [Regression](#regression) and [#52](https://github.com/Clawdlinux/atticdb/issues/52). The 128-writer run is still missing.
