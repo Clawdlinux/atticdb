@@ -7,6 +7,7 @@
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)](#where-to-run-it)
 [![Discord](https://img.shields.io/badge/chat-Discord-5865F2?logo=discord&logoColor=white)](https://discord.gg/nhDEvApTxq)
 [![Clawdlinux/atticdb MCP server](https://glama.ai/mcp/servers/Clawdlinux/atticdb/badges/score.svg)](https://glama.ai/mcp/servers/Clawdlinux/atticdb)
+[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/clawdlinux/atticdb)
 
 AtticDB is local, durable memory for coding agents, written in Rust.
 It stores turn history per session and keyed facts. A write is acked only after it is synced to disk.
