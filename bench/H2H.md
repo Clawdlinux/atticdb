@@ -14,6 +14,19 @@ How fast can each system acknowledge a write that survives power loss? Every cli
 - **Closed loop.** Each writer sends its next append as soon as the last one is acked. This finds the ceiling.
 - **Agent-shaped.** Agents call a model between writes. Each writer sleeps a uniform 0 to 2x the think time before every append. The sleep is seeded by the writer's index, so every system sees the same arrivals.
 
+## Running it on the VM
+
+Start the bench VM only through [vm.sh](vm.sh), with a budget in USD:
+
+```sh
+bench/vm.sh plan 1.50    # prints the time cap, changes nothing
+bench/vm.sh start 1.50   # Azure deallocates it when the budget runs out
+bench/vm.sh stop         # stop early
+```
+
+The budget becomes a time cap at the VM's hourly price. Azure's auto-shutdown deallocates the VM at the cap, even if your machine is off. A local watchdog does the same.
+A cap over $10 is refused unless `ZDB_MAX_USD` is raised. The resource group also has a monthly cost budget with email alerts.
+
 ## Setup
 
 - Azure Standard_L8s_v3 (8 vCPU), Linux 7.0, ext4.
