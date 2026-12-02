@@ -35,7 +35,7 @@ jobs:
       - run: 'cargo test --locked -p atticdb --features semantic --lib --test it -- semantic:: api::search_orders mcp::memory_search_ranks'
       - run: cargo test --locked --workspace --release
       - if: runner.os == 'Linux'
-        run: shellcheck install.sh scripts/crates-publish.sh scripts/brew-formula.sh
+        run: shellcheck install.sh scripts/crates-publish.sh scripts/brew-formula.sh bench/vm.sh
   # The sims, the fault-inject suite and the Python tests against the release binary.
   sim-it:
     runs-on: ${{ matrix.os }}
