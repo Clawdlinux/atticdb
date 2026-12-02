@@ -63,6 +63,8 @@ jobs:
       # Rebuild without test dev-dependencies, so pytest runs the binary users get, not one with atticdb-tape's sim code.
       - run: cargo build --locked -p atticdb --release --features fault-inject
       - run: ATTICDB_BIN=target/release/atticdb python3 -m pytest clients/python/tests
+      # v0.4.0 from the release page, pinned by SHA256, must refuse a store this build purged.
+      - run: ATTICDB_BIN=target/release/atticdb python3 -m pytest tests/compat
       # Research code: synthetic fixtures only, no network.
       - run: python3 -m pytest research/ctxcache/tests
       - run: ATTICDB_BIN="$PWD/target/release/atticdb" python3 -m pytest research/locomo_retrieval/tests
