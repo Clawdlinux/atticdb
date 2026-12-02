@@ -11,8 +11,12 @@
 
 use crate::error::Result;
 use crate::vector_file::Mark;
-use atticdb_tape::{Io, Reader};
-use std::path::Path;
+use crate::{Engine, EngineError, EngineOptions};
+use atticdb_tape::{
+    default_free_space_floor, Clock, Header, HeldLock, Io, Kind, Reader, Rewriter, MANIFEST_PURGED,
+};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// The file's name in the store's folder.
@@ -150,15 +154,15 @@ pub fn purge_status(io: &dyn Io, dir: &Path) -> PurgeStatus {
 
 /// Voids `done_through` when an operator cut dropped its record: it is above the durable LSN,
 /// or the record there has another header. Open runs this before any write, so a reused LSN
-/// can't pass for the purged one.
+/// can't pass for the purged one. Returns the `done_through` it leaves.
 pub(crate) fn check_watermark(
     io: Arc<dyn Io>,
     dir: &Path,
     marker: Marker,
     durable: u64,
     reader: &mut Reader<'_>,
-) -> Result<()> {
-    let Some(mark) = marker.mark else { return Ok(()) };
+) -> Result<u64> {
+    let Some(mark) = marker.mark else { return Ok(marker.done_through) };
     // A filter that keeps nothing reads only the header.
     let mut found = None;
     if marker.done_through <= durable {
@@ -168,11 +172,183 @@ pub(crate) fn check_watermark(
         })?;
     }
     if found == Some(mark) {
-        return Ok(());
+        return Ok(marker.done_through);
     }
     eprintln!(
         "atticdb: a cut dropped LSN {}, where the last purge finished. Its forgets wait again.",
         marker.done_through
     );
-    install(io, dir, &Marker { done_through: 0, mark: None, ..marker })
+    install(io, dir, &Marker { done_through: 0, mark: None, ..marker })?;
+    Ok(0)
+}
+
+/// Planned rewrites, by segment, then by byte offset with the header the plan saw.
+pub(crate) type Plan = BTreeMap<u64, BTreeMap<u64, Header>>;
+
+/// What a purge erases, as planned.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PurgePlan {
+    /// Forgotten turns and fact revisions that are not husks yet.
+    pub records: u64,
+    /// Segments that hold them. Each is rewritten once.
+    pub segments: usize,
+    /// Segments in the store.
+    pub total_segments: usize,
+    /// Free space each rewrite needs above the free-space floor: 1 segment.
+    pub segment_bytes: u64,
+    /// The durable LSN the purge covers. Every forget at or below it is purged.
+    pub target: u64,
+    /// `PURGE` says an earlier run stopped before it finished, or can't be read.
+    pub interrupted: bool,
+}
+
+/// A planned `atticdb purge` (design 0011). It holds `LOCK` from [`Purge::plan`] until
+/// [`Purge::run`] returns or it is dropped, with no gap. Dropping it unrun writes nothing.
+pub struct Purge {
+    io: Arc<dyn Io>,
+    clock: Arc<dyn Clock>,
+    dir: PathBuf,
+    opts: EngineOptions,
+    rewriter: Rewriter,
+    plan: Plan,
+    summary: PurgePlan,
+    /// `PURGE` as it was found, `None` when it can't be read.
+    marker: Option<Option<Marker>>,
+    /// The header of the record at the target.
+    mark: Option<Mark>,
+    floor: u64,
+    /// Declared last, so the lock outlives every handle above.
+    _lock: HeldLock,
+}
+
+impl std::fmt::Debug for Purge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Purge").field("dir", &self.dir).field("plan", &self.summary).finish()
+    }
+}
+
+impl Purge {
+    /// Takes `LOCK`, naming `purge` in it, and opens the store for maintenance. Recovery runs
+    /// as at any open. Then it plans: every durable turn and fact revision a forget hides,
+    /// that is not a husk yet. It writes nothing to the tape. A held lock is
+    /// `Storage(DataDirLocked)`.
+    pub fn plan(
+        io: Arc<dyn Io>,
+        clock: Arc<dyn Clock>,
+        dir: impl AsRef<Path>,
+        mut opts: EngineOptions,
+    ) -> Result<Self> {
+        let dir = dir.as_ref().to_owned();
+        // Never make a store: that is what open does in an empty folder.
+        if !io.exists(&dir.join("MANIFEST"))? {
+            let missing = format!("{} holds no store", dir.display());
+            return Err(atticdb_tape::Error::Io(std::io::ErrorKind::NotFound, missing).into());
+        }
+        let lock = HeldLock::acquire(io.as_ref(), &dir, "purge")?;
+        opts.tape.held_lock = Some(lock.clone());
+        let engine = Engine::open_maintenance_with(io.clone(), clock.clone(), &dir, opts.clone())?;
+        let (plan, records, target, mark) = engine.purge_plan()?;
+        drop(engine);
+        let marker = read(io.as_ref(), &dir).ok();
+        let rewriter = Rewriter::open(io.clone(), &lock)?;
+        let floor = match opts.tape.free_space_floor {
+            Some(floor) => floor,
+            None => default_free_space_floor(io.total_bytes(&dir)?),
+        };
+        let summary = PurgePlan {
+            records,
+            segments: plan.len(),
+            total_segments: rewriter.segments().len(),
+            segment_bytes: rewriter.segment_size(),
+            target,
+            interrupted: marker.is_none_or(|marker| marker.is_some_and(|m| m.running)),
+        };
+        Ok(Self { io, clock, dir, opts, rewriter, plan, summary, marker, mark, floor, _lock: lock })
+    }
+
+    /// What [`Purge::run`] will erase.
+    pub fn summary(&self) -> &PurgePlan {
+        &self.summary
+    }
+
+    /// Erases the plan from disk, then releases `LOCK`.
+    ///
+    /// Each step is durable before the next. `PURGE` says running, and every checkpoint is
+    /// removed. The MANIFEST goes to version 4. Each planned segment is copied with husks for
+    /// its forgotten payloads, synced and renamed over the old file. Then the store reopens
+    /// with a full replay and saves a full checkpoint, and `PURGE` says done. A crash at any
+    /// step leaves each segment old or new. `atticdb purge` again finishes it.
+    ///
+    /// Before each segment it needs the free-space floor plus 1 segment free, else it stops
+    /// with `Storage(DiskFull)`. Nothing is lost then.
+    pub fn run(mut self) -> Result<PurgePlan> {
+        let (io, dir) = (self.io.clone(), self.dir.clone());
+        let old = self.marker.flatten();
+        let (done_through, mark) = old.map_or((0, None), |old| (old.done_through, old.mark));
+        let target = self.summary.target;
+        if !self.plan.is_empty() || self.summary.interrupted {
+            if !self.plan.is_empty() {
+                self.room()?;
+            }
+            // From here, every open loads no checkpoint until `PURGE` says done (0011).
+            let running = Marker { running: true, target, done_through, mark };
+            install(io.clone(), &dir, &running)?;
+            crate::checkpoint::sweep(io.as_ref(), &dir, &[])?;
+            if !self.plan.is_empty() {
+                // Older builds then refuse the store before they read a husk.
+                self.rewriter.raise_manifest_version(MANIFEST_PURGED)?;
+            }
+            // A current `VECTORS` holds no vector a forget hides, so it is kept. One with a
+            // vector of a record about to be husked goes, whatever its header says. It goes
+            // before the first swap, as a rerun plans no husk again. So a rerun can't tell
+            // what an interrupted run husked, and drops the file.
+            let husked = self.plan.values().flat_map(|planned| planned.values().map(|h| h.lsn));
+            let path = dir.join(crate::vector_file::FILE);
+            let stale = self.summary.interrupted && io.exists(&path)?;
+            if stale || crate::vector_file::holds_any(io.as_ref(), &dir, &husked.collect())? {
+                eprintln!(
+                    "atticdb: deleted {}: it holds vectors of purged records",
+                    path.display()
+                );
+                io.remove(&path)?;
+                io.sync_dir(&dir)?;
+            }
+            for (&segment, planned) in &self.plan {
+                self.room()?;
+                self.rewriter.rewrite_segment(segment, planned, husk)?;
+            }
+            // Running, so this open replays the whole tape. It also keeps `VECTORS` only
+            // when current, and starts with an empty hot cache.
+            let engine = Engine::open_maintenance_with(
+                io.clone(),
+                self.clock.clone(),
+                &dir,
+                self.opts.clone(),
+            )?;
+            engine.checkpoint()?;
+            drop(engine);
+        }
+        let done = Marker { running: false, target, done_through: target, mark: self.mark };
+        install(io, &dir, &done)?;
+        Ok(self.summary)
+    }
+
+    /// Fails with `DiskFull` unless the floor plus 1 segment is free.
+    fn room(&self) -> Result<()> {
+        let needed = self.floor.saturating_add(self.rewriter.segment_size());
+        match self.io.available_bytes(&self.dir)? >= needed {
+            true => Ok(()),
+            false => Err(EngineError::from(atticdb_tape::Error::DiskFull)),
+        }
+    }
+}
+
+/// The husk of a planned turn or fact payload.
+fn husk(header: &Header, payload: &[u8]) -> atticdb_tape::Result<Vec<u8>> {
+    let husk = match header.kind {
+        Kind::Turn => crate::turn::husk(payload),
+        Kind::Fact => crate::fact::husk(payload),
+        _ => Err(crate::turn::CodecError),
+    };
+    husk.map_err(|_| atticdb_tape::Error::InvalidFrame(format!("no husk for LSN {}", header.lsn)))
 }

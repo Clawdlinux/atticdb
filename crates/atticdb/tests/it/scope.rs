@@ -366,6 +366,66 @@ fn reads_show_only_the_scope() {
     }
 }
 
+/// A purge erases forgotten records from disk, and their placeholders say `purged`. They go
+/// through the same scope checks: a token sees a purged placeholder only where it reads.
+#[test]
+fn purged_placeholders_show_only_in_the_scope() {
+    let disk = SimDisk::new(6);
+    let dir = Dir::new();
+    let store =
+        Store { running: serve_scoped(sim_engine(&disk, |_| {}), &dir, &team()), _dir: dir };
+    store.seed();
+    for (selector, idem) in [
+        (json!({"session": {"agent": "copilot", "session": "hidden-s"}}), "p1"),
+        (json!({"session": {"agent": "harness", "session": "run-42"}}), "p2"),
+        (json!({"key": "team/deploy"}), "p3"),
+        (json!({"key": "sandbox/run-42/task"}), "p4"),
+    ] {
+        let mut body = selector;
+        body["idem_key"] = json!(idem);
+        let (status, body) = store.post(TOKEN_A, "/v1/forget", &body);
+        assert_eq!(status, 200, "{idem}: {body}");
+    }
+    let Store { running, _dir: dir } = store;
+    running.server.shutdown();
+    // Offline, on the same disk.
+    let (io, clock) =
+        (std::sync::Arc::new(disk.clone()), std::sync::Arc::new(atticdb_tape::SystemClock));
+    let options = atticdb_core::EngineOptions::default();
+    let purge = atticdb_core::Purge::plan(io, clock, "db", options).unwrap();
+    assert_eq!(purge.run().unwrap().records, 4);
+    let store =
+        Store { running: serve_scoped(sim_engine(&disk, |_| {}), &dir, &team()), _dir: dir };
+
+    let window = |token: &str, agent: &str, session: &str| {
+        let target = format!("/v1/window?agent={agent}&session={session}&last=10");
+        store.get(token, &target).1["turns"].clone()
+    };
+    let history = |token: &str, key: &str| {
+        store.get(token, &format!("/v1/facts/history?key={}", query(key))).1["revisions"].clone()
+    };
+    let purged = |turns: &Value| turns.as_array().unwrap().iter().all(|t| t["purged"] == true);
+    // The owner sees every purged placeholder.
+    let hidden = window(TOKEN_A, "copilot", "hidden-s");
+    assert!(hidden.as_array().unwrap().len() == 1 && purged(&hidden), "{hidden}");
+    let deploy = history(TOKEN_A, "team/deploy");
+    assert!(deploy.as_array().unwrap().len() == 1 && purged(&deploy), "{deploy}");
+    // The sandbox sees its own, and nothing of what lies outside, purged or not.
+    let own = window(SANDBOX, "harness", "run-42");
+    assert!(own.as_array().unwrap().len() == 1 && purged(&own), "{own}");
+    assert!(purged(&history(SANDBOX, "sandbox/run-42/task")));
+    assert_eq!(window(SANDBOX, "copilot", "hidden-s"), json!([]), "a session outside");
+    assert_eq!(history(SANDBOX, "team/deploy"), json!([]), "a key outside");
+    let (_, records) = store.get(SANDBOX, "/v1/records?limit=100");
+    let records = records["records"].as_array().unwrap();
+    assert_eq!(records.len(), 2, "its turn and its fact: {records:?}");
+    assert!(records.iter().all(|r| r["purged"] == true), "{records:?}");
+    let text = records.iter().map(Value::to_string).collect::<String>();
+    for word in OUTSIDE {
+        assert!(!text.contains(word), "records show {word}: {text}");
+    }
+}
+
 /// The order of a scoped token's own relevance hits says nothing about records it can't read.
 /// Its probe pairs a word only it has with a word that may be hidden elsewhere.
 #[test]

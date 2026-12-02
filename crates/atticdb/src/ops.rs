@@ -8,7 +8,7 @@ use crate::launch::{Launch, Url};
 use crate::platform::DirBuilderExt;
 use crate::serve::EXIT_LOCKED;
 use atticdb_core::{Engine, EngineOptions, ErrorKind};
-use atticdb_tape::{StdIo, SystemClock, Tape, TapeOptions};
+use atticdb_tape::{Kind, StdIo, SystemClock, Tape, TapeOptions};
 use serde_json::{json, Value};
 #[cfg(unix)]
 use std::fs::TryLockError;
@@ -207,16 +207,23 @@ pub fn dump(dir: &Path, scratch: Option<&Path>, from: u64, limit: usize) -> u8 {
         let mut out = std::io::stdout().lock();
         for record in tape.scan(from).take(limit) {
             let r = record.map_err(|error| error.to_string())?;
+            // A husk: `atticdb purge` erased its content. It keeps its size.
+            let husk = match r.kind {
+                Kind::Turn => atticdb_core::turn::is_husk(&r.payload),
+                Kind::Fact => atticdb_core::fact::is_husk(&r.payload),
+                _ => false,
+            };
             // Not `println!`: it panics when the reader, such as `head`, exits first.
             writeln!(
                 out,
-                "lsn={} txn={} kind={:?} tenant={} bytes={} commit_time_ns={}",
+                "lsn={} txn={} kind={:?} tenant={} bytes={} commit_time_ns={}{}",
                 r.lsn,
                 r.txn,
                 r.kind,
                 r.tenant_id,
                 r.payload.len(),
-                r.commit_time_ns
+                r.commit_time_ns,
+                if husk { " purged" } else { "" }
             )
             .map_err(|error| error.to_string())?;
         }

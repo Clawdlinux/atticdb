@@ -161,6 +161,7 @@ fn check(harnesses: Option<Vec<Harness>>) -> u8 {
         server_version(&mut checks, &found);
     }
     println!("  {}", store(&dir.join("data")));
+    println!("  {}", purge(&dir.join("data")));
     let named = harnesses.is_some();
     for harness in harnesses.unwrap_or_else(|| ORDER.to_vec()) {
         // The newer apps show only when connected or named. So an upgrade adds no lines, nor
@@ -410,6 +411,49 @@ fn store_text(bytes: u64, stored: Option<atticdb_tape::Result<u64>>) -> String {
         Some(Err(error)) => format!("segment size unknown ({error})"),
     };
     format!("store: {:.1} MB on disk, {segments}", bytes as f64 / 1e6)
+}
+
+/// The purge line for the data dir `data`, by [`purge_text`]. It reads `PURGE` without the
+/// lock, as [`store`] reads the MANIFEST. The waiting count comes from the running server's
+/// stats, when it has counted.
+fn purge(data: &Path) -> String {
+    purge_text(&atticdb_core::purge_status(&StdIo::new(), data), waiting(data))
+}
+
+/// What `PURGE` says, and how many forgets wait for a purge, when known. An unknown count
+/// never reads as nothing waiting.
+fn purge_text(status: &atticdb_core::PurgeStatus, waiting: Option<u64>) -> String {
+    use atticdb_core::PurgeStatus::{Done, Never, Running, Unreadable};
+    match (status, waiting) {
+        (Running { .. }, _) => "purge: interrupted. Run atticdb purge to finish it.".into(),
+        (Unreadable(why), _) => format!("purge: {why}. Run atticdb purge to finish it."),
+        (_, Some(0)) => "purge: nothing waiting".into(),
+        (_, Some(1)) => "purge: 1 forget waits. Run atticdb purge to erase it from disk.".into(),
+        (_, Some(n)) => {
+            format!("purge: {n} forgets wait. Run atticdb purge to erase them from disk.")
+        }
+        (Never, None) => "purge: never run".into(),
+        (Done { .. }, None) => "purge: the last run finished".into(),
+    }
+}
+
+/// `forgets_unpurged` from the stats of the server on `data`. `None` with no server, or on
+/// Windows, which serves no stats.
+#[cfg(unix)]
+fn waiting(data: &Path) -> Option<u64> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let (mut stream, _) = crate::launch::discover(data, deadline).ok()?;
+    let host = [("Host", "localhost")];
+    let response =
+        crate::http::exchange(&mut stream, "GET", "/v1/stats", &host, &[], deadline, 1 << 20);
+    let response = response.ok().filter(|response| response.status == 200)?;
+    let stats: serde_json::Value = serde_json::from_slice(&response.body).ok()?;
+    stats["forgets_unpurged"].as_u64()
+}
+
+#[cfg(not(unix))]
+fn waiting(_: &Path) -> Option<u64> {
+    None
 }
 
 /// The sizes of the regular files directly in `data`, summed, and whether a MANIFEST is
@@ -679,6 +723,30 @@ mod tests {
     /// The store's size counts only the regular files directly in the data dir. It follows no
     /// symlink and skips subdirectories. With no MANIFEST, the store isn't created yet.
     /// `skip_manifest`, as on Windows while a server runs, leaves the MANIFEST unread.
+    #[test]
+    fn the_purge_line_never_says_nothing_waits_from_an_unknown_count() {
+        use atticdb_core::PurgeStatus::{Done, Never, Running, Unreadable};
+        let running = Running { target: 9, done_through: 4 };
+        let interrupted = "purge: interrupted. Run atticdb purge to finish it.";
+        let three = "purge: 3 forgets wait. Run atticdb purge to erase them from disk.";
+        let cases = [
+            (Never, None, "purge: never run"),
+            (Done { done_through: 4 }, None, "purge: the last run finished"),
+            (Done { done_through: 4 }, Some(0), "purge: nothing waiting"),
+            (Never, Some(3), three),
+            (running.clone(), None, interrupted),
+            (running, Some(0), interrupted),
+            (
+                Unreadable("PURGE: bad checksum".into()),
+                Some(0),
+                "purge: PURGE: bad checksum. Run atticdb purge to finish it.",
+            ),
+        ];
+        for (status, waiting, line) in cases {
+            assert_eq!(purge_text(&status, waiting), line, "{status:?}, {waiting:?}");
+        }
+    }
+
     #[test]
     fn store_counts_regular_files_only() {
         let dir = std::env::temp_dir().join(format!("atticdb-doctor-{}", std::process::id()));

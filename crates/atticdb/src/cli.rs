@@ -9,6 +9,7 @@ pub const USAGE: &str = "usage:
                [--unix-socket-group <gid or name>] [--exit-on-poison] [--log-requests]
                [--semantic-model <dir>]
   atticdb recover --truncate-at <lsn> --data-dir <dir>
+  atticdb purge [--data-dir <dir>] [--dry-run] [--yes]
   atticdb model fetch [--dir <dir>]
   atticdb stats --url unix:///path | --data-dir <dir>
   atticdb load --url unix:///path|http://127.0.0.1:<port> [--token-file <path>] [--writers <n>]
@@ -67,8 +68,12 @@ pub const USAGE: &str = "usage:
   With no <prefix>, --depth defaults to 2. --content adds each value's first line. --json
   prints 1 JSON line. Deleted and forgotten keys never show.
   forget hides records up to --up-to-lsn, or up to the forget itself. It exits like append.
-  Content is hidden from normal AtticDB reads. It stays on disk until purge ships (#159).
+  Content is hidden from normal AtticDB reads. It stays on disk until you run atticdb purge.
   What stays visible: https://github.com/Clawdlinux/atticdb#what-a-forget-leaves-visible
+  purge erases forgotten content from the store's files. It runs with the server stopped.
+  With no --data-dir it purges the home, and stops its server after asking, unless --yes.
+  With --data-dir a running server makes it exit 75. --dry-run prints the plan only.
+  It needs 1 segment free above the free-space floor. It frees no space.
   forget session needs --agent and --session. The other forget verbs take neither.
   export writes sessions/<agent>/<session>.md at 1 LSN into <dir>, which must not exist.
   It writes facts.md only when at least 1 fact is left. Forgotten turns show as placeholders.
@@ -227,7 +232,7 @@ pub fn help(style: Style, version: &str) -> String {
     }
     out += &format!("\n  {}\n", heading("Memory"));
     let memory = [
-        "search", "recent", "append", "fact", "tree", "file", "forget", "pause", "resume",
+        "search", "recent", "append", "fact", "tree", "file", "forget", "purge", "pause", "resume",
         "export", "studio",
     ];
     out += &format!("    {}\n", row(&memory));

@@ -746,7 +746,7 @@ fn studio_forwards_reads_and_refuses_the_rest() {
     let turns = forgetful.get(window, true).json()["turns"].clone();
     let lsn = turns[0]["lsn"].clone();
     assert!(lsn.as_u64().unwrap() <= pin, "{turns}");
-    assert_eq!(turns[0], json!({"seq": 1, "lsn": lsn, "redacted": true}));
+    assert_eq!(turns[0], json!({"seq": 1, "lsn": lsn, "redacted": true, "purged": false}));
     let shown = (&turns[1]["seq"], &turns[1]["content"], turns.as_array().unwrap().len());
     assert_eq!(shown, (&json!(2), &json!(LATE), 2), "{turns}");
     let page = forgetful.get("/api/v1/sessions?limit=1000", true).json();
@@ -763,7 +763,7 @@ fn studio_forwards_reads_and_refuses_the_rest() {
             later += 1;
             continue;
         }
-        let names = ["kind", "agent", "session", "seq", "lsn", "redacted"];
+        let names = ["kind", "agent", "session", "seq", "lsn", "redacted", "purged"];
         let placeholder: serde_json::Map<String, Value> =
             names.iter().map(|name| (name.to_string(), record[name].clone())).collect();
         assert_eq!((record, &record["redacted"]), (&Value::Object(placeholder), &json!(true)));
@@ -804,7 +804,7 @@ fn studio_forwards_reads_and_refuses_the_rest() {
     let current = by_dir.get("/api/v1/facts/get?key=repo%2Fweb%2Fdeploy", true).json();
     assert_eq!(current, json!({"fact": null}));
     let revisions = by_dir.get(history, true).json()["revisions"].clone();
-    assert_eq!(revisions, json!([{"lsn": newest, "redacted": true}]));
+    assert_eq!(revisions, json!([{"lsn": newest, "redacted": true, "purged": false}]));
     let logged =
         "atticdb studio: forget 1 fact key: 1 committed, 0 not committed, 0 unknown, 0 not sent\n";
     wait_for("the key line", || by_dir.process.stderr().contains(logged));

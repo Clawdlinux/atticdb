@@ -29,6 +29,8 @@ pub struct RecoveryReport {
     pub dropped_bytes: u64,
     /// MANIFEST version after open. Set by the writer once recovery is done.
     pub manifest_version: u32,
+    /// LSNs of the `Forget` records recovered, ascending. A purge's waiting count uses them.
+    pub forget_lsns: Vec<u64>,
 }
 
 /// Rebuilt writer state. Only complete transactions contribute records.
@@ -43,7 +45,13 @@ pub struct Recovered {
     pub(crate) offset: u64,
 }
 
-fn verify(records: &[(Frame, u64)], footer: &Frame, state: &Recovered, bytes: &[u8]) -> Result<()> {
+/// Checks a whole transaction against the state before it. `records` hold offsets into `bytes`.
+pub(crate) fn verify(
+    records: &[(Frame, u64)],
+    footer: &Frame,
+    state: &Recovered,
+    bytes: &[u8],
+) -> Result<()> {
     let end = Footer::decode(&footer.payload).map_err(|e| Error::InvalidFrame(e.to_string()))?;
     if records.is_empty()
         || end.txn != footer.header.txn
@@ -409,6 +417,7 @@ fn finish_cut(dir: &mut DataDir, size: u64, values: &[u64]) -> Result<RecoveryRe
         lsns_may_be_reused: true,
         dropped_bytes: *cleared,
         manifest_version: dir.manifest_version(),
+        forget_lsns: Vec::new(),
     };
     eprintln!("atticdb: operator cut LSN {lsn}, dropped LSNs {:?}, dropped bytes {cleared}; dropped LSNs may be reused", report.truncated.as_ref().map(|(range, _)| range));
     Ok(report)
@@ -601,6 +610,9 @@ pub(crate) fn recover_with_budget(
                         }
                         state.report.durable_lsn = h.lsn;
                         state.report.records += 1;
+                        if h.kind == Kind::Forget {
+                            state.report.forget_lsns.push(h.lsn);
+                        }
                     }
                     state.txn = record.header.txn;
                     state.commit_time_ns = record.header.commit_time_ns;

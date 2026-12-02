@@ -497,13 +497,14 @@ pub fn start(config: Config, exit_on_poison: bool, log_requests: bool) -> u8 {
 
 fn try_start(config: Config, exit_on_poison: bool, log_requests: bool) -> Result<u8, (u8, String)> {
     let fail = |message: String| (1, message);
-    let data_dir = config.data_dir.ok_or_else(|| fail("set data_dir or --data-dir".into()))?;
+    let data_dir =
+        config.data_dir.clone().ok_or_else(|| fail("set data_dir or --data-dir".into()))?;
     let data_dir = std::path::absolute(&data_dir).map_err(|error| fail(error.to_string()))?;
     // Someone who can write there could rewrite `LOCK` and name a server of theirs.
     #[cfg(windows)]
     crate::platform::check_in_profile(&data_dir, "data dir").map_err(fail)?;
     #[cfg(unix)]
-    let socket = config.unix_socket.unwrap_or_else(|| data_dir.join(listen::SOCKET_NAME));
+    let socket = config.unix_socket.clone().unwrap_or_else(|| data_dir.join(listen::SOCKET_NAME));
     #[cfg(unix)]
     let socket = std::path::absolute(&socket).map_err(|error| fail(error.to_string()))?;
     #[cfg(unix)]
@@ -538,20 +539,7 @@ fn try_start(config: Config, exit_on_poison: bool, log_requests: bool) -> Result
     };
     let instance = crate::random_hex(16).map_err(|error| fail(error.to_string()))?;
     listen::owned_dir(&data_dir, 0o077).map_err(fail)?;
-    let mut options = EngineOptions::default();
-    if let Some(mode) = config.compression {
-        options.compression.mode = mode;
-    }
-    if let Some(mib) = config.search_index_mib {
-        options.search_index_bytes = (mib as usize).saturating_mul(1 << 20);
-    }
-    if let Some(dir) = &config.semantic_model {
-        options = semantic(options, dir).map_err(fail)?;
-    }
-    // Only a new store takes it. An existing one keeps the size in its MANIFEST.
-    if let Some(mib) = config.segment_mib {
-        options.tape.segment_size = mib << 20;
-    }
+    let mut options = engine_options(&config).map_err(fail)?;
     #[cfg(unix)]
     let address = format!("instance={instance} unix={} tcp={tcp_text}", socket.display());
     #[cfg(not(unix))]
@@ -610,6 +598,26 @@ fn try_start(config: Config, exit_on_poison: bool, log_requests: bool) -> Result
             Ok(EXIT_LOCKED)
         }
     }
+}
+
+/// The engine options `config` gives a server, its model loaded. `atticdb purge` opens with
+/// them too.
+pub(crate) fn engine_options(config: &Config) -> Result<EngineOptions, String> {
+    let mut options = EngineOptions::default();
+    if let Some(mode) = config.compression {
+        options.compression.mode = mode;
+    }
+    if let Some(mib) = config.search_index_mib {
+        options.search_index_bytes = (mib as usize).saturating_mul(1 << 20);
+    }
+    if let Some(dir) = &config.semantic_model {
+        options = semantic(options, dir)?;
+    }
+    // Only a new store takes it. An existing one keeps the size in its MANIFEST.
+    if let Some(mib) = config.segment_mib {
+        options.tape.segment_size = mib << 20;
+    }
+    Ok(options)
 }
 
 /// The `LOCK` contents when another process holds the data directory lock.

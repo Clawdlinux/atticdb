@@ -1,0 +1,167 @@
+//! `atticdb purge`: erases forgotten records from the store's files (design 0011).
+//!
+//! It runs offline, on 1 hold of the store's `LOCK`. With no `--data-dir` it purges the home,
+//! and stops the home's server first, after asking.
+
+use crate::serve::EXIT_LOCKED;
+use atticdb_core::{EngineOptions, ErrorKind, Purge, PurgePlan};
+use atticdb_tape::{Error, StdIo, SystemClock};
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// What a finished purge leaves, after its counts.
+const LEAVES: &str = "Forgotten content is gone from the store's files. Names, keys, LSNs, \
+                      times and sizes stay.";
+/// What purge can't reach.
+const COPIES: &str = "Old disk blocks, snapshots and backups may still hold copies. See \
+                      \"What purge erases\" in the README.";
+const NEEDS_TERMINAL: &str = "atticdb purge needs a terminal, or --yes.";
+
+/// Runs `atticdb purge`. Returns the exit code: 0 when it purged, had nothing to do, was a
+/// dry run or was told no. 75 when a server holds the store. 2 for no terminal to ask on.
+/// 1 for any other failure.
+pub fn run(data_dir: Option<&Path>, dry_run: bool, yes: bool) -> u8 {
+    match try_run(data_dir, dry_run, yes) {
+        Ok(code) => code,
+        Err((code, message)) => {
+            eprintln!("atticdb: purge: {message}");
+            code
+        }
+    }
+}
+
+fn try_run(data_dir: Option<&Path>, dry_run: bool, yes: bool) -> Result<u8, (u8, String)> {
+    let (dir, options, home) = match data_dir {
+        Some(dir) => (dir.to_owned(), EngineOptions::default(), false),
+        None => {
+            let home = crate::home::dir().map_err(|error| (1, error))?;
+            (home.join("data"), home_options(&home), true)
+        }
+    };
+    if !dir.join("MANIFEST").is_file() {
+        return Err((1, format!("{} holds no store", dir.display())));
+    }
+    if home && !dry_run {
+        if !yes {
+            if !crate::setup::terminal() {
+                eprintln!("{NEEDS_TERMINAL}");
+                return Ok(2);
+            }
+            let prompt = format!(
+                "Erase forgotten records from {}? This stops the AtticDB server. [y/N] ",
+                dir.display()
+            );
+            match ask(&prompt) {
+                None => return Err((2, format!("no answer on stdin. {NEEDS_TERMINAL}"))),
+                Some(answer) if crate::setup::yes_no(&answer) == Some(true) => {}
+                Some(_) => {
+                    println!("Nothing changed.");
+                    return Ok(0);
+                }
+            }
+        }
+        #[cfg(unix)]
+        crate::upgrade::stop_server(&dir);
+    }
+    let (io, clock) = (Arc::new(StdIo::new()), Arc::new(SystemClock));
+    let purge = Purge::plan(io, clock, &dir, options).map_err(|error| match error.kind {
+        ErrorKind::Storage(Error::DataDirLocked { holder }) => (
+            EXIT_LOCKED,
+            format!(
+                "{} is locked by {}. Stop the server first: purge runs offline.",
+                dir.display(),
+                holder.trim()
+            ),
+        ),
+        _ => (1, format!("cannot open {}: {error}", dir.display())),
+    })?;
+    let plan = purge.summary().clone();
+    println!("{}", planned(&plan));
+    if dry_run {
+        println!("Dry run: nothing changed.");
+        return Ok(0);
+    }
+    let done = purge.run().map_err(|error| match error.kind {
+        ErrorKind::Storage(Error::DiskFull) => (
+            1,
+            format!(
+                "not enough free space. It needs {} free above the free-space floor, for 1 \
+                 segment copy. Purge frees no space itself. Nothing was lost: run it again \
+                 when there is room.",
+                mib(plan.segment_bytes)
+            ),
+        ),
+        _ => (
+            1,
+            format!(
+                "{error}. Each segment is whole, old or new. Run atticdb purge again to finish."
+            ),
+        ),
+    })?;
+    if done.records == 0 && !done.interrupted {
+        println!("Nothing to erase.");
+        return Ok(0);
+    }
+    let (records, segments) =
+        (count(done.records, "record"), count(done.segments as u64, "segment"));
+    println!("purged {records} in {segments}. Checkpoint rebuilt.");
+    println!("{LEAVES}");
+    println!("{COPIES}");
+    Ok(0)
+}
+
+/// The engine options of the home's server, from its config. A config or model that can't
+/// be read gives the defaults: a purge needs no model, and keeps a current vector index.
+fn home_options(home: &Path) -> EngineOptions {
+    let path: PathBuf = home.join(crate::home::CONFIG);
+    let options =
+        crate::config::Config::load(&path).and_then(|config| crate::serve::engine_options(&config));
+    options.unwrap_or_else(|error| {
+        eprintln!("atticdb: purge: {}: {error}. Using the default options.", path.display());
+        EngineOptions::default()
+    })
+}
+
+/// The plan line, as `purge: 41 forgotten records in 3 of 12 segments. Needs 16 MiB free.`
+fn planned(plan: &PurgePlan) -> String {
+    let mut line = match plan.records {
+        0 => "purge: no forgotten records wait.".to_owned(),
+        records => format!(
+            "purge: {} in {} of {}. Needs {} free.",
+            count(records, "forgotten record"),
+            plan.segments,
+            count(plan.total_segments as u64, "segment"),
+            mib(plan.segment_bytes)
+        ),
+    };
+    if plan.interrupted {
+        line += " It finishes an interrupted purge.";
+    }
+    line
+}
+
+fn count(n: u64, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
+fn mib(bytes: u64) -> String {
+    match bytes % (1 << 20) {
+        0 => format!("{} MiB", bytes >> 20),
+        _ => format!("{bytes} bytes"),
+    }
+}
+
+/// Prints `prompt` and reads 1 answer from stdin, trimmed. `None` at the end of stdin.
+fn ask(prompt: &str) -> Option<String> {
+    print!("{prompt}");
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    match std::io::stdin().lock().read_line(&mut answer) {
+        Ok(0) | Err(_) => {
+            println!();
+            None
+        }
+        Ok(_) => Some(answer.trim().to_owned()),
+    }
+}

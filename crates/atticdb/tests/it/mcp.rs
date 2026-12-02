@@ -509,7 +509,7 @@ fn tool_calls_over_stdio() {
     let hi = recent["turns"][0]["lsn"].as_u64().unwrap();
     let (gone, hi_text) = (std::fs::canonicalize(&dir.0).unwrap().join("gone.png"), hi.to_string());
     let hides =
-        "Content is hidden from normal AtticDB reads. It stays on disk until purge ships (#159).";
+        "Content is hidden from normal AtticDB reads. It stays on disk until you run atticdb purge.";
     let visible = "Names, keys, LSNs, counts and sizes stay visible. See \"What a forget leaves \
                    visible\" in the README.";
     let mut previous = 0;
@@ -551,7 +551,7 @@ fn tool_calls_over_stdio() {
     assert_eq!(text(&window), "#1 (forgotten)", "{window}");
     assert_eq!(
         window["structuredContent"]["turns"],
-        json!([{"seq": 1, "lsn": hi, "redacted": true}])
+        json!([{"seq": 1, "lsn": hi, "redacted": true, "purged": false}])
     );
     assert_eq!(reader.close().0.code(), Some(0));
     // `atticdb tree` draws the keys under a prefix, with counts and dates, never a forgotten
@@ -846,7 +846,8 @@ fn file_refs_keep_versions() {
     };
     let target = format!("/v1/facts/history?key={}", key.bytes().map(byte).collect::<String>());
     let history = running.vias[1].a("GET", &target, None).1;
-    let hidden = [second_lsn, first_lsn].map(|lsn| json!({"lsn": lsn, "redacted": true}));
+    let hidden =
+        [second_lsn, first_lsn].map(|lsn| json!({"lsn": lsn, "redacted": true, "purged": false}));
     assert_eq!(history["revisions"], json!(hidden), "{history}");
     std::fs::write(&file, b"first image").unwrap();
     let saved = mcp.call("file_ref", json!({"path": path, "about": "login page, dark mode"}));
@@ -1083,7 +1084,7 @@ fn fact_history_shows_who_changed_a_fact() {
     let lines: Vec<&str> = text(&history).lines().collect();
     assert_eq!(lines.last(), Some(&format!("lsn {one} (forgotten)").as_str()), "{history}");
     let oldest = &history["structuredContent"]["revisions"][2];
-    assert_eq!(oldest, &json!({"lsn": one, "redacted": true}));
+    assert_eq!(oldest, &json!({"lsn": one, "redacted": true, "purged": false}));
 
     let mut shell =
         Process::spawn(&dir.0, &[&["fact", "history", "--key", "repo/h"], &flags[..]].concat());

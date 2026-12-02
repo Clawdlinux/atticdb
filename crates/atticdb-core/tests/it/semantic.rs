@@ -1,6 +1,6 @@
 //! Hybrid search and its vector index (D121), with an offline test model.
 
-use crate::support::{indexed, open, options, scope, writes, Only, TestEmbedder};
+use crate::support::{indexed, mark, open, options, purge, scope, writes, Only, TestEmbedder};
 use atticdb_core::{
     forget::Selector, Engine, EngineOptions, ErrorKind, Everything, Hit, NewFact, NewTurn, Role,
     SearchOrder, SearchQuery, View,
@@ -502,7 +502,8 @@ fn a_saved_index_older_than_a_forget_is_rebuilt() {
 /// file, so the next server start re-embeds nothing. A file older than a forget goes.
 #[test]
 fn a_maintenance_open_keeps_a_current_vector_index() {
-    let io: Arc<dyn Io> = Arc::new(SimDisk::new(89));
+    let disk = Arc::new(SimDisk::new(89));
+    let io: Arc<dyn Io> = disk.clone();
     let (file, next) = (Path::new("db/VECTORS"), Path::new("db/VECTORS.next"));
     let read = |path: &Path| {
         let handle = io.open(path).unwrap();
@@ -536,8 +537,19 @@ fn a_maintenance_open_keeps_a_current_vector_index() {
     embedded(&engine);
     assert_eq!(engine.metrics().unwrap().vector_index_rebuilt, None, "the file loads");
     assert_eq!(model.calls(), calls, "and nothing is embedded again");
+    drop(engine);
+    // A purge keeps a current file too, with the server's model in its options.
+    let clock = Arc::new(SimClock::default());
+    let plan = atticdb_core::Purge::plan(io.clone(), clock, "db", with_model(&model)).unwrap();
+    assert_eq!(plan.run().unwrap().records, 1, "the forgotten turn");
+    assert_eq!(read(file), saved, "VECTORS is byte-identical after a purge");
+    let engine = open(io.clone(), with_model(&model));
+    embedded(&engine);
+    assert_eq!(engine.metrics().unwrap().vector_index_rebuilt, None, "it loads");
+    assert_eq!(model.calls(), calls, "the purge cost no embedding");
     let s2 = Selector::Session { agent: "agent".into(), session: "s2".into() };
     engine.forget("tenant", s2, None, None).unwrap();
+    let durable = engine.metrics().unwrap().durable_lsn;
     drop(engine);
     if io.exists(file).unwrap() {
         io.remove(file).unwrap();
@@ -547,4 +559,26 @@ fn a_maintenance_open_keeps_a_current_vector_index() {
     io.close(handle).unwrap();
     drop(maintain());
     assert!(!io.exists(file).unwrap(), "a file older than a forget is deleted");
+
+    // A file whose header looks current but holds a vector of a record the purge husks goes:
+    // its header alone would keep it. Here: the old rows, under the header of the tape's end.
+    let mut crafted = saved.clone();
+    let at = 8 + 4 + 4 + 2 + "test-1".len();
+    let [kind, txn, time, tenant] = mark(&disk, durable);
+    crafted[at..at + 8].copy_from_slice(&durable.to_le_bytes());
+    assert_eq!(crafted[at + 8], 1, "the saved file has a mark");
+    crafted[at + 9] = kind as u8;
+    crafted[at + 10..at + 18].copy_from_slice(&txn.to_le_bytes());
+    crafted[at + 18..at + 26].copy_from_slice(&time.to_le_bytes());
+    crafted[at + 26..at + 30].copy_from_slice(&(tenant as u32).to_le_bytes());
+    let end = crafted.len() - 4;
+    let crc = atticdb_tape::crc32c(&crafted[..end]);
+    crafted[end..].copy_from_slice(&crc.to_le_bytes());
+    let handle = io.create(file).unwrap();
+    io.write_at(handle, 0, &crafted).unwrap();
+    io.close(handle).unwrap();
+    drop(maintain());
+    assert_eq!(read(file), crafted, "its header passes the maintenance check");
+    assert_eq!(purge(io.clone()).records, 1, "the turn s2's forget hides");
+    assert!(!io.exists(file).unwrap(), "a file with a purged record's vector is deleted");
 }

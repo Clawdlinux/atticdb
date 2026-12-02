@@ -550,6 +550,9 @@ pub struct Metrics {
     pub forgotten_fact_keys: usize,
     /// `(tenant, LSN)` pairs LSN-list forgets hold, inert ones included.
     pub forgotten_lsns: usize,
+    /// `Forget` records above the last purge's `done_through`, whose content may still be on
+    /// disk. Counted from recovery's walk of every frame at open. `None` on a maintenance open.
+    pub forgets_unpurged: Option<u64>,
     /// Every record at or below this LSN is in the vector index. 0 without a model.
     #[cfg(feature = "semantic")]
     pub vector_index_lsn: u64,
@@ -617,6 +620,8 @@ pub struct Engine {
     compressed_turns: AtomicU64,
     /// Opened for `atticdb purge`: no writes, no model, and `VECTORS` kept when current.
     maintenance: bool,
+    /// Forgets at open above the last purge's `done_through`. `None` on a maintenance open.
+    unpurged: Option<u64>,
 }
 impl std::fmt::Debug for Engine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -776,16 +781,30 @@ impl Engine {
         } else {
             (opened?, locked.unwrap_or(marker))
         };
-        let (tape, manifest_version) = (tape.0, tape.1.manifest_version);
+        let (tape, manifest_version, forget_lsns) =
+            (tape.0, tape.1.manifest_version, tape.1.forget_lsns);
         let compress = (opts.compression.mode != CompressionMode::Off && manifest_version >= 3)
             .then_some((opts.compression.level, opts.compression.min_content));
         let chain = lock(&state)?.chain.clone();
         // With no chain loaded, this removes every checkpoint file too.
         checkpoint::sweep(io.as_ref(), &dir, &chain)?;
-        if let Ok(Some(marker)) = marker {
-            let durable = tape.durable_lsn();
-            crate::purge::check_watermark(io.clone(), &dir, marker, durable, &mut tape.reader())?;
+        // An interrupted purge may have husked records `VECTORS` holds. On Windows its removal
+        // may not have reached the disk before a crash. So the model embeds again.
+        let interrupted =
+            !matches!(marker, Ok(None | Some(crate::purge::Marker { running: false, .. })));
+        let vectors_file = dir.join(VECTORS_FILE);
+        if interrupted && !maintenance && io.exists(&vectors_file)? {
+            eprintln!("atticdb: a purge was interrupted, rebuilding {VECTORS_FILE}");
+            io.remove(&vectors_file)?;
         }
+        let done_through = match marker {
+            Ok(Some(marker)) => {
+                let durable = tape.durable_lsn();
+                let mut reader = tape.reader();
+                crate::purge::check_watermark(io.clone(), &dir, marker, durable, &mut reader)?
+            }
+            _ => 0,
+        };
         let worker = Worker::start(io.clone(), dir.clone(), state.clone(), &opts)?;
         lock(&state)?.notify = worker.sender.clone();
         let failed = lock(&state)?.failed.clone();
@@ -802,6 +821,9 @@ impl Engine {
             inline,
         )
         .map_err(atticdb_tape::Error::from)?;
+        // Forgets at open that no finished purge covered. Published ones add to it.
+        let waiting = forget_lsns.iter().filter(|&&lsn| lsn > done_through).count() as u64;
+        let unpurged = (!maintenance).then_some(waiting);
         // Like the word index, it starts after recovery, so a rebuild skips hidden records.
         #[cfg(feature = "semantic")]
         let vectors = match opts.embedder.clone() {
@@ -837,6 +859,7 @@ impl Engine {
             manifest_version,
             compressed_turns: AtomicU64::new(0),
             maintenance,
+            unpurged,
         };
         if maintenance {
             let reads = engine.tape.durable_reads();
@@ -2682,6 +2705,54 @@ impl Engine {
         Ok((read, false))
     }
 
+    /// Plans a purge (0011): every durable turn and fact revision a forget hides, that is not
+    /// a husk yet, by segment and offset. The plan uses the readers' own checks, so I10 and
+    /// I11 decide it. Returns the plan, its record count, the durable LSN it covers and the
+    /// header of the record there.
+    pub(crate) fn purge_plan(
+        &self,
+    ) -> Result<(crate::purge::Plan, u64, u64, Option<crate::vector_file::Mark>)> {
+        let corrupt = || EngineError::rejected(ErrorKind::CorruptIndex);
+        let target = self.tape.durable_lsn();
+        let (mut plan, mut records) = (crate::purge::Plan::new(), 0);
+        let mut reader = self.tape.reader();
+        let mut mark = None;
+        if target > 0 {
+            reader.read_if(target, |header| {
+                mark = Some(crate::vector_file::Mark::of(header));
+                false
+            })?;
+        }
+        let none = {
+            let forgets = &lock(&self.state)?.forgets;
+            forgets.sessions.is_empty() && forgets.keys.is_empty() && forgets.lsns.is_empty()
+        };
+        if none {
+            return Ok((plan, 0, target, mark));
+        }
+        for lsn in 1..=target {
+            let wanted = |header: &Header| matches!(header.kind, Kind::Turn | Kind::Fact);
+            let Some(frame) = reader.read_if(lsn, wanted)? else { continue };
+            let hidden = match frame.header.kind {
+                Kind::Turn => {
+                    let parsed = parse_turn(&frame)?;
+                    !parsed.purged && self.hides_turn(&frame, &parsed)?
+                }
+                _ => {
+                    let header = crate::fact::header(&frame.payload).map_err(|_| corrupt())?;
+                    let key = (frame.header.tenant_id, header.key);
+                    !header.purged && lock(&self.state)?.forgets.hides_fact(&key, lsn)
+                }
+            };
+            if hidden {
+                let (segment, offset) = self.tape.locate(lsn)?.ok_or_else(corrupt)?;
+                plan.entry(segment).or_default().insert(offset, frame.header);
+                records += 1;
+            }
+        }
+        Ok((plan, records, target, mark))
+    }
+
     /// Waits for the checkpoint worker to install a snapshot. Never runs checkpoint I/O on the writer.
     pub fn checkpoint(&self) -> Result<u64> {
         self.worker.flush()
@@ -2745,6 +2816,7 @@ impl Engine {
             forgotten_sessions: state.forgets.sessions.len(),
             forgotten_fact_keys: state.forgets.keys.len(),
             forgotten_lsns: state.forgets.lsns.len(),
+            forgets_unpurged: self.unpurged.map(|n| n + state.forgets_published),
             #[cfg(feature = "semantic")]
             vector_index_lsn: vectors.0,
             #[cfg(feature = "semantic")]

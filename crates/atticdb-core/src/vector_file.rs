@@ -144,6 +144,38 @@ pub(crate) fn keep(
     Ok(why)
 }
 
+/// Whether the file at `dir` holds a vector of any of `lsns`, by its rows' LSNs. Needs no
+/// model. A file that can't be read or parsed counts as holding one.
+pub(crate) fn holds_any(
+    io: &dyn Io,
+    dir: &Path,
+    lsns: &std::collections::BTreeSet<u64>,
+) -> atticdb_tape::Result<bool> {
+    let path = dir.join(FILE);
+    if lsns.is_empty() || !io.exists(&path)? {
+        return Ok(false);
+    }
+    let bytes = read_all(io, &path)?;
+    let Ok(head) = head(&bytes) else { return Ok(true) };
+    let mut rest = head.rows;
+    let u64 = |rest: &mut &[u8]| {
+        take(rest, 8).map(|b| u64::from_le_bytes(b.try_into().unwrap_or_default()))
+    };
+    let Ok(tenants) = take(&mut rest, 4) else { return Ok(true) };
+    for _ in 0..u32::from_le_bytes(tenants.try_into().unwrap_or_default()) {
+        let rows = take(&mut rest, 4).and_then(|_| u64(&mut rest));
+        let Ok(rows) = rows else { return Ok(true) };
+        for _ in 0..rows {
+            // Each row: its LSN, a 4-byte scale, then `dim` codes.
+            let Ok(lsn) = u64(&mut rest) else { return Ok(true) };
+            if lsns.contains(&lsn) || take(&mut rest, 4 + head.dim).is_err() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn read_all(io: &dyn Io, path: &Path) -> atticdb_tape::Result<Vec<u8>> {
     let file = io.open(path)?;
     let read = (|| {

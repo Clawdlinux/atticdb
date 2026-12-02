@@ -1,6 +1,6 @@
 # 0011: Purge forgotten records from disk
 
-Status: accepted, 2026-11-30 (D124). Design only. Nothing is built. Part of #159.
+Status: accepted, 2026-11-30 (D124). Phases A and B are built: the engine prerequisites, the purge and its CLI. D128 records the builder's choices. Part of #159.
 Revised after a design review. Paths are relative to `crates/` unless they start with a top folder.
 
 ## Why

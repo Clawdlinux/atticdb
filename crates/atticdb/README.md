@@ -27,6 +27,7 @@ atticdb doctor                                    # checks the install, writes o
 atticdb upgrade                                   # installs the latest release over this binary
 atticdb verify --data-dir ./data                  # checks a stopped data dir on a copy
 atticdb recover --truncate-at <lsn> --data-dir ./data
+atticdb purge                                     # erases forgotten records from disk
 ```
 
 The config is JSON: `{"data_dir", "listen", "unix_socket", "unix_socket_group", "compression", "search_index_mib", "segment_mib", "semantic_model", "tenants": [{"name", "token"}], "scoped_tokens": [...]}`. See [Scoped tokens](#scoped-tokens) for the last one.
@@ -298,6 +299,11 @@ Each check prints 1 line: `ok`, or the problem and what to do. They run in this 
     The server replaces the MANIFEST by a rename, which fails there while another process has the file open.
     A home with no store yet shows `store: not created yet`.
     A MANIFEST it can't read shows `segment size unknown (<reason>)` in place of `<S> MiB segments`.
+  - **purge:** where [`atticdb purge`](#atticdb-purge) stands. It is information, never a failure.
+    `purge: interrupted. Run atticdb purge to finish it.` when a run stopped before it finished.
+    `purge: 3 forgets wait. Run atticdb purge to erase them from disk.` or `purge: nothing waiting`, from the running server's `forgets_unpurged`.
+    With no server, or on Windows, which serves no stats, it shows only `purge: never run` or `purge: the last run finished`.
+    Doctor reads `PURGE` without the lock, as it reads the MANIFEST.
 - **Each app:** the apps it finds, or those in `--harness`. An app that isn't found prints `not found`. That is not a failure.
   Gemini CLI, Antigravity, Claude Desktop, Cursor and Windsurf show only when named, or when their config holds an `atticdb` entry.
   So an app found but never connected prints no line, and doctor stays green after an upgrade. Setup still offers it.
@@ -491,10 +497,36 @@ On Windows the server listens on loopback TCP only. See [Windows](#windows).
 Both check a stopped data directory without changing it. Opening a data directory repairs it, so they never open the original. They take its `LOCK` without creating anything, copy its regular files into a new mode 0700 directory, open the copy, and remove it, also on failure. The lock stops a server from starting during the copy.
 
 - `atticdb verify --data-dir <dir>` runs the same engine open as `atticdb serve`. It prints the `GET /v1/stats` fields except `instance` as sorted `key=value` lines. It exits 1 when the open fails or a checkpoint was rejected. A failed open names the first bad LSN. `atticdb recover --truncate-at` needs a transaction boundary below it; an LSN inside a transaction fails and names the nearest boundaries.
-- `atticdb dump --data-dir <dir> [--from <lsn>] [--limit <n>]` prints one line per durable record from `--from`, default 1: `lsn`, `txn`, `kind`, `tenant`, payload `bytes` and `commit_time_ns`. It never prints content.
+- `atticdb dump --data-dir <dir> [--from <lsn>] [--limit <n>]` prints one line per durable record from `--from`, default 1: `lsn`, `txn`, `kind`, `tenant`, payload `bytes` and `commit_time_ns`. It never prints content. A record [`atticdb purge`](#atticdb-purge) erased ends with ` purged`. It keeps its `bytes`.
 - The copy is `<dir>.verify-<8 hex>`, next to the data directory. `--scratch <dir>` puts it in that directory instead. It needs as much free space as the data directory, unless the filesystem clones files, as APFS, btrfs and XFS can.
 
 Exit 0 on success, 1 when the open fails or the directory has no `LOCK`, 2 on bad flags or a `--scratch` inside the data directory, 75 when a server holds the lock. Copies are mode 0600, so a read-only backup opens too.
+
+## `atticdb purge`
+
+```sh
+atticdb purge [--data-dir <dir>] [--dry-run] [--yes]
+```
+
+It erases the content of forgotten records from the store's files (design 0011). See [Purge forgotten records](../../README.md#purge-forgotten-records) for what it erases and what it leaves.
+
+- With no `--data-dir` it purges the home. It asks first, then stops the home's server as `upgrade` does. `--yes` skips the question. Without a terminal on stdin it needs `--yes`.
+  The home's server config gives the engine options, its `semantic_model` included. A purge embeds nothing, and keeps a current `VECTORS`.
+- With `--data-dir` it never stops a server. A held lock exits 75 and changes nothing. Hosted, the operator runs it this way in a maintenance window. Tenants can't request it.
+- `--dry-run` prints the plan line and changes nothing.
+- It holds the store's `LOCK` once, from the plan to the end. `LOCK` names `purge` meanwhile.
+- Before each segment it needs the free-space floor plus 1 segment free. Else it stops with exit 1 and loses nothing.
+- After a failure or a crash, each segment file is whole, old or new. Run it again to finish. The server starts and serves meanwhile, with a full replay at each start.
+
+```text
+purge: 41 forgotten records in 3 of 12 segments. Needs 16 MiB free.
+purged 41 records in 3 segments. Checkpoint rebuilt.
+Forgotten content is gone from the store's files. Names, keys, LSNs, times and sizes stay.
+Old disk blocks, snapshots and backups may still hold copies. See "What purge erases" in the README.
+```
+
+With nothing to erase it prints `purge: no forgotten records wait.` and `Nothing to erase.` A rerun after an interruption adds ` It finishes an interrupted purge.` to the plan line.
+Exit 0 when it purged, had nothing to do, was a dry run or was told no. 1 on a failure, 2 on bad flags or no terminal to ask on, 75 when a server holds the store.
 
 ## HTTP API
 
@@ -510,7 +542,7 @@ Send `Authorization: Bearer <token>`. The token picks the tenant. On TCP the `Ho
 | `POST /v1/facts/put` | `{"key", "content", "idem_key"}`, plus optional `"meta"`, `"agent"` and `"if_lsn"` | `{"outcome": "committed", "deduplicated", "txn", "lsn"}` |
 | `GET /v1/facts/get` | `?key=` | `{"fact": {"key", "lsn", "commit_time_ns", "agent", "content", "meta"} or null}` |
 | `GET /v1/facts/list` | Optional `prefix=` (default empty, every key), `after=KEY`, `limit=N` (default 100, cap 1,000) and `max_bytes=B` | `{"facts": [{"key", "lsn", "commit_time_ns", "agent", "content", "meta"}], "next"}`. Pass `next` as `after` |
-| `GET /v1/facts/history` | `?key=`, plus optional `max_bytes=B` and `before=LSN` | `{"revisions": [{"lsn", "commit_time_ns", "agent", "deleted", "content", "meta"}], "truncated", "next"}`, newest first. A forgotten revision is `{"lsn", "redacted": true}`. Pass `next` as `before` for older revisions. A page can be empty with `next` set |
+| `GET /v1/facts/history` | `?key=`, plus optional `max_bytes=B` and `before=LSN` | `{"revisions": [{"lsn", "commit_time_ns", "agent", "deleted", "content", "meta"}], "truncated", "next"}`, newest first. A forgotten revision is `{"lsn", "redacted": true, "purged"}`. Pass `next` as `before` for older revisions. A page can be empty with `next` set |
 | `POST /v1/facts/delete` | `{"key", "idem_key"}`, plus optional `"agent"` and `"if_lsn"` | `{"outcome": "committed", "deduplicated", "txn", "lsn"}` |
 | `POST /v1/forget` | `{"idem_key"}` plus exactly 1 of `"session": {"agent", "session"}`, `"key"` or `"lsns": [n, ...]` (1 to 1,024). Optional `up_to_lsn` | `{"outcome": "committed", "deduplicated", "txn", "lsn", "cutoff"}` |
 | `GET /v1/pause` | No query | `{"all": <switch> or null, "apps": [{"agent", "by", "since_ns", "lsn"}]}`. A switch is `{"by", "since_ns", "lsn"}`: who turned it on, when, and the fact's LSN. Only switches that are on show, apps in byte order. See [Pause](#atticdb-pause-and-atticdb-resume) |
@@ -537,11 +569,13 @@ Send `Authorization: Bearer <token>`. The token picks the tenant. On TCP the `Ho
 - The switches are checked after the retry key's lookup, right before the write. So a retry of a write that committed before the pause gets its original receipt, never `paused`.
 - Fact writes and forgets of a key under `atticdb/pause/` are 403 `reserved`. Only `POST /v1/pause` writes those keys.
 - Forget hides the tenant's records at or below `cutoff`: `up_to_lsn` when given and lower, else the forget's own LSN. So later writes still show. It is durable before the reply, and a retry with the same `idem_key` returns the same receipt.
-- Content is hidden from normal AtticDB reads. It stays on disk until purge ships (#159).
-- Windows, history and records show a forgotten record as a placeholder: `{"seq", "lsn", "redacted": true}` for a turn, `{"lsn", "redacted": true}` for a revision. Records add `kind` and the names. Get, list and search skip it. A forgotten newest revision leaves the key with no current value.
+- Content is hidden from normal AtticDB reads. It stays on disk until you run atticdb purge.
+- Windows, history and records show a forgotten record as a placeholder: `{"seq", "lsn", "redacted": true, "purged"}` for a turn, `{"lsn", "redacted": true, "purged"}` for a revision. Records add `kind` and the names. Get, list and search skip it. A forgotten newest revision leaves the key with no current value.
+- `purged` is true once [`atticdb purge`](#atticdb-purge) erased the record from disk. A scoped token sees a placeholder only where it reads, purged or not.
 - Names, LSNs, `turns`, `total` and the `/v1/stats` counts still include forgotten records. See [What a forget leaves visible](../../README.md#what-a-forget-leaves-visible).
 - `forgotten_up_to` is a session forget's cutoff, or null. `as_of_lsn` is the durable LSN the read saw. Pass a window's as `up_to_lsn` to forget only what it showed.
 - `/v1/stats` and `/metrics` add the gauges `forgotten_sessions`, `forgotten_fact_keys` and `forgotten_lsns`.
+- `forgets_unpurged` counts forgets above the last finished purge, whose content may still be on disk. The server counts them as it opens the store, from the frames recovery reads anyway, then adds each new forget.
 - Export pages read at `at`, the durable LSN of page 1. Each body is at most `max_bytes`, and a page can cut inside a file or a turn.
   A chunk adds `markdown` to file `path` at byte `offset`. A cursor that a forget or a trimmed revision broke gets 409 `conflict`. Start again.
 - Read routes that need a token answer 400 `invalid_input` to an unknown query parameter.
@@ -623,7 +657,7 @@ Branch on `outcome`, never on the status alone. One call is one `idem_key`, reus
 
 `atticdb mcp` gives the model `memory_append`, `memory_recent`, `fact_set`, `fact_get`, `fact_list`, `fact_history`, `memory_search`, `file_ref` and `file_get`. It has no forget tool. The instructions say the user runs `atticdb forget` or uses studio. Search finds turns and current facts by words, across every session. It ranks by relevance unless `order` is `newest`. A build with the `semantic` feature also offers `order` `hybrid`. It starts the server if none is running.
 Its `fact_set` writes a key only if it's unchanged since this `atticdb mcp` process last read or wrote it. VS Code and Claude Desktop share 1 process across chats. A key it never read must be absent. Otherwise nothing is written, and the model gets the current value to merge. Under the value, a line says who set it and when: `by <agent> at <UTC time>`. The process remembers at most 10,000 keys, and drops the least recently used first. A dropped key counts as never read, so its next write conflicts once and the retry commits (D120). `atticdb fact set` always overwrites.
-`fact_history` lists a key's revisions, newest first, with who set or deleted each and when. A line reads `lsn <lsn> at <UTC time> by <agent>: <content>`. A delete shows `(deleted)`, a forgotten revision `lsn <lsn> (forgotten)`. When older revisions exist, the last line is `more: call fact_history again with before=<lsn>`. A page can be empty and still have more. Then it reads `no revisions in this range`. An older server sends no `next`, so the hint is `more: older revisions were cut; raise max_bytes`. `before` pages past the 16 revisions the index keeps. Reading it doesn't count as reading the key.
+`fact_history` lists a key's revisions, newest first, with who set or deleted each and when. A line reads `lsn <lsn> at <UTC time> by <agent>: <content>`. A delete shows `(deleted)`, a forgotten revision `lsn <lsn> (forgotten)`, or `(erased)` after a purge. When older revisions exist, the last line is `more: call fact_history again with before=<lsn>`. A page can be empty and still have more. Then it reads `no revisions in this range`. An older server sends no `next`, so the hint is `more: older revisions were cut; raise max_bytes`. `before` pages past the 16 revisions the index keeps. Reading it doesn't count as reading the key.
 The model can read and write any session in the tenant. Don't give it to a model you don't trust with the whole tenant.
 The server's instructions tell the model when to read memory and what to save. Claude Code and Codex read them.
 
@@ -773,12 +807,12 @@ atticdb forget lsns $S --lsns 12,15
 
 ```
 forgot session planner/run-1 up to lsn 40 (txn 9, lsn 40)
-Content is hidden from normal AtticDB reads. It stays on disk until purge ships (#159).
+Content is hidden from normal AtticDB reads. It stays on disk until you run atticdb purge.
 Names, keys, LSNs, counts and sizes stay visible. See "What a forget leaves visible" in the README.
 ```
 
 A retry that found the forget already done adds ` (already done)` to line 1. See [What a forget leaves visible](../../README.md#what-a-forget-leaves-visible).
-`recent` shows a forgotten turn as `#<seq> (forgotten)`. `file get` lists no forgotten version.
+`recent` shows a forgotten turn as `#<seq> (forgotten)`, or `#<seq> (erased)` after a purge. `file get` lists no forgotten version.
 
 Each write picks 1 random `idem_key` and retries with it until `--retry-deadline` (default 30 s). Exit 0 means done. Exit 1 means nothing was written, or a read failed. Exit 2 is a usage error.
 Exit 3 means the write may have landed. Running the command again uses a new key, so it can write a duplicate.
@@ -1221,7 +1255,7 @@ atticdb export <dir> [--url <url>] [--data-dir <dir>] [--config <path>] [--tenan
 It writes `facts.md` and `sessions/<agent>/<session>.md` at 1 durable LSN. It reads pages of `GET /v1/export?format=markdown`.
 `facts.md` is there only when a fact is left to export.
 With no store flags it exports the home. On success it prints `exported <n> files at lsn <lsn> to <dir>`.
-Forgotten turns show as placeholders, `## #<seq> forgotten`. Forgotten and deleted facts are left out.
+Forgotten turns show as placeholders, `## #<seq> forgotten`, or `## #<seq> erased` after a purge. Forgotten and deleted facts are left out.
 Names in paths keep `a-z`, `0-9`, `-`, `_` and inner dots. Other bytes become `%xx`, so `App` is `%41pp`.
 A name past 200 bytes is cut and ends in `~` and 16 hex chars of its hash.
 Files are mode 0600 and folders 0700. They hold your content in plain text.
@@ -1306,7 +1340,7 @@ The answer is `{"results": [...]}`, 1 per item. Each is the store's answer, or `
 A lost answer is `unknown`. The page keeps `unknown` and `not_sent` items selected for a retry.
 An `unknown` item keeps its key while its pin is the same. A new pin gets a new key, so the retry hides what the page shows now.
 Each forget logs 1 stderr line with counts only, never a name.
-Content is hidden from normal AtticDB reads. It stays on disk until purge ships (#159).
+Content is hidden from normal AtticDB reads. It stays on disk until you run atticdb purge.
 See [What a forget leaves visible](https://github.com/Clawdlinux/atticdb#what-a-forget-leaves-visible).
 
 `POST /api/fact` takes `{"idem_key": "<32 hex>", "key": "<key>", "content": "<text>", "if_lsn": 812}`.

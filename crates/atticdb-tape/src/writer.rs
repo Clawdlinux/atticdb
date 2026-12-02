@@ -109,6 +109,9 @@ pub struct TapeOptions {
     /// After recovery and before the first write, an older MANIFEST is raised to this version.
     /// At most `manifest_new`.
     pub manifest_min: u32,
+    /// Opens on this lock instead of taking `LOCK`, for `atticdb purge` (design 0011). Its
+    /// path must be the one opened. The lock outlives the tape.
+    pub held_lock: Option<crate::HeldLock>,
     /// Runs the writer inline. Only for deterministic simulations.
     #[cfg(feature = "sim")]
     pub inline_sim: bool,
@@ -135,6 +138,7 @@ impl Default for TapeOptions {
             free_space_floor: None,
             manifest_new: 2,
             manifest_min: 2,
+            held_lock: None,
             #[cfg(feature = "sim")]
             inline_sim: false,
             #[cfg(feature = "sim")]
@@ -554,13 +558,22 @@ impl<S: StateMachine> WriterCore<S> {
         if !versions.contains(&opts.manifest_min) || opts.manifest_min > opts.manifest_new {
             return Err(Error::Configuration("invalid manifest versions".into()));
         }
-        let mut dir = DataDir::open_versioned(
-            io.clone(),
-            path,
-            opts.server_address.as_deref(),
-            opts.segment_size,
-            opts.manifest_new,
-        )?;
+        let mut dir = match &opts.held_lock {
+            Some(held) => DataDir::open_held(
+                io.clone(),
+                path.as_ref(),
+                Some(opts.segment_size),
+                opts.manifest_new,
+                held,
+            )?,
+            None => DataDir::open_versioned(
+                io.clone(),
+                path,
+                opts.server_address.as_deref(),
+                opts.segment_size,
+                opts.manifest_new,
+            )?,
+        };
         let free_space_floor = opts
             .free_space_floor
             .or_else(|| io.total_bytes(&dir.path).ok().map(default_free_space_floor));
@@ -1422,6 +1435,15 @@ impl<S: StateMachine> Tape<S> {
     /// Reads a complete durable record, or returns `None` for an unpublished LSN.
     pub fn read(&self, lsn: u64) -> Result<Option<Frame>> {
         self.reads.read(lsn)
+    }
+
+    /// The segment and byte offset of the durable record at `lsn`, or `None` past the durable
+    /// LSN. A purge plans its rewrites with it.
+    pub fn locate(&self, lsn: u64) -> Result<Option<(u64, u64)>> {
+        if lsn > self.durable_lsn() {
+            return Ok(None);
+        }
+        lock(&self.reads.index)?.get(lsn)
     }
 
     /// A reader for many reads in a row. It keeps the last segment it read open, so a walk
