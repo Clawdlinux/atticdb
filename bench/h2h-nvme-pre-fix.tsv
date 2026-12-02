@@ -1,0 +1,15 @@
+# Linux 7.0.0-1017-azure /dev/nvme0n1 ext4, think 0 ms, 2026-12-02
+# atticdb d59bc03, client bench/h2h_paced.py, 3 reps
+# 8 vCPUs, server cpus any, client cpus any
+# Redis server v=8.10.2 sha=498ecd0d:0 malloc=jemalloc-5.3.0 bits=64 build=a529286fee875111
+# Valkey server v=9.1.2 sha=7f1dffed:0 malloc=jemalloc-5.3.0 bits=64 build=139ad15c4318cf6c
+# Valkey server v=8.0.6 sha=b005bb61:0 malloc=jemalloc-5.3.0 bits=64 build=a0a96ee680330451
+# sqlite 3.45.1
+system	writers	rep	turns_per_sec	p50_us	p99_us	p999_us	max_us	busy_pct
+atticdb	16	1	39422.0	358.5	1031.0	1389.0	2396.3	67
+atticdb	32	1	6929.9	4599.0	6121.3	6867.6	11722.8	34
+atticdb	16	2	39060.2	358.1	1051.9	1394.5	3002.0	67
+atticdb	32	2	6366.4	5012.9	6508.8	7033.2	11903.9	30
+atticdb	16	3	39578.3	358.7	973.2	1289.7	2493.7	68
+atticdb	32	3	6564.7	4868.4	6320.4	6823.3	11437.3	30
+# slow mode: 0 runs under 0.7 of their median excluded, 0 still slow after 2 reruns

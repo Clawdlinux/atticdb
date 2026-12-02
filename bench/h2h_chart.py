@@ -17,14 +17,20 @@ METRICS = [(0, "Durable acks per second (higher is better)"),
 
 
 def medians(path):
-    runs = collections.defaultdict(list)
+    """Medians per (writers, system), the rep count, and the run's commit and date."""
+    runs, run = collections.defaultdict(list), []
     for line in path.read_text().splitlines():
+        if line.startswith("# atticdb "):
+            run.append(line.split()[2].rstrip(","))
+        elif line.startswith("# Linux ") and ", 20" in line:
+            run.append(line.rsplit(", ", 1)[1])
         if line.startswith(("#", "system")):
             continue
         system, writers, _, *values = line.split("\t")
         runs[(int(writers), system)].append([float(v) for v in values])
     reps = min(len(rows) for rows in runs.values())
-    return {key: [statistics.median(c) for c in zip(*rows)] for key, rows in runs.items()}, reps
+    data = {key: [statistics.median(c) for c in zip(*rows)] for key, rows in runs.items()}
+    return data, reps, ", ".join(reversed(run))
 
 
 def panel(x, y, w, h, title, data, metric):
@@ -58,10 +64,11 @@ def main():
              f'<rect width="{width}" height="{height}" fill="white"/>',
              f'<text x="{pad}" y="28" font-size="17" font-weight="700">'
              'Durable 256-byte appends, ack after fsync, closed loop, 1 client for every server</text>']
-    stalls, reps = [], set()
+    stalls, reps, runs = [], set(), []
     for col, (disk, name) in enumerate(DISKS):
-        data, n = medians(HERE / f"h2h-{disk}.tsv")
+        data, n, run = medians(HERE / f"h2h-{disk}.tsv")
         reps.add(n)
+        runs.append(f"{name}: {run}")
         stalls.append(f"{data[(16, 'sqlite')][4] / 1e6:.1f} s on {name}")
         for row, (metric, label) in enumerate(METRICS):
             x, y = pad + col * (w + pad), 80 + row * (h + 2 * pad)
@@ -69,6 +76,8 @@ def main():
     parts.append(f'<text x="{pad}" y="{height - 46}" font-size="12" fill="#444">'
                  f"SQLite p99 hides lock stalls. Its slowest ack at 16 writers took "
                  f"{' and '.join(stalls)}. Medians of {min(reps)} interleaved reps, Azure L8s_v3.</text>")
+    parts.append(f'<text x="{pad}" y="{height - 64}" font-size="12" fill="#444">'
+                 f"AtticDB commit and run date: {'. '.join(runs)}.</text>")
     lx = pad
     for system in SYSTEMS:
         parts.append(f'<rect x="{lx}" y="{height - 26}" width="12" height="12" '
