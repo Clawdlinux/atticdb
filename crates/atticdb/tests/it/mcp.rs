@@ -77,10 +77,12 @@ fn fact_written(result: &Value, case: &str) -> u64 {
 }
 
 /// Checks a committed tool result with exactly the fields in `shape`. Returns field `id`.
+/// A deduplicated receipt says so in its text too, since some hosts show the model only text.
 fn receipt(result: &Value, id: &str, shape: &[&str], case: &str) -> u64 {
     let content = &result["structuredContent"];
     let n = content[id].as_u64().unwrap_or_else(|| panic!("{case}: {result}"));
-    assert_eq!(text(result), format!("committed {id}={n}"), "{case}");
+    let again = if content["deduplicated"] == true { DEDUPLICATED } else { "" };
+    assert_eq!(text(result), format!("committed {id}={n}{again}"), "{case}");
     assert!(content["lsn"].is_u64() && result["isError"].is_null(), "{case}");
     let keys: Vec<&String> = content.as_object().unwrap().keys().collect();
     assert_eq!(keys, shape, "{case}: receipt shape");
@@ -228,6 +230,12 @@ fn tool_calls_over_stdio() {
     let refusal = "If the key changed since you last read it, or you haven't read it yet, \
                    nothing is written. You get its current value: merge and set again.";
     assert!(described(2).contains(refusal), "{}", described(2));
+    // A retried write with the same op_id saves once. Only the writes take it.
+    for (i, tool) in [(0, "memory_append"), (2, "fact_set"), (6, "file_ref")] {
+        assert!(described(i).ends_with(OP_ID_SENTENCE), "{tool}: {}", described(i));
+        let op_id = &tools[i]["inputSchema"]["properties"]["op_id"];
+        assert_eq!(op_id, &json!({"type": "string", "maxLength": 128}), "{tool}");
+    }
     let (set, get, list) =
         (&tools[2]["inputSchema"], &tools[3]["inputSchema"], &tools[4]["inputSchema"]);
     assert_eq!((&set["required"], &get["required"]), (&json!(["key"]), &json!(["key"])));
@@ -1025,6 +1033,98 @@ fn file_ref_after_another_writer_still_saves() {
     assert_eq!(saved["structuredContent"]["unchanged"], false, "{saved}");
 }
 
+/// The end of a receipt's text when the server deduplicated the write.
+const DEDUPLICATED: &str = " (deduplicated: it was already saved)";
+/// The last sentence of each write tool's description.
+const OP_ID_SENTENCE: &str =
+    "Pass the same op_id when you retry after a timeout, so the write isn't saved twice.";
+/// The error for an op_id that already saved different content.
+const OP_ID_REUSED: &str = "not_committed: this op_id already saved different content. Nothing \
+    was written. Use a new op_id for a new write.";
+
+/// A tool call that times out may still have saved. A retry with the same `op_id` gets the
+/// first receipt, after a server restart too, never a second copy or a `fact_set` conflict.
+/// The key is scoped by agent: the engine scopes retry keys by session, and agents share them.
+#[test]
+fn op_id_retry_saves_once() {
+    let dir = Dir::new();
+    init_config(&dir);
+    let data = dir.0.join("d");
+    let _holders = Holders(vec![data.clone()]);
+    let start = |agent: &str| {
+        let args = ["--config", "c.json", "--tenant", "a", "--data-dir", "d", "--agent", agent];
+        let mut mcp = Mcp::start(&dir.0, &[&args[..], &["--session", "s"]].concat(), None);
+        mcp.handshake();
+        mcp
+    };
+    let (mut a, mut b) = (start("a"), start("b"));
+    let note = |op_id: &str, content: &str| json!({"content": content, "op_id": op_id});
+    let dedup = |result: &Value| result["structuredContent"]["deduplicated"].clone();
+
+    let first = a.call("memory_append", note("op-1", "ship it"));
+    let seq = appended(&first, "first op-1");
+    assert_eq!(dedup(&first), false, "{first}");
+    let again = a.call("memory_append", note("op-1", "ship it"));
+    assert_eq!(appended(&again, "op-1 again"), seq, "the original seq");
+    assert_eq!(dedup(&again), true, "{again}");
+    let other = a.call("memory_append", note("op-2", "ship it"));
+    assert_eq!((appended(&other, "op-2"), dedup(&other)), (seq + 1, json!(false)));
+    // Without the agent in the key, b's op-1 in the same session would be refused.
+    let theirs = b.call("memory_append", note("op-1", "ship it"));
+    assert_eq!((appended(&theirs, "b's op-1"), dedup(&theirs)), (1, json!(false)));
+    for case in ["no op_id", "empty op_id"] {
+        let args = match case {
+            "no op_id" => json!({"content": "plain"}),
+            _ => note("", "plain"),
+        };
+        assert_eq!(dedup(&a.call("memory_append", args)), false, "{case} writes again");
+    }
+    let reused = a.call("memory_append", note("op-1", "changed"));
+    assert_eq!((&reused["isError"], text(&reused)), (&json!(true), OP_ID_REUSED), "{reused}");
+    let long = a.call("memory_append", note(&"x".repeat(129), "long"));
+    assert_eq!(text(&long), "op_id must be at most 128 bytes", "{long}");
+    let notes = ["ship it", "ship it", "plain", "plain"];
+    assert_eq!(contents(&a.call("memory_recent", json!({}))), notes);
+
+    // A fact_set retry is checked before if_lsn, so a key changed since gets no conflict.
+    let set =
+        |op_id: &str, content: &str| json!({"key": "repo/r", "content": content, "op_id": op_id});
+    let lsn = fact_written(&a.call("fact_set", set("f-1", "3 retries")), "first f-1");
+    b.call("fact_get", json!({"key": "repo/r"}));
+    let newer = fact_written(&b.call("fact_set", json!({"key": "repo/r", "content": "4"})), "b");
+    let again = a.call("fact_set", set("f-1", "3 retries"));
+    assert_eq!((fact_written(&again, "f-1 again"), dedup(&again)), (lsn, json!(true)));
+    let reused = a.call("fact_set", set("f-1", "5 retries"));
+    assert_eq!(text(&reused), OP_ID_REUSED, "{reused}");
+    assert_eq!(text(&a.call("fact_get", json!({"key": "repo/r"}))), "4", "nothing overwritten");
+
+    // A file_ref retry after the file changed is a different write.
+    let file = dir.0.join("shot.png");
+    std::fs::write(&file, b"image").unwrap();
+    let saved = a.call("file_ref", json!({"path": file, "about": "login", "op_id": "r-1"}));
+    committed(&saved, "file_ref r-1");
+    std::fs::write(&file, b"edited").unwrap();
+    let reused = a.call("file_ref", json!({"path": file, "about": "login", "op_id": "r-1"}));
+    assert_eq!(text(&reused), OP_ID_REUSED, "{reused}");
+
+    // Retry keys outlive the server. A new adapter has read nothing, so if_lsn is 0.
+    assert!(kill_holder(&data));
+    let again = a.call("memory_append", note("op-1", "ship it"));
+    assert_eq!((appended(&again, "op-1 after restart"), dedup(&again)), (seq, json!(true)));
+    assert_eq!(a.close().0.code(), Some(0), "{}", a.process.stderr());
+    let mut fresh = start("a");
+    let again = fresh.call("fact_set", set("f-1", "3 retries"));
+    assert_eq!((fact_written(&again, "f-1 new adapter"), dedup(&again)), (lsn, json!(true)));
+    assert_eq!(contents(&fresh.call("memory_recent", json!({}))), notes, "no copy");
+    let history = fresh.call("fact_history", json!({"key": "repo/r"}));
+    let revisions = history["structuredContent"]["revisions"].as_array().unwrap();
+    let lsns: Vec<&Value> = revisions.iter().map(|revision| &revision["lsn"]).collect();
+    assert_eq!(lsns, [&json!(newer), &json!(lsn)], "1 revision each: {history}");
+    for mcp in [&mut fresh, &mut b] {
+        assert_eq!(mcp.close().0.code(), Some(0), "{}", mcp.process.stderr());
+    }
+}
+
 /// `fact_history` lists a key's revisions newest first, with who wrote each. It is no read
 /// of the current value, so `fact_set` still refuses a key known only from its history.
 #[test]
@@ -1602,6 +1702,51 @@ fn unknown_outcome_never_downgrades() {
     }
 }
 
+/// A write commits, but its answer is lost, so the call times out. The agent calls again with
+/// the same `op_id`: it gets the first receipt, and the store holds 1 copy and 1 revision.
+#[cfg(feature = "fault-inject")]
+#[test]
+fn op_id_retry_after_a_lost_answer_saves_once() {
+    let dir = Dir::new();
+    let token = init_config(&dir);
+    let data = dir.0.join("d");
+    let serve = ["serve", "--config", "c.json", "--data-dir", "d", "--listen", "none"];
+    let url = format!("unix://{}", data.join(atticdb::listen::SOCKET_NAME).display());
+    let mut server = support::Process::spawn(&dir.0, &serve);
+    server.ready();
+    let args = ["--url", &url, "--retry-deadline", "3s", "--session", "s"];
+    let mut mcp = Mcp::start(&dir.0, &args, Some(&token));
+    mcp.handshake();
+    let cases = [
+        ("memory_append", json!({"content": "ship it", "op_id": "op-a"})),
+        ("fact_set", json!({"key": "repo/r", "content": "3 retries", "op_id": "op-f"})),
+    ];
+    for (tool, args) in cases {
+        // The sync fails after the bytes are written, so the server answers unknown, then
+        // refuses every retry. A restart recovers the write.
+        std::fs::write(data.join(atticdb::fault::TRIGGER), "").unwrap();
+        let lost = mcp.call(tool, args.clone());
+        assert_eq!(lost["isError"], true, "{tool}: {lost}");
+        let says = "unknown: the write may be saved. Call again with the same op_id: it saves \
+                    at most once";
+        assert!(text(&lost).starts_with(says), "{tool}: {lost}");
+        server.child.kill().unwrap();
+        server.wait();
+        server = support::Process::spawn(&dir.0, &serve);
+        server.ready();
+        let retry = mcp.call(tool, args);
+        committed(&retry, tool);
+        assert_eq!(retry["structuredContent"]["deduplicated"], true, "{tool}: {retry}");
+        assert!(text(&retry).ends_with(DEDUPLICATED), "{tool}: {retry}");
+    }
+    assert_eq!(contents(&mcp.call("memory_recent", json!({}))), ["ship it"], "1 copy");
+    let history = mcp.call("fact_history", json!({"key": "repo/r"}));
+    let revisions = history["structuredContent"]["revisions"].as_array().unwrap();
+    assert_eq!(revisions.len(), 1, "1 revision: {history}");
+    assert_eq!(revisions[0]["content"], "3 retries", "{history}");
+    assert_eq!(mcp.close().0.code(), Some(0));
+}
+
 /// The guide goes into every chat-start guide, so its size is budgeted. It had 240 words before
 /// it asked for reasons with their evidence. It may grow by at most 35. #233 added 43 more: the
 /// rule for a dated line that disagrees with the code.
@@ -1728,6 +1873,14 @@ fn hosted_session_runs_the_same_tools() {
     assert_eq!(contents(&recent), ["no session"], "{recent}");
     let named = json!({"content": "in atticdb", "session": "atticdb"});
     committed(&hosted_call(&mut hosted, "memory_append", named), "append to atticdb");
+    // In-process writes take op_id too.
+    let once = json!({"content": "once", "session": "op", "op_id": "op-1"});
+    let first = hosted_call(&mut hosted, "memory_append", once.clone());
+    let again = hosted_call(&mut hosted, "memory_append", once);
+    assert_eq!(again["structuredContent"]["seq"], first["structuredContent"]["seq"], "{again}");
+    assert_eq!(again["structuredContent"]["deduplicated"], true, "{again}");
+    let recent = hosted_call(&mut hosted, "memory_recent", json!({"session": "op"}));
+    assert_eq!(contents(&recent), ["once"], "{recent}");
     let recent = hosted_call(&mut hosted, "memory_recent", json!({"session": "atticdb"}));
     assert_eq!(contents(&recent), ["in atticdb"], "{recent}");
     // Hosted search ranks too: each turn holds 1 of the words, so the tie goes newest first.

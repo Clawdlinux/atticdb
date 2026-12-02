@@ -653,6 +653,7 @@ Branch on `outcome`, never on the status alone. One call is one `idem_key`, reus
 - A retry after the key leaves the dedup window writes again.
 
 `atticdb mcp` and the [Python client](../../clients/python/README.md) both follow it.
+The retries above reuse 1 call's key. A tool call that timed out gets a new key when called again, unless it passes the same `op_id`. See [Retry a timed-out write with `op_id`](#retry-a-timed-out-write-with-op_id).
 
 ## `atticdb mcp`
 
@@ -663,7 +664,7 @@ The model can read and write any session in the tenant. Don't give it to a model
 The server's instructions tell the model when to read memory and what to save. Claude Code and Codex read them.
 
 Newline-delimited JSON-RPC 2.0 on stdin and stdout. Logs go to stderr. It exits 0 when stdin closes.
-Tools: `memory_append {content, role?, session?, meta?}`, `memory_recent {n?, session?, max_bytes?}`, the fact tools, `memory_search {query, order?, limit?, before?, max_bytes?}`, `file_ref {path, about}` and `file_get {path, versions?}`.
+Tools: `memory_append {content, role?, session?, meta?, op_id?}`, `memory_recent {n?, session?, max_bytes?}`, the fact tools, `memory_search {query, order?, limit?, before?, max_bytes?}`, `file_ref {path, about, op_id?}` and `file_get {path, versions?}`. `fact_set` takes `{key, content? or delete?, meta?, op_id?}`.
 Read tools carry `readOnlyHint: true`, so VS Code runs them without asking. `initialize` returns short `instructions`: use the memory block, and where to save rules and notes. Copilot CLI adds a server's instructions to the system prompt only for allowlisted servers, or with `--allow-all-mcp-server-instructions`.
 Integers beyond ±(2^53 - 1), such as `commit_time_ns`, come back as strings in tool results, because JavaScript clients can't hold them (I-JSON, RFC 7493). The shell verbs print them as numbers.
 `--agent` defaults to `mcp`, as in the shell verbs. The session-start hook reads that agent's notes too. A tool may pass `session`. An empty `session` counts as none, so the call uses the default session. The tenant still comes from the token.
@@ -712,6 +713,20 @@ How it finds a server:
 4. It repeats step 2 until a server is trusted or 2 s before the call's deadline. A started server that exits 75 lost the lock race, or its `LOCK` or data folder was removed (D114). If no trusted server shows up, it starts another, backing off from 100 ms to 2 s. A start that can't work fails the call at once with its reason: a data directory it can't use, or a started server that exits with any code but 75 or 70 (poisoned). The last line of `serve.log` is in the error. The next call tries again.
 
 An auto-started server runs in its own process group and outlives the adapters. Stop it with `kill <pid>`. The pid is in `<data_dir>/LOCK`.
+
+### Retry a timed-out write with `op_id`
+
+A tool call can time out after its write was saved. A blind retry would then save it twice. So `memory_append`, `fact_set` and `file_ref` take an optional `op_id` string, at most 128 bytes (D129). Each tool's description asks the model to pass the same `op_id` when it retries.
+
+- With an `op_id`, the call's retry key is BLAKE3 over the agent, the tool and the `op_id`, as 64 hex digits. Without one, or with `""`, each call picks a random key, as before.
+- 2 agents never share a key, since the agent is in the hash. 2 tenants never do either, since the server keys retries by tenant.
+- A repeat of a saved call writes nothing. It returns the first receipt: the same `seq` or `lsn`, and `"deduplicated": true`. The text ends with `(deduplicated: it was already saved)`.
+- This holds after a server restart, while the key is in the dedup window. That is the tenant's last 1,000,000 retry keys by default.
+- A `fact_set` repeat gets its receipt even when the key changed since. The server checks the retry key before `if_lsn`, so there is no conflict and nothing is overwritten.
+- The same `op_id` with other content or meta, in the same session or on the same key, is refused. The error reads `not_committed: this op_id already saved different content. Nothing was written. Use a new op_id for a new write.`
+- A `file_ref` repeat after the file changed is such a write. A repeat with the file and about unchanged returns `unchanged`, as any `file_ref` does.
+- The same `op_id` in another session or on another key is another write.
+- When a call with an `op_id` can't tell if it saved, the error starts with `unknown: the write may be saved. Call again with the same op_id: it saves at most once`.
 
 ### Files, images and recordings
 
