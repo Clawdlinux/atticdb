@@ -1814,12 +1814,16 @@ impl Engine {
         };
         let (mut hits, mut bytes, mut visited, mut reader) =
             (Vec::new(), 0usize, 0usize, self.tape.reader());
+        // The last LSN visited. Out of visits, `next` resumes below it: in the walk that's
+        // `lsn + 1`. Among the index's candidates, `lsn + 1` would name a candidate no check
+        // has read.
+        let mut last = top + 1;
         // Visits 1 record. `Some(next)` ends the page.
         let mut visit = |lsn: u64| -> Result<Option<Option<u64>>> {
             if visited == query.visits {
-                return Ok(Some(Some(lsn + 1)));
+                return Ok(Some(Some(last)));
             }
-            visited += 1;
+            (visited, last) = (visited + 1, lsn);
             let Some(frame) = reader.read_if(lsn, mine)? else { return Ok(None) };
             let Some((hit, size)) = self.search_pick(&frame, view, found)? else {
                 return Ok(None);
@@ -1841,7 +1845,15 @@ impl Engine {
         if next.is_none() && indexed > 0 {
             let terms: Vec<(String, Option<String>)> =
                 words.iter().cloned().zip(stems.iter().cloned()).collect();
-            let candidates = self.indexer.with(|index| index.candidates(id, &terms, indexed + 1));
+            // A candidate `view` can't see is never visited, so it uses no visit.
+            let candidates = self.indexer.with(|index| {
+                let mut found = index.candidates(id, &terms, indexed + 1);
+                if !view.all() {
+                    let seen = index.seen(id, view);
+                    found.retain(|&lsn| index.sees(id, &seen, lsn));
+                }
+                found
+            });
             for lsn in candidates.unwrap_or_default() {
                 next = visit(lsn)?;
                 if next.is_some() {

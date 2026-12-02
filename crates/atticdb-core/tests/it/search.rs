@@ -958,6 +958,50 @@ fn ranked_search_weighs_words_by_what_the_view_sees() {
     }
 }
 
+/// A newest-order page that runs out of visits among the index's candidates names a record
+/// it read, never the next candidate. Candidates the view can't see are never read.
+#[test]
+fn search_cursors_name_only_records_the_view_read() {
+    let opts = EngineOptions { search_walk_first: 0, ..options() };
+    let engine = open(Arc::new(SimDisk::new(78)), opts);
+    let mut hidden = Vec::new();
+    let mut visible = Vec::new();
+    for round in 0..3 {
+        let appended = say_at(&engine, "mine", &format!("kayak {round}"));
+        visible.push(appended);
+        say(&engine, &scope("mine"), "lunch was fine");
+        for _ in 0..2 {
+            hidden.push(say_at(&engine, "secret", "kayak trip"));
+        }
+        say(&engine, &scope("mine"), "music tonight");
+    }
+    indexed(&engine);
+    let view = Only("mine");
+    for visits in 1..=4 {
+        let (mut before, mut found) = (None, Vec::new());
+        loop {
+            let query = SearchQuery { before, visits, ..q("kayak") };
+            let page = engine.search_in("tenant", query, &view).unwrap();
+            found.extend(page.hits.iter().map(|hit| match hit {
+                Hit::Turn { turn, .. } => turn.lsn,
+                Hit::Fact(fact) => fact.lsn,
+            }));
+            let Some(next) = page.next else { break };
+            assert!(!hidden.contains(&next) && !hidden.contains(&(next - 1)), "{visits}: {next}");
+            assert!(visible.contains(&next), "{visits}: {next} is a hit it read");
+            before = Some(next);
+        }
+        visible.sort_unstable_by(|a, b| b.cmp(a));
+        assert_eq!(found, visible, "visits {visits}: every hit once, newest first");
+    }
+}
+
+/// Appends 1 turn to `session`. Returns its LSN.
+fn say_at(engine: &Engine, session: &str, text: &str) -> u64 {
+    let turn = NewTurn { role: Role::User, content: text.into(), meta: vec![] };
+    engine.append(&scope(session), vec![turn], None).unwrap().first_lsn
+}
+
 /// An engine without a model can't update a vector index left by one that had it. So it
 /// deletes the file at open and after each forget's ack, and no vector of forgotten text stays.
 #[test]
