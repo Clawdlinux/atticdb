@@ -373,7 +373,10 @@ fn writes_reads_and_retries_over_both_listeners() {
         assert_eq!(keys(&list), [format!("{name}/list/2"), format!("{name}/list/3")]);
         let history = get(&format!("/v1/facts/history?key={key}"));
         let revision = &history["revisions"][0];
-        assert_eq!(history["revisions"], json!([{"lsn": revision["lsn"], "redacted": true}]));
+        assert_eq!(
+            history["revisions"],
+            json!([{"lsn": revision["lsn"], "redacted": true, "purged": false}])
+        );
 
         // Listed LSNs: turn seq 3, and the oldest revision of the deleted key.
         let dir_key = format!("{name}/dir/a b+\u{e9}");
@@ -385,21 +388,26 @@ fn writes_reads_and_retries_over_both_listeners() {
 
         // Placeholders keep seq, LSN and, in records, kind and names. Seq 4 still shows.
         let window = get(&window_target);
-        let hidden = (1..=3).map(|seq| json!({"seq": seq, "lsn": lsn_of(seq), "redacted": true}));
+        let hidden = (1..=3)
+            .map(|seq| json!({"seq": seq, "lsn": lsn_of(seq), "redacted": true, "purged": false}));
         let shown: Vec<_> = hidden.chain([turns[3].clone()]).collect();
         assert_eq!(window["turns"], json!(shown), "{name}: window");
         assert_eq!(window["as_of_lsn"], last, "{name}: read at the last ack");
         let history = get(&dir_history);
         let revisions = history["revisions"].as_array().unwrap();
         assert_eq!(revisions[1]["content"], "v2", "{name}: newer revisions still show");
-        assert_eq!(revisions[2], json!({"lsn": oldest, "redacted": true}), "{name}: history");
+        assert_eq!(
+            revisions[2],
+            json!({"lsn": oldest, "redacted": true, "purged": false}),
+            "{name}: history"
+        );
         let records = |kind: &str, before: u64| {
             get(&format!("/v1/records?kind={kind}&limit=1&before={before}"))["records"][0].clone()
         };
         let turn = json!({"kind": "turn", "agent": "a", "session": format!("s-{name}"), "seq": 3,
-                          "lsn": lsn_of(3), "redacted": true});
+                          "lsn": lsn_of(3), "redacted": true, "purged": false});
         assert_eq!(records("turn", lsn_of(3) + 1), turn, "{name}: turn record");
-        let fact = json!({"kind": "fact", "key": dir_key, "lsn": oldest, "redacted": true});
+        let fact = json!({"kind": "fact", "key": dir_key, "lsn": oldest, "redacted": true, "purged": false});
         assert_eq!(records("fact", oldest + 1), fact, "{name}: fact record");
         let page = get("/v1/sessions");
         let cutoffs: Vec<_> = page["sessions"]

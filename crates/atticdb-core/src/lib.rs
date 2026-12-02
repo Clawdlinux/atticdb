@@ -41,5 +41,5 @@ pub use engine::{Everything, View};
 pub use engine::{SimAppend, SimFact, SimForget};
 pub use error::{EngineError, ErrorKind};
 pub use options::{Compression, CompressionMode, EngineOptions};
-pub use purge::{purge_status, PurgeStatus};
+pub use purge::{purge_status, Purge, PurgePlan, PurgeStatus};
 pub use turn::{NewTurn, Role};

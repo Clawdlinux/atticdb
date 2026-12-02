@@ -12,9 +12,9 @@ use std::process::ExitCode;
 
 /// Commands that use the home. A relative `ATTICDB_HOME` fails them with exit 2, so none falls
 /// back to the default home. The hooks exit 0 for it, as for any error.
-const HOME_COMMANDS: [&str; 17] = [
+const HOME_COMMANDS: [&str; 18] = [
     "mcp", "connect", "setup", "doctor", "studio", "append", "recent", "search", "fact", "tree",
-    "file", "forget", "export", "upgrade", "pause", "resume", "model",
+    "file", "forget", "export", "upgrade", "pause", "resume", "model", "purge",
 ];
 
 /// Flags of every command that talks to a server as a tenant. The first 5 pick the store.
@@ -76,6 +76,14 @@ fn main() -> ExitCode {
             )
             .and_then(serve),
             "recover" => flags(rest, &["--truncate-at", "--data-dir"], &[]).and_then(recover),
+            "purge" => flags(rest, &["--data-dir"], &["--dry-run", "--yes"]).map(|flags| {
+                let dir = flags.get("--data-dir").map(Path::new);
+                atticdb::purge::run(
+                    dir,
+                    flags.contains_key("--dry-run"),
+                    flags.contains_key("--yes"),
+                )
+            }),
             "model" => match rest.split_first() {
                 Some((verb, rest)) if verb == "fetch" => flags(rest, &["--dir"], &[]).map(model),
                 _ => None,

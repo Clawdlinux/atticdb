@@ -135,6 +135,13 @@ pub(crate) fn husk(disk: &Arc<SimDisk>, lsns: &[u64]) {
     assert_eq!(husked, lsns.len(), "every LSN is a turn or a fact");
 }
 
+/// Runs `atticdb purge` on the closed store at `db`, as planned.
+#[track_caller]
+pub(crate) fn purge(io: Arc<dyn Io>) -> atticdb_core::PurgePlan {
+    let clock = Arc::new(SimClock::default());
+    atticdb_core::Purge::plan(io, clock, "db", options()).unwrap().run().unwrap()
+}
+
 /// A `PURGE` file as the core README lays it out. `mark` is the header of the record at
 /// `done_through`: kind, txn, commit time and tenant.
 pub(crate) fn purge_file(running: bool, target: u64, done_through: u64, mark: [u64; 4]) -> Vec<u8> {

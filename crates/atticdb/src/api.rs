@@ -391,6 +391,7 @@ pub fn stats_fields(engine: &Engine) -> Option<Value> {
     fields["forgotten_sessions"] = json!(m.forgotten_sessions);
     fields["forgotten_fact_keys"] = json!(m.forgotten_fact_keys);
     fields["forgotten_lsns"] = json!(m.forgotten_lsns);
+    fields["forgets_unpurged"] = json!(m.forgets_unpurged);
     #[cfg(feature = "semantic")]
     {
         fields["vector_index_lsn"] = json!(m.vector_index_lsn);
@@ -1117,10 +1118,11 @@ fn blobs(mut out: Value, content: Vec<u8>, meta: Vec<u8>) -> Value {
     out
 }
 
-/// A forgotten turn is a placeholder: `{seq, lsn, redacted: true}`.
+/// A forgotten turn is a placeholder: `{seq, lsn, redacted: true, purged}`. `purged` is true
+/// once `atticdb purge` erased it from disk. Callers pass only turns the reader may see.
 fn turn_json(turn: Turn) -> Value {
     if turn.redacted {
-        return json!({"seq": turn.seq, "lsn": turn.lsn, "redacted": true});
+        return json!({"seq": turn.seq, "lsn": turn.lsn, "redacted": true, "purged": turn.purged});
     }
     let role = ROLES.iter().find(|(role, _)| *role == turn.role).map_or("", |(_, name)| *name);
     let (seq, lsn, commit_time_ns) = (turn.seq, turn.lsn, turn.commit_time_ns);
@@ -1137,11 +1139,13 @@ fn fact_json(fact: StoredFact) -> Value {
     )
 }
 
-/// A forgotten revision is a placeholder: `{lsn, redacted: true}`.
+/// A forgotten revision is a placeholder: `{lsn, redacted: true, purged}`. `purged` is true
+/// once `atticdb purge` erased it from disk. Callers pass only keys the reader may see.
 fn revision_json(revision: Revision) -> Value {
-    let Revision { lsn, commit_time_ns, agent, deleted, content, meta, redacted, .. } = revision;
+    let Revision { lsn, commit_time_ns, agent, deleted, content, meta, redacted, purged } =
+        revision;
     if redacted {
-        return json!({"lsn": lsn, "redacted": true});
+        return json!({"lsn": lsn, "redacted": true, "purged": purged});
     }
     let head =
         json!({"lsn": lsn, "commit_time_ns": commit_time_ns, "agent": agent, "deleted": deleted});

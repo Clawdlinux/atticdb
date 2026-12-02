@@ -89,6 +89,13 @@ pub fn upgrade(yes: bool, version: Option<&str>) -> u8 {
     1
 }
 
+/// Stops the home's server on `data` with SIGTERM, if it proves it is this dir's, and waits up
+/// to 5 s for the lock. It says what happened. `atticdb purge` stops it as upgrade does.
+#[cfg(unix)]
+pub(crate) fn stop_server(data: &std::path::Path) {
+    unix::stop_server(data);
+}
+
 #[cfg(unix)]
 mod unix {
     use crate::update;
@@ -458,7 +465,7 @@ mod unix {
     /// waits up to [`STOP_WAIT`] for the lock to free. It signals only a server that proved it
     /// is this dir's. That server answered on the socket in `LOCK` with the `LOCK` instance
     /// id. A pid from a `LOCK` nothing vouches for is never signalled.
-    fn stop_server(data: &Path) {
+    pub(crate) fn stop_server(data: &Path) {
         let Some(holder) = crate::serve::lock_holder(data) else { return };
         let target = match verified_pid(data, &holder) {
             Ok(target) => target,

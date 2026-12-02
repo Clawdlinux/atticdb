@@ -29,6 +29,8 @@ pub(crate) struct State {
     pub(crate) replayed: u64,
     pub(crate) warnings: u64,
     pub(crate) replay_failed: bool,
+    /// `Forget` records published since open, for `forgets_unpurged`.
+    pub(crate) forgets_published: u64,
     pub(crate) snapshot_lock_ns: u64,
     pub(crate) checkpoint_lock_ns: u64,
     pub(crate) failure: Option<EngineError>,
@@ -57,6 +59,7 @@ impl State {
             replayed: 0,
             warnings: 0,
             replay_failed: false,
+            forgets_published: 0,
             snapshot_lock_ns: 0,
             checkpoint_lock_ns: 0,
             failure: None,

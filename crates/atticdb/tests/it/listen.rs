@@ -437,7 +437,7 @@ fn startup_checks() {
                 let forget =
                     ["forget", "lsns", "--url", &url, "--token-file", &token, "--lsns", &two];
                 let hides = "Content is hidden from normal AtticDB reads. It stays on disk until \
-                             purge ships (#159).";
+                             you run atticdb purge.";
                 ctx.cli(&forget, 0, &[hides]);
                 let last = second["last_lsn"].as_u64().unwrap() + 4 + 1;
                 let healthy = ["health=ok".to_owned(), format!("durable_lsn={last}")];
@@ -449,6 +449,9 @@ fn startup_checks() {
                 let verify = ["verify", "--data-dir", data];
                 ctx.cli(&recover, 75, &[]);
                 ctx.cli(&verify, 75, &[]);
+                // Purge runs offline. With --data-dir it never stops a server.
+                let purge = ["purge", "--data-dir", data];
+                ctx.cli(&purge, 75, &[]);
                 server.child.kill().unwrap();
                 let (_, stderr) = server.wait();
                 let line = " POST /v1/append 200 tenant=a ";
@@ -489,6 +492,32 @@ fn startup_checks() {
                 assert!(line(&last.to_string()).starts_with("kind=Forget "), "{case}: {out}");
                 let out = ctx.cli(&[&dump[..], &["--limit", "1"]].concat(), 0, &[]);
                 assert_eq!(out.lines().count(), 1, "{case}: limit 1: {out}");
+                // Offline, purge erases turn `two`. Its dump line keeps its size, marked.
+                let files = support::files(&ctx.data);
+                let dry = ctx.cli(
+                    &[&purge[..], &["--dry-run"]].concat(),
+                    0,
+                    &["Dry run: nothing changed."],
+                );
+                assert!(dry.starts_with("purge: 1 forgotten record in 1 of "), "{case}: {dry}");
+                let content = |files: &std::collections::BTreeMap<String, Option<Vec<u8>>>| {
+                    files
+                        .iter()
+                        .filter(|(name, _)| name.starts_with("seg-"))
+                        .map(|(_, b)| b.clone())
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(content(&support::files(&ctx.data)), content(&files), "{case}: dry run");
+                let purged = "purged 1 record in 1 segment. Checkpoint rebuilt.";
+                ctx.cli(&purge, 0, &[purged]);
+                let after = ctx.cli(&dump, 0, &[]);
+                let husk = after.lines().find(|l| l.starts_with(&format!("lsn={two} "))).unwrap();
+                assert!(husk.ends_with(" purged"), "{case}: {husk}");
+                let bytes =
+                    |l: &str| l.split(' ').find(|f| f.starts_with("bytes=")).map(str::to_owned);
+                assert_eq!(bytes(husk), bytes(out.lines().next().unwrap()), "{case}: same size");
+                assert_eq!(after.matches(" purged").count(), 1, "{case}: only the forgotten turn");
+                ctx.cli(&purge, 0, &["purge: no forgotten records wait.", "Nothing to erase."]);
                 ctx.cli(&["stats", "--data-dir", data], 1, &[]);
                 for url in ["http://127.0.0.1:7425", "not-a-url"] {
                     ctx.cli(&["stats", "--url", url], 2, &[]);

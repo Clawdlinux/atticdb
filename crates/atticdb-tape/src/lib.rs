@@ -23,6 +23,7 @@ pub mod hook;
 pub(crate) mod io;
 mod lsn_index;
 pub(crate) mod recovery;
+mod rewrite;
 pub(crate) mod segment;
 #[cfg(any(test, feature = "sim"))]
 pub mod sim;
@@ -32,7 +33,7 @@ mod state_machine;
 pub(crate) mod writer;
 
 pub use crc32c::{crc32c, Crc32c};
-pub use dir::{atomic_install, stored_segment_size, MANIFEST_PURGED};
+pub use dir::{atomic_install, stored_segment_size, HeldLock, MANIFEST_PURGED};
 pub use error::{Error, Result};
 pub use frame::{Digest, Frame, Header, Kind};
 #[cfg(any(test, feature = "sim"))]
@@ -40,6 +41,7 @@ pub use hook::{HookIo, Next, Op};
 pub use io::{Clock, FileId, Io, LockGuard, StdIo, SystemClock};
 pub use lsn_index::LsnIndexStats;
 pub use recovery::RecoveryReport;
+pub use rewrite::Rewriter;
 #[cfg(any(test, feature = "sim"))]
 pub use simdisk::SimDisk;
 pub use state_machine::{CommittedRecord, NoopStateMachine, Prepare, StateMachine};

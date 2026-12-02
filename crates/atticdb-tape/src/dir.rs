@@ -267,8 +267,69 @@ pub struct DataDir {
     segment_size: u64,
     superblock: u64,
     manifest_version: u32,
-    lock: LockGuard,
+    /// Shared with a [`HeldLock`] when the caller holds `LOCK` across opens.
+    lock: Arc<LockGuard>,
+    /// This directory's turn on a [`HeldLock`], given back on drop.
+    _claim: Option<Claim>,
     first_spare_fill_skipped: bool,
+}
+
+/// The name a purge copies a segment to before it renames the copy over it (design 0011).
+pub(crate) const PURGE_TMP: &str = "purge.tmp";
+
+/// A data directory's `LOCK`, held by this process across tape opens.
+///
+/// `atticdb purge` plans on 1 open, rewrites with none and rebuilds on another. A gap between
+/// them would let another process change the tape under its plan (design 0011). So it takes
+/// the lock once, passes it in [`crate::TapeOptions::held_lock`], and drops it when done.
+/// The lock is released when the last clone and every tape opened on it are dropped.
+///
+/// 1 tape or [`crate::Rewriter`] uses it at a time. Another open on it while one is open is
+/// [`Error::Configuration`].
+#[derive(Clone)]
+pub struct HeldLock {
+    pub(crate) path: PathBuf,
+    guard: Arc<LockGuard>,
+    busy: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// A directory's turn on a [`HeldLock`]. Dropping it frees the lock for the next open.
+struct Claim(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+impl std::fmt::Debug for HeldLock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HeldLock").field("path", &self.path).finish_non_exhaustive()
+    }
+}
+
+impl HeldLock {
+    /// Takes `LOCK` in the data directory `path`, which must exist, and writes `pid=<pid>
+    /// <holder>` in it, as a tape open writes its address. A held lock is
+    /// [`Error::DataDirLocked`].
+    pub fn acquire(io: &dyn Io, path: &Path, holder: &str) -> Result<Self> {
+        let guard = io.try_lock_exclusive(&path.join("LOCK"))?;
+        if let Some(file) = guard.file() {
+            io.set_len(file, 0)?;
+            io.write_at(file, 0, format!("pid={} {holder}\n", std::process::id()).as_bytes())?;
+        }
+        let busy = Arc::default();
+        Ok(Self { path: path.to_owned(), guard: Arc::new(guard), busy })
+    }
+
+    /// Takes the lock's turn, or fails while another directory has it.
+    fn claim(&self) -> Result<Claim> {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed};
+        match self.busy.compare_exchange(false, true, Acquire, Relaxed) {
+            Ok(_) => Ok(Claim(self.busy.clone())),
+            Err(_) => Err(Error::Configuration("the held lock is in use by another open".into())),
+        }
+    }
 }
 
 /// MANIFEST versions this build reads. Versions 3 and 4 have version 2's layout. Each marks a
@@ -345,7 +406,7 @@ impl DataDir {
         address: Option<&str>,
         segment_size: u64,
     ) -> Result<Self> {
-        Self::open_inner(io, path.as_ref(), address, Some(segment_size), 2)
+        Self::open_inner(io, path.as_ref(), address, Some(segment_size), 2, None)
     }
 
     /// Like [`DataDir::open`]. A new directory gets MANIFEST version `manifest_new`.
@@ -359,11 +420,32 @@ impl DataDir {
         if !MANIFEST_NEW.contains(&manifest_new) {
             return Err(Error::Configuration(format!("unknown manifest version {manifest_new}")));
         }
-        Self::open_inner(io, path.as_ref(), address, Some(segment_size), manifest_new)
+        Self::open_inner(io, path.as_ref(), address, Some(segment_size), manifest_new, None)
+    }
+
+    /// Like [`DataDir::open_versioned`], on `held`. It takes no lock and leaves `LOCK` as it is.
+    pub(crate) fn open_held(
+        io: Arc<dyn Io>,
+        path: &Path,
+        segment_size: Option<u64>,
+        manifest_new: u32,
+        held: &HeldLock,
+    ) -> Result<Self> {
+        if !MANIFEST_NEW.contains(&manifest_new) {
+            return Err(Error::Configuration(format!("unknown manifest version {manifest_new}")));
+        }
+        if held.path != path {
+            return Err(Error::Configuration(format!(
+                "the held lock is for {}, not {}",
+                held.path.display(),
+                path.display()
+            )));
+        }
+        Self::open_inner(io, path, None, segment_size, manifest_new, Some(held))
     }
 
     pub(crate) fn open_existing(io: Arc<dyn Io>, path: &Path) -> Result<Self> {
-        Self::open_inner(io, path, None, None, 2)
+        Self::open_inner(io, path, None, None, 2, None)
     }
 
     fn open_inner(
@@ -372,9 +454,14 @@ impl DataDir {
         address: Option<&str>,
         configured: Option<u64>,
         manifest_new: u32,
+        held: Option<&HeldLock>,
     ) -> Result<Self> {
         let path = path.to_owned();
-        let guard = io.try_lock_exclusive(&path.join("LOCK"))?;
+        let claim = held.map(HeldLock::claim).transpose()?;
+        let guard = match held {
+            Some(held) => held.guard.clone(),
+            None => Arc::new(io.try_lock_exclusive(&path.join("LOCK"))?),
+        };
         // A placeholder until the MANIFEST is read or the configured size is checked below.
         let segment_size = configured.unwrap_or(1);
         let mut dir = Self {
@@ -385,6 +472,7 @@ impl DataDir {
             superblock: 0,
             manifest_version: manifest_new,
             lock: guard,
+            _claim: claim,
             first_spare_fill_skipped: false,
         };
         if dir.io.exists(&dir.path.join("MANIFEST"))? {
@@ -403,8 +491,10 @@ impl DataDir {
                     .and_then(|name| name.strip_prefix("seg-"))
                     .and_then(|name| name.strip_suffix(".zdb"))
                     .and_then(|id| id.parse::<u64>().ok());
-                // Never trust a spare from before a crash.
-                if id.is_some_and(|id| id > last) || matches!(name, Some("spare.tmp" | "spare.zdb"))
+                // Never trust a spare from before a crash. A purge's copy is never a segment
+                // until its rename, so a leftover one is dropped too.
+                if id.is_some_and(|id| id > last)
+                    || matches!(name, Some("spare.tmp" | "spare.zdb" | PURGE_TMP))
                 {
                     dir.io.remove(&path)?;
                 }
@@ -443,7 +533,7 @@ impl DataDir {
             dir.install_superblock(0)?;
             dir.install_manifest(&[])?;
         }
-        if let Some(file) = dir.lock.file() {
+        if let Some(file) = dir.lock.file().filter(|_| held.is_none()) {
             let holder = format!("pid={} {}\n", std::process::id(), address.unwrap_or(""));
             dir.io.set_len(file, 0)?;
             dir.io.write_at(file, 0, holder.as_bytes())?;

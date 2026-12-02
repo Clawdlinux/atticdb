@@ -43,7 +43,7 @@ const CONFLICT: &str = "conflict: this fact changed, or you haven't read it in t
 const SEEN_CAP: usize = 10_000;
 /// What `atticdb forget` prints after its receipt line. Its usage says it too.
 const FORGET_HIDES: &str =
-    "Content is hidden from normal AtticDB reads. It stays on disk until purge ships (#159).";
+    "Content is hidden from normal AtticDB reads. It stays on disk until you run atticdb purge.";
 /// What `atticdb forget` prints last.
 const FORGET_LEAVES: &str = "Names, keys, LSNs, counts and sizes stay visible. See \
     \"What a forget leaves visible\" in the README.";
@@ -1314,7 +1314,8 @@ fn history(reply: &Value) -> Value {
         .map(|revision| {
             let lsn = &revision["lsn"];
             if revision["redacted"] == true {
-                return format!("lsn {lsn} (forgotten)");
+                let gone = if revision["purged"] == true { "erased" } else { "forgotten" };
+                return format!("lsn {lsn} ({gone})");
             }
             let agent = revision["agent"].as_str().unwrap_or_default();
             let content = if revision["deleted"] == true {
@@ -1387,7 +1388,8 @@ fn turns(reply: &Value) -> Value {
         .iter()
         .map(|turn| {
             if turn["redacted"] == true {
-                return format!("#{} (forgotten)", turn["seq"]);
+                let gone = if turn["purged"] == true { "erased" } else { "forgotten" };
+                return format!("#{} ({gone})", turn["seq"]);
             }
             let content = turn["content"].as_str().unwrap_or_default();
             format!("#{} {}: {content}", turn["seq"], turn["role"].as_str().unwrap_or_default())

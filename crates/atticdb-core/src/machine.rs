@@ -327,6 +327,9 @@ impl Machine {
                 }
             }
         }
+        if !replay {
+            state.forgets_published += 1;
+        }
         if let Some(id) = forget.idem_key.filter(|_| replay) {
             let key = DedupKey(tenant, Scope::Forget, id);
             self.rebuild(state, record, key, Some(&record.payload), Vec::new());

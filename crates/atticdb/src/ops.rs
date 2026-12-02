@@ -8,7 +8,7 @@ use crate::launch::{Launch, Url};
 use crate::platform::DirBuilderExt;
 use crate::serve::EXIT_LOCKED;
 use atticdb_core::{Engine, EngineOptions, ErrorKind};
-use atticdb_tape::{StdIo, SystemClock, Tape, TapeOptions};
+use atticdb_tape::{Kind, StdIo, SystemClock, Tape, TapeOptions};
 use serde_json::{json, Value};
 #[cfg(unix)]
 use std::fs::TryLockError;
@@ -207,16 +207,23 @@ pub fn dump(dir: &Path, scratch: Option<&Path>, from: u64, limit: usize) -> u8 {
         let mut out = std::io::stdout().lock();
         for record in tape.scan(from).take(limit) {
             let r = record.map_err(|error| error.to_string())?;
+            // A husk: `atticdb purge` erased its content. It keeps its size.
+            let husk = match r.kind {
+                Kind::Turn => atticdb_core::turn::is_husk(&r.payload),
+                Kind::Fact => atticdb_core::fact::is_husk(&r.payload),
+                _ => false,
+            };
             // Not `println!`: it panics when the reader, such as `head`, exits first.
             writeln!(
                 out,
-                "lsn={} txn={} kind={:?} tenant={} bytes={} commit_time_ns={}",
+                "lsn={} txn={} kind={:?} tenant={} bytes={} commit_time_ns={}{}",
                 r.lsn,
                 r.txn,
                 r.kind,
                 r.tenant_id,
                 r.payload.len(),
-                r.commit_time_ns
+                r.commit_time_ns,
+                if husk { " purged" } else { "" }
             )
             .map_err(|error| error.to_string())?;
         }
@@ -236,13 +243,30 @@ impl Drop for Scratch {
 }
 
 /// Runs `inspect` on a copy of `dir` and removes the copy. Returns the exit code.
-/// Opening repairs a directory, so the original is only locked and read.
+/// Opening repairs a directory, so the original is only locked and read. The lock goes once
+/// the copy is made.
 fn on_copy(
     dir: &Path,
     scratch: Option<&Path>,
     inspect: impl FnOnce(&Path) -> Result<(), String>,
 ) -> u8 {
-    let result = copy_locked(dir, scratch).and_then(|copy| inspect(&copy.0).map_err(|e| (1, e)));
+    on_locked_copy(dir, scratch, false, inspect)
+}
+
+/// Like [`on_copy`]. With `hold`, the original's `LOCK` stays held until `inspect` returns,
+/// so nothing changes the store meanwhile. `atticdb purge --dry-run` plans this way.
+pub(crate) fn on_locked_copy(
+    dir: &Path,
+    scratch: Option<&Path>,
+    hold: bool,
+    inspect: impl FnOnce(&Path) -> Result<(), String>,
+) -> u8 {
+    let result = copy_locked(dir, scratch).and_then(|(held, copy)| {
+        if !hold {
+            drop(held);
+        }
+        inspect(&copy.0).map_err(|e| (1, e))
+    });
     result.map_or_else(
         |(code, message)| {
             eprintln!("atticdb: {}: {message}", dir.display());
@@ -252,20 +276,22 @@ fn on_copy(
     )
 }
 
-/// Holds the tape's lock byte on `LOCK`. It releases it before the handle closes, as Windows
-/// may release a closed handle's lock late.
-#[cfg(windows)]
-struct PastEof<'a>(&'a std::fs::File);
+/// The original's `LOCK`, held: on Windows the tape's lock byte. It unlocks before the handle
+/// closes, as Windows may release a closed handle's lock late.
+struct Held(std::fs::File);
 
-#[cfg(windows)]
-impl Drop for PastEof<'_> {
+impl Drop for Held {
     fn drop(&mut self) {
-        let _ = atticdb_sys::unlock_past_eof(self.0);
+        #[cfg(windows)]
+        let _ = atticdb_sys::unlock_past_eof(&self.0);
+        #[cfg(unix)]
+        let _ = self.0.unlock();
     }
 }
 
-/// Copies the regular files of `dir` into a new mode 0700 directory under its `LOCK`.
-fn copy_locked(dir: &Path, scratch: Option<&Path>) -> Result<Scratch, (u8, String)> {
+/// Copies the regular files of `dir` into a new mode 0700 directory under its `LOCK`. Returns
+/// the held lock and the copy.
+fn copy_locked(dir: &Path, scratch: Option<&Path>) -> Result<(Held, Scratch), (u8, String)> {
     let fail = |error: std::io::Error| (1, error.to_string());
     let mut options = OpenOptions::new();
     let mut lock = match crate::config::open_regular(options.read(true), &dir.join("LOCK")) {
@@ -287,15 +313,16 @@ fn copy_locked(dir: &Path, scratch: Option<&Path>) -> Result<Scratch, (u8, Strin
     // The tape's lock byte, far past the end, so a server starting meanwhile can read `LOCK`.
     // A whole-file lock would make its read fail.
     #[cfg(windows)]
-    let _held = match atticdb_sys::try_lock_past_eof(&lock) {
-        Ok(true) => PastEof(&lock),
+    match atticdb_sys::try_lock_past_eof(&lock) {
+        Ok(true) => {}
         Ok(false) => {
             let mut holder = String::new();
             let _ = lock.read_to_string(&mut holder);
             return Err((EXIT_LOCKED, format!("locked by {}", holder.trim())));
         }
         Err(error) => return Err(fail(error)),
-    };
+    }
+    let held = Held(lock);
     // Canonical, so `.` or a trailing slash cannot put the copy inside `dir`.
     let dir = std::fs::canonicalize(dir).map_err(fail)?;
     let parent = match scratch {
@@ -342,5 +369,5 @@ fn copy_locked(dir: &Path, scratch: Option<&Path>) -> Result<Scratch, (u8, Strin
             }
         }
     }
-    Ok(copy)
+    Ok((held, copy))
 }

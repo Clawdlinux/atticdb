@@ -296,8 +296,9 @@ function card(title, aside, cls) {
 
 // ---------- forget: only when the studio was started with --allow-forget ----------
 // Placeholders come from the store either way, so every studio draws the pill. Only the controls need the flag.
-const forgottenPill = () => h('span', { class: 'pill forgotten' }, 'Forgotten');
-const HIDDEN = 'Content is hidden from normal AtticDB reads. It stays on disk until purge ships (#159).';
+// A placeholder `atticdb purge` erased from disk says so. Studio can't purge: it talks to a running server.
+const forgottenPill = (r) => h('span', { class: 'pill forgotten' }, r && r.purged === true ? 'Erased' : 'Forgotten');
+const HIDDEN = 'Content is hidden from normal AtticDB reads. It stays on disk until you run atticdb purge.';
 const VISIBLE_URL = 'https://github.com/Clawdlinux/atticdb#what-a-forget-leaves-visible';
 const canForget = (info) => Boolean(info && info.forget === true);
 const outcomeOf = (r) => (r && typeof r.outcome === 'string' ? r.outcome : 'unknown');
@@ -546,7 +547,7 @@ function forgottenRow(rec) {
         h('span', { class: 'also' }, ' by ', h('span', { class: 'who' }, nameOf(rec.agent)))];
   return h('li', { class: 'rec is-forgotten' },
     h('span', { class: 'rec-lsn' }, String(rec.lsn)),
-    h('p', { class: 'rec-text' }, forgottenPill()),
+    h('p', { class: 'rec-text' }, forgottenPill(rec)),
     h('p', { class: 'rec-meta' }, where),
     h('span', { class: 'rec-agent' }, isFact ? h('span', { class: 'muted' }, '-') : nameOf(rec.agent)),
     h('span', { class: 'rec-when' }, h('span', { class: 'lsn' }, 'LSN ' + rec.lsn)));
@@ -1163,9 +1164,18 @@ async function sessionsScreen(main) {
   const matchNote = h('span', { class: 'card-note' });
   const list = card('Every session', matchNote);
   const toolbar = h('div', { class: 'toolbar' }, filter);
-  main.append(strip, toolbar, list.el);
+  // Forgets whose content is still on disk. Stats refused over a URL show nothing.
+  const waiting = h('p', { class: 'muted' });
+  main.append(strip, toolbar, waiting, list.el);
   busy(strip, 1);
   busy(list.body, 6);
+  api('v1/stats').then((s) => {
+    const left = s && s.forgets_unpurged;
+    if (id !== renderId || typeof left !== 'number' || left < 1) return;
+    waiting.textContent = left === 1
+      ? '1 forget is hidden but still on disk. Run atticdb purge to erase it.'
+      : `${n(left)} forgets are hidden but still on disk. Run atticdb purge to erase them.`;
+  }, () => {});
   const info = await infoReady;
   if (id !== renderId) return;
   // Picked sessions by id. A pick hidden by the filter or the agent strip stays picked, and the button counts it.
@@ -1288,7 +1298,7 @@ function turnItem(t, want) {
   // a forgotten turn keeps its seq and LSN, and nothing else
   if (t.redacted === true) {
     return h('li', { class: 'turn is-forgotten', 'aria-current': t.seq === want ? 'true' : null },
-      h('p', { class: 'turn-head' }, 'Turn ', fig(String(t.seq)), forgottenPill()),
+      h('p', { class: 'turn-head' }, 'Turn ', fig(String(t.seq)), forgottenPill(t)),
       h('p', { class: 'rec-when' }, h('span', { class: 'lsn' }, 'LSN ' + t.lsn)));
   }
   return h('li', { class: 'turn', 'aria-current': t.seq === want ? 'true' : null },
@@ -1573,7 +1583,7 @@ async function factScreen(main, p) {
   }
   put(done(revs.body), h('ol', { class: 'rows' }, list.map((r) => (r.redacted === true ? h('li', { class: 'rev is-forgotten' },
     h('span', { class: 'rec-lsn' }, String(r.lsn)),
-    h('p', { class: 'rec-text' }, forgottenPill()),
+    h('p', { class: 'rec-text' }, forgottenPill(r)),
     h('span', { class: 'rec-when' }, h('span', { class: 'lsn' }, 'LSN ' + r.lsn))) : h('li', { class: 'rev' },
     h('span', { class: 'rec-lsn' }, String(r.lsn)),
     r.deleted

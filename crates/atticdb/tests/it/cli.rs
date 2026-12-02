@@ -2,6 +2,7 @@ use crate::portable::{Dir, HOME_VARS};
 #[cfg(unix)]
 use crate::support::{atticdb, data_dir, Holders};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 /// The `atticdb` binary, without [`HOME_VARS`].
 fn bare() -> Command {
@@ -200,6 +201,213 @@ fn verify_and_dump_open_any_stored_segment_size() {
         assert_eq!(out.status.code(), Some(0), "{verb}: {stdout}{stderr}");
         assert!(stdout.lines().any(|got| got.starts_with(line)), "{verb}: {stdout}");
     }
+}
+
+/// What a forget leaves in the store's files, and what `atticdb purge` erases (0011). Every
+/// file in the data dir is scanned as raw bytes for each token: a short plain turn, a long
+/// turn stored plain, a compressed turn by a piece of its deflate stream, a keyed fact, and
+/// the BLAKE3 retry digest of a keyed turn in a checkpoint. A copy of that checkpoint under
+/// an orphan name counts too.
+#[test]
+fn a_forget_leaves_the_bytes_and_purge_erases_them_from_every_file() {
+    use atticdb_core::{forget::Selector, CompressionMode, Engine, EngineOptions, NewFact};
+    use atticdb_core::{NewTurn, Role, Scope};
+    let dir = Dir::new();
+    let data = dir.0.join("data");
+    let seed = format!("{:?}{}", std::time::SystemTime::now(), std::process::id());
+    let token = |n: u8| blake3::hash(format!("{seed}{n}").as_bytes()).to_hex()[..32].to_owned();
+    let (short, plain, compressed, keyed, fact) =
+        (token(1), token(2), token(3), token(4), token(5));
+    let options = |mode| {
+        let mut options = EngineOptions::default();
+        options.tape.segment_size = 1 << 20;
+        options.compression.mode = mode;
+        options
+    };
+    let scope = Scope { tenant: "a".into(), agent: "a".into(), session: "s".into() };
+    let said = |text: String| NewTurn { role: Role::User, content: text.into(), meta: vec![] };
+    let engine = Engine::open(&data, options(CompressionMode::Off)).unwrap();
+    engine.append(&scope, vec![said(format!("short {short}"))], None).unwrap();
+    // Over the 256-byte compression floor, but this store doesn't compress yet.
+    engine.append(&scope, vec![said(format!("{plain}{}", "y".repeat(1000)))], None).unwrap();
+    let digested = engine.append(&scope, vec![said(format!("keyed {keyed}"))], Some("k1"));
+    let digested = digested.unwrap();
+    let new = NewFact {
+        key: "f/secret".into(),
+        content: fact.clone().into(),
+        meta: vec![],
+        agent: "a".into(),
+    };
+    engine.fact_put("a", new, Some("kf"), None).unwrap();
+    engine.checkpoint().unwrap();
+    drop(engine);
+    let engine = Engine::open(&data, options(CompressionMode::On)).unwrap();
+    let deflated =
+        engine.append(&scope, vec![said(format!("{compressed}{}", "z".repeat(1000)))], None);
+    let deflated = deflated.unwrap();
+    drop(engine);
+    // Read back as stored: the deflate stream's tail, and the keyed turn's retry digest.
+    let (io, clock) = (Arc::new(atticdb_tape::StdIo::new()), Arc::new(atticdb_tape::SystemClock));
+    let opts = atticdb_tape::TapeOptions::default();
+    let (tape, _) = atticdb_tape::Tape::open(io, clock, &data, opts).unwrap();
+    let stored = tape.read(deflated.first_lsn).unwrap().unwrap().payload;
+    assert!(!stored.windows(32).any(|w| w == compressed.as_bytes()), "the turn is deflated");
+    let stream = stored[stored.len() - 24..].to_vec();
+    // The engine hashes the turn as encoded before the writer gives it a seq.
+    let payload = tape.read(digested.first_lsn).unwrap().unwrap().payload;
+    let turn = said(format!("keyed {keyed}"));
+    let unsequenced = atticdb_core::turn::encode("a", "s", 0, &turn, Some("k1")).unwrap();
+    assert_eq!(unsequenced.len(), payload.len());
+    let payload = unsequenced;
+    let mut digest = blake3::Hasher::new();
+    digest.update(&(payload.len() as u32).to_le_bytes());
+    digest.update(&payload);
+    let digest = digest.finalize().as_bytes().to_vec();
+    drop(tape);
+    let needles: Vec<(&str, Vec<u8>)> = vec![
+        ("short turn", short.into()),
+        ("plain long turn", plain.into()),
+        ("deflate stream", stream),
+        ("keyed turn", keyed.into()),
+        ("fact", fact.into()),
+        ("retry digest", digest),
+    ];
+    let found = |when: &str| -> Vec<&str> {
+        let files: Vec<Vec<u8>> = std::fs::read_dir(&data)
+            .unwrap()
+            .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+            .collect();
+        let has =
+            |needle: &[u8]| files.iter().any(|f| f.windows(needle.len()).any(|w| w == needle));
+        let found: Vec<&str> =
+            needles.iter().filter(|(_, needle)| has(needle)).map(|(name, _)| *name).collect();
+        eprintln!("{when}: {found:?}");
+        found
+    };
+    let every: Vec<&str> = needles.iter().map(|(name, _)| *name).collect();
+    assert_eq!(found("written"), every);
+
+    let engine = Engine::open(&data, options(CompressionMode::On)).unwrap();
+    let session = Selector::Session { agent: "a".into(), session: "s".into() };
+    engine.forget("a", session, None, None).unwrap();
+    engine.forget("a", Selector::FactKey("f/secret".into()), None, None).unwrap();
+    drop(engine);
+    assert_eq!(found("forgotten"), every, "a forget hides, and erases nothing");
+    let chain = std::fs::read_dir(&data).unwrap().map(|e| e.unwrap().path());
+    let checkpoint = chain
+        .filter(|path| path.file_name().unwrap().to_str().unwrap().starts_with("ckpt-"))
+        .find(|path| {
+            let bytes = std::fs::read(path).unwrap();
+            bytes.windows(32).any(|w| w == needles[5].1)
+        })
+        .unwrap();
+    // The checkpoint holding the retry digest, under a name no chain lists.
+    std::fs::copy(checkpoint, data.join("ckpt-999999.zdb")).unwrap();
+
+    let (code, stdout, stderr) = purge(&dir, &data, &[]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.starts_with("purge: 5 forgotten records in 1 of "), "{stdout}");
+    assert!(stdout.contains("purged 5 records in 1 segment. Checkpoint rebuilt."), "{stdout}");
+    assert_eq!(found("purged"), Vec::<&str>::new(), "nothing forgotten is left in any file");
+    assert!(!data.join("ckpt-999999.zdb").exists(), "the orphan is gone");
+    let engine = Engine::open(&data, options(CompressionMode::On)).unwrap();
+    let window = engine.window(&scope, atticdb_core::WindowQuery::Last(10)).unwrap();
+    assert!(window.iter().all(|turn| turn.redacted && turn.purged), "{window:?}");
+}
+
+/// Runs `atticdb purge --data-dir <data>` with `extra` flags. Returns the exit code, stdout
+/// and stderr.
+fn purge(dir: &Dir, data: &std::path::Path, extra: &[&str]) -> (Option<i32>, String, String) {
+    let mut command = bare();
+    command.args(["purge", "--data-dir", data.to_str().unwrap()]).args(extra);
+    let out = command.current_dir(&dir.0).env("HOME", dir.0.join("h")).stdin(Stdio::null());
+    let out = out.output().unwrap();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (out.status.code(), text(&out.stdout), text(&out.stderr))
+}
+
+/// Every file of `data`: its bytes and its modification time.
+type Files = std::collections::BTreeMap<String, (Vec<u8>, std::time::SystemTime)>;
+
+fn files_of(data: &std::path::Path) -> Files {
+    let entries = std::fs::read_dir(data).unwrap().map(Result::unwrap);
+    let read = |e: std::fs::DirEntry| {
+        let modified = e.metadata().unwrap().modified().unwrap();
+        (e.file_name().into_string().unwrap(), (std::fs::read(e.path()).unwrap(), modified))
+    };
+    entries.map(read).collect()
+}
+
+/// A dry run plans on a copy, as verify and dump read one, so it changes no file of the
+/// store, not even a time: on a clean store, with a stray checkpoint, and after a cut below
+/// the last purge. A real run warns of nothing on stderr.
+#[test]
+fn a_purge_dry_run_changes_no_file_and_a_clean_run_warns_of_nothing() {
+    use atticdb_core::{forget::Selector, Engine, EngineOptions, NewTurn, Role, Scope};
+    let dir = Dir::new();
+    let data = dir.0.join("data");
+    let mut options = EngineOptions::default();
+    options.tape.segment_size = 1 << 20;
+    let scope = Scope { tenant: "a".into(), agent: "a".into(), session: "s".into() };
+    let said = |text: &str| NewTurn { role: Role::User, content: text.into(), meta: vec![] };
+    let engine = Engine::open(&data, options).unwrap();
+    for text in ["one", "two", "three"] {
+        engine.append(&scope, vec![said(text)], None).unwrap();
+    }
+    let gone = engine.append(&scope, vec![said("gone")], None).unwrap();
+    engine.forget("a", Selector::Lsns(vec![gone.first_lsn]), None, None).unwrap();
+    engine.checkpoint().unwrap();
+    drop(engine);
+    let dry_run = |case: &str| {
+        let before = files_of(&data);
+        let (code, stdout, stderr) = purge(&dir, &data, &["--dry-run"]);
+        assert_eq!(code, Some(0), "{case}: {stdout}{stderr}");
+        assert!(stdout.ends_with("Dry run: nothing changed.\n"), "{case}: {stdout}");
+        assert!(files_of(&data) == before, "{case}: a dry run changed the store");
+        let copies = std::fs::read_dir(&dir.0).unwrap().map(|e| e.unwrap().file_name());
+        let copies = copies.filter(|name| name.to_string_lossy().contains(".verify-"));
+        assert_eq!(copies.count(), 0, "{case}: the copy is gone");
+        stdout
+    };
+    let plan = dry_run("clean");
+    assert!(plan.starts_with("purge: 1 forgotten record in 1 of "), "{plan}");
+    let checkpoint = std::fs::read_dir(&data)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("ckpt-"));
+    std::fs::copy(checkpoint.unwrap(), data.join("ckpt-999999.zdb")).unwrap();
+    dry_run("a stray checkpoint");
+
+    let (code, stdout, stderr) = purge(&dir, &data, &[]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains("purged 1 record in 1 segment."), "{stdout}");
+    assert_eq!(stderr, "", "a clean run warns of nothing");
+    // The cut drops the forget, which the last purge covered. Open would void `done_through`.
+    atticdb_tape::Tape::recover_truncate_at(&data, gone.first_lsn).unwrap();
+    dry_run("a cut below done_through");
+}
+
+/// Purge can't stop the home's server on Windows. So it asks nothing, says to stop the server
+/// first, and exits 75 with the store unchanged.
+#[cfg(windows)]
+#[test]
+fn on_windows_a_home_purge_says_to_stop_the_server_first() {
+    let dir = Dir::new();
+    let (home, data) = (dir.0.join("home"), dir.0.join("home").join("data"));
+    std::fs::create_dir_all(&data).unwrap();
+    let mut options = atticdb_core::EngineOptions::default();
+    options.tape.segment_size = 1 << 20;
+    // An open engine holds `LOCK`, as the home's server does.
+    let engine = atticdb_core::Engine::open(&data, options).unwrap();
+    let mut command = bare();
+    command.arg("purge").current_dir(&dir.0).env("HOME", dir.0.join("h"));
+    let out = command.env("ATTICDB_HOME", &home).stdin(Stdio::null()).output().unwrap();
+    let (stdout, stderr) =
+        (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(75), "{stdout}{stderr}");
+    assert!(!stdout.contains("[y/N]"), "no question: {stdout}");
+    assert!(stderr.contains("end atticdb.exe in Task Manager"), "{stderr}");
+    drop(engine);
 }
 
 /// The segment size a home's store gets. New homes get 16 MiB. A store keeps the size it was

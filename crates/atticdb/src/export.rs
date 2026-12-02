@@ -425,7 +425,8 @@ fn render(entry: &ExportEntry, at: u64, first: bool) -> String {
                 out.push_str(&format!("# {} / {}\n\n", quoted(agent), quoted(session)));
             }
             if turn.redacted {
-                out.push_str(&format!("## #{} forgotten\n\n", turn.seq));
+                let gone = if turn.purged { "erased" } else { "forgotten" };
+                out.push_str(&format!("## #{} {gone}\n\n", turn.seq));
                 return out;
             }
             let role = match turn.role {

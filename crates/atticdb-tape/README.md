@@ -27,6 +27,8 @@ Footers are not application records.
 `atomic_install(io, dir, name, bytes)` writes `name.tmp`, syncs it, renames it over `name` and syncs the directory.
 `stored_segment_size` reads the MANIFEST without the lock.
 `Clock` and `SystemClock` provide timestamps.
+`Tape::locate(lsn)` gives a durable record's segment and byte offset.
+`RecoveryReport::forget_lsns` lists the `Forget` records recovery kept, ascending.
 
 Implementation modules are private. The `sim` feature exposes deterministic test helpers.
 Use `sim::{WriterCore, PreparedBatch, WriteRequest, DataDir, SimClock}` in storage tests.
@@ -37,8 +39,20 @@ Production builds do not enable them by default.
 
 The MANIFEST lists the segment ids. Versions 2, 3 and 4 share 1 layout. A higher one only says older builds can't read some payloads, so they refuse the store at open, before reading a frame.
 Version 3 may hold compressed turns, which v0.2.0 and earlier can't read. Version 4, `MANIFEST_PURGED`, may hold husks from `atticdb purge`, which v0.4.x and earlier can't read.
-A new store starts at 2 or 3. Only `DataDir::raise_manifest_version` writes 4. Raising is one way.
+A new store starts at 2 or 3. Only `DataDir::raise_manifest_version` writes 4, through `Rewriter::raise_manifest_version`. Raising is one way.
 A version above 4 is refused as `CorruptionDetected`, with a reason that names it.
+
+## Purge rewrites
+
+`atticdb purge` rewrites segments in place, with the same layout (design 0011).
+
+- `HeldLock::acquire(io, dir, holder)` takes `LOCK` and writes `pid=<pid> <holder>` in it. A tape opened with `TapeOptions::held_lock` uses that lock and leaves `LOCK` as it is. So a purge can plan on 1 tape, rewrite with none open, and rebuild on another, with no gap in the hold. The lock goes when the last clone and every tape on it are dropped.
+- `Rewriter::open(io, &held)` opens the directory on the held lock, with no tape. `rewrite_segment(segment, planned, payload)` replaces the payloads of the planned records, keyed by byte offset with the header the plan saw. Each new payload must keep its length.
+- It copies the segment to `purge.tmp`, 1 transaction at a time, in an allocation of the segment's size. A changed record gets a new frame CRC, and its footer a new `records_crc`. Every other byte is copied as it is.
+- It then reads the copy back as recovery would: same headers, lengths and footer fields, each transaction checked as at open, and unplanned frames and the tail byte-identical.
+- Then it syncs `purge.tmp`, renames it over the segment and syncs the folder. The rename is the commit point. Every frame keeps its segment, offset, length, LSN, txn and commit time, so recovery and the LSN index need no change.
+- A header that differs from the plan, a planned offset with no record, or a payload of another length is `InvalidFrame`. Any failure before the rename removes `purge.tmp` and leaves the segment as it was.
+- Any open removes a leftover `purge.tmp`, as it removes spares. So a crash leaves each segment whole, old or new.
 
 ## Frame v2
 

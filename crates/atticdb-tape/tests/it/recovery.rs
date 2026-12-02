@@ -2,8 +2,13 @@ use crate::support::wire::{damage, setup, transaction, write, Damage};
 use crate::support::*;
 use atticdb_tape::sim::frame::{self, Kind};
 use atticdb_tape::sim::{recover, DataDir, SimClock, WriterCore};
-use atticdb_tape::{Committed, Error, HookIo, Io, NoopStateMachine, SimDisk, Tape};
+use atticdb_tape::{
+    Committed, Error, Header, HeldLock, HookIo, Io, NoopStateMachine, Op, Rewriter, SimDisk, Tape,
+    TapeOptions,
+};
+use std::io::ErrorKind::{Other, StorageFull};
 use std::ops::RangeInclusive;
+use std::path::Path;
 use std::sync::Arc;
 
 /// Transactions chained from segment 1, offset 0.
@@ -259,6 +264,202 @@ fn every_operator_cut_crash_image_reopens_without_a_missing_durable_prefix() {
         let allowed: &[u64] = if index >= data_synced { &[1] } else { &[1, 3] };
         assert!(allowed.contains(&report.durable_lsn), "crash after {event}");
     }
+}
+
+/// 12 transactions of 1 to 3 records over about 7 segments of 512 bytes, and every payload.
+fn purge_store(seed: u64) -> (Arc<HookIo>, Vec<Vec<u8>>) {
+    let io = Arc::new(HookIo::sim(seed));
+    let (mut core, _) = open(io.clone(), opts(512));
+    let mut payloads = Vec::new();
+    for txn in 0..12u8 {
+        let records: Vec<_> = (0..=txn % 3)
+            .map(|at| {
+                payloads.push(vec![txn * 3 + at + 1; 40]);
+                record(Kind::Turn, 1, payloads.last().unwrap())
+            })
+            .collect();
+        commit(&mut core, records).unwrap();
+    }
+    core.shutdown().unwrap();
+    (io, payloads)
+}
+
+/// Per segment, the planned offsets with their headers, and the planned LSNs.
+type Plan = std::collections::BTreeMap<u64, (std::collections::BTreeMap<u64, Header>, Vec<u64>)>;
+
+/// Plans `lsns` on the held lock, as `atticdb purge` does before it rewrites.
+fn plan(io: &Arc<HookIo>, lock: &HeldLock, lsns: &[u64]) -> Plan {
+    let opts = TapeOptions { held_lock: Some(lock.clone()), ..opts(512) };
+    let (tape, _) = Tape::open(io.clone(), clock(), "db", opts).unwrap();
+    let mut plan = Plan::new();
+    for &lsn in lsns {
+        let (segment, offset) = tape.locate(lsn).unwrap().unwrap();
+        let header = tape.read(lsn).unwrap().unwrap().header;
+        let entry = plan.entry(segment).or_default();
+        entry.0.insert(offset, header);
+        entry.1.push(lsn);
+    }
+    plan
+}
+
+/// A husk stand-in: the same length, all 0xEE.
+fn erase(_: &Header, payload: &[u8]) -> atticdb_tape::Result<Vec<u8>> {
+    Ok(vec![0xEE; payload.len()])
+}
+
+/// Checks a store after a rewrite of `plan`, whole or cut short: each planned segment reads
+/// all old or all new, and every other record reads as written.
+#[track_caller]
+fn old_or_new(disk: Arc<dyn Io>, payloads: &[Vec<u8>], plan: &Plan, case: &str) {
+    for reopen in 0..2 {
+        let (tape, report) = Tape::open(disk.clone(), clock(), "db", opts(512))
+            .unwrap_or_else(|error| panic!("{case}, reopen={reopen}: {error}"));
+        assert_eq!(report.durable_lsn, payloads.len() as u64, "{case}, reopen={reopen}");
+        assert!(!disk.exists(Path::new("db/purge.tmp")).unwrap(), "{case}: open removes it");
+        let read = |lsn: u64| tape.read(lsn).unwrap().unwrap().payload;
+        for (_, lsns) in plan.values() {
+            let new = lsns.iter().filter(|&&lsn| read(lsn) == vec![0xEE; 40]).count();
+            assert!(new == 0 || new == lsns.len(), "{case}: a segment is old or new, {lsns:?}");
+        }
+        let planned: Vec<u64> = plan.values().flat_map(|(_, lsns)| lsns.clone()).collect();
+        for lsn in (1..=payloads.len() as u64).filter(|lsn| !planned.contains(lsn)) {
+            assert_eq!(read(lsn), payloads[lsn as usize - 1], "{case}: LSN {lsn} as written");
+        }
+    }
+}
+
+#[test]
+fn a_purge_rewrite_swaps_whole_segments_and_every_crash_image_reopens() {
+    let (io, payloads) = purge_store(12);
+    // A middle record of a 3-record transaction, and single records in other segments.
+    let lsns = [2, 9, 10, 17];
+    let lock = HeldLock::acquire(io.as_ref(), Path::new("db"), "purge").unwrap();
+    let plan = plan(&io, &lock, &lsns);
+    assert!(plan.len() >= 3, "the plan spans segments: {:?}", plan.keys());
+    // The lock outlives the tape that planned on it.
+    match Tape::open(io.clone(), clock(), "db", opts(512)) {
+        Err(Error::DataDirLocked { holder }) => assert!(holder.contains("purge"), "{holder}"),
+        other => panic!("a held lock must refuse another open: {:?}", other.map(|(_, r)| r)),
+    }
+    // 1 user of the held lock at a time: a tape and a Rewriter never write side by side.
+    let held = TapeOptions { held_lock: Some(lock.clone()), ..opts(512) };
+    let (tape, _) = Tape::open(io.clone(), clock(), "db", held.clone()).unwrap();
+    let busy = |result: atticdb_tape::Result<()>| matches!(result, Err(Error::Configuration(_)));
+    assert!(busy(Rewriter::open(io.clone(), &lock).map(drop)), "a Rewriter beside a tape");
+    assert!(busy(Tape::open(io.clone(), clock(), "db", held).map(drop)), "2 tapes");
+    drop(tape);
+    let mut rewriter = Rewriter::open(io.clone(), &lock).unwrap();
+    assert!(busy(Rewriter::open(io.clone(), &lock).map(drop)), "2 Rewriters");
+    rewriter.raise_manifest_version(atticdb_tape::MANIFEST_PURGED).unwrap();
+    let images = io.capture();
+    for (&segment, (planned, _)) in &plan {
+        rewriter.rewrite_segment(segment, planned, erase).unwrap();
+    }
+    drop((rewriter, lock));
+    // Taken out, so later opens can still run the capture hook.
+    let images = std::mem::take(&mut *images.lock().unwrap());
+    let events: Vec<String> = images.iter().map(|(event, _)| slashed(event)).collect();
+    for &segment in plan.keys() {
+        // `purge.tmp` is synced after its last write, then renamed, then the folder synced.
+        let name = format!("db/seg-{segment:016}.zdb");
+        let renamed = events.iter().position(|e| *e == format!("rename db/purge.tmp {name}"));
+        let renamed = renamed.unwrap_or_else(|| panic!("{name} renamed: {events:?}"));
+        let synced = events[..renamed].iter().rposition(|e| e == "sync db/purge.tmp").unwrap();
+        let written = events[..renamed].iter().rposition(|e| e.starts_with("write db/purge.tmp"));
+        assert!(written.unwrap() < synced, "{name}: no write after the sync");
+        assert_eq!(events[renamed + 1], "dir-sync db", "{name}");
+    }
+    for (event, image) in images.iter() {
+        old_or_new(Arc::new(image.clone()), &payloads, &plan, &format!("crash after {event}"));
+    }
+    let (tape, report) = Tape::open(io.clone(), clock(), "db", opts(512)).unwrap();
+    assert_eq!(report.manifest_version, atticdb_tape::MANIFEST_PURGED);
+    for lsn in lsns {
+        assert_eq!(tape.read(lsn).unwrap().unwrap().payload, vec![0xEE; 40], "LSN {lsn}");
+    }
+}
+
+#[test]
+fn a_failed_purge_rewrite_is_typed_and_leaves_its_segment_old_or_new() {
+    type Arm = fn(&HookIo);
+    let cases: [(&str, Arm); 5] = [
+        ("allocate full", |io| {
+            io.fail_once(StorageFull, |op| {
+                matches!(op, Op::Allocate(..)) && op.name() == "purge.tmp"
+            })
+        }),
+        ("write full", |io| {
+            io.fail_once(StorageFull, |op| matches!(op, Op::Write(..)) && op.name() == "purge.tmp")
+        }),
+        ("file sync", |io| io.fail_nth_sync(1, |op| matches!(op, Op::SyncData(_)))),
+        ("rename", |io| io.fail_once(Other, |op| matches!(op, Op::Rename(..)))),
+        ("dir sync after the rename", |io| io.fail_nth_sync(1, |op| matches!(op, Op::SyncDir(_)))),
+    ];
+    for (case, arm) in cases {
+        let (io, payloads) = purge_store(13);
+        let lock = HeldLock::acquire(io.as_ref(), Path::new("db"), "purge").unwrap();
+        let plan = plan(&io, &lock, &[5]);
+        let (&segment, (planned, _)) = plan.iter().next().unwrap();
+        let rewriter = Rewriter::open(io.clone(), &lock).unwrap();
+        arm(&io);
+        let error = rewriter.rewrite_segment(segment, planned, erase).unwrap_err();
+        match case {
+            "allocate full" | "write full" => {
+                assert!(matches!(error, Error::Io(StorageFull, _)), "{case}: {error:?}")
+            }
+            "file sync" | "dir sync after the rename" => {
+                assert!(matches!(error, Error::SyncFailed(_)), "{case}: {error:?}")
+            }
+            _ => assert!(matches!(error, Error::Io(Other, _)), "{case}: {error:?}"),
+        }
+        let renamed = case == "dir sync after the rename";
+        assert!(!io.exists(Path::new("db/purge.tmp")).unwrap(), "{case}: removed");
+        drop((rewriter, lock));
+        let crash = image(&io.inner);
+        old_or_new(io.clone(), &payloads, &plan, case);
+        old_or_new(crash, &payloads, &plan, &format!("{case}, crash image"));
+        let (tape, _) = Tape::open(io.clone(), clock(), "db", opts(512)).unwrap();
+        let new = tape.read(5).unwrap().unwrap().payload == vec![0xEE; 40];
+        assert_eq!(new, renamed, "{case}: only a finished rename swaps the segment");
+    }
+
+    // The plan is checked against the segment, and a husk must keep the payload's length.
+    for case in ["plan differs", "husk too long", "unknown offset"] {
+        let (io, payloads) = purge_store(14);
+        let lock = HeldLock::acquire(io.as_ref(), Path::new("db"), "purge").unwrap();
+        let plan = plan(&io, &lock, &[5]);
+        let (&segment, (planned, _)) = plan.iter().next().unwrap();
+        let mut planned = planned.clone();
+        let longer = |_: &Header, payload: &[u8]| Ok(vec![0xEE; payload.len() + 1]);
+        let rewriter = Rewriter::open(io.clone(), &lock).unwrap();
+        let error = match case {
+            "plan differs" => {
+                planned.values_mut().for_each(|header| header.txn += 1);
+                rewriter.rewrite_segment(segment, &planned, erase)
+            }
+            "husk too long" => rewriter.rewrite_segment(segment, &planned, longer),
+            _ => {
+                let offset = *planned.keys().next().unwrap() + 1;
+                let header = planned.values().next().unwrap().clone();
+                rewriter.rewrite_segment(segment, &[(offset, header)].into(), erase)
+            }
+        }
+        .unwrap_err();
+        assert!(matches!(error, Error::InvalidFrame(_)), "{case}: {error:?}");
+        assert!(!io.exists(Path::new("db/purge.tmp")).unwrap(), "{case}");
+        drop((rewriter, lock));
+        old_or_new(io.clone(), &payloads, &plan, case);
+        let (tape, _) = Tape::open(io.clone(), clock(), "db", opts(512)).unwrap();
+        assert_eq!(tape.read(5).unwrap().unwrap().payload, payloads[4], "{case}: unchanged");
+    }
+
+    // A crash can leave `purge.tmp` behind. Any open removes it, as it does a spare.
+    let (io, _) = purge_store(15);
+    let file = io.create(Path::new("db/purge.tmp")).unwrap();
+    io.write_at(file, 0, b"leftover").unwrap();
+    io.close(file).unwrap();
+    drop(Tape::open(io.clone(), clock(), "db", opts(512)).unwrap());
+    assert!(!io.exists(Path::new("db/purge.tmp")).unwrap(), "open removes purge.tmp");
 }
 
 /// A writer that committed one transaction per entry, with that many records each.

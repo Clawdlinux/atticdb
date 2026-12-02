@@ -302,18 +302,20 @@ fn retries_conflicts_scope_isolation_and_replay() {
     let partial = engine.append(&scope("q"), batch(30, 3), Some("k")).unwrap();
     let fact = engine.fact_put("tenant", new_fact("f", 1, "a"), Some("k"), None).unwrap();
     engine.append(&scope("r"), batch(40, 3), Some("k")).unwrap();
-    drop(engine);
     let whole = |receipt: &Appended| receipt.first_lsn..=receipt.last_lsn;
-    let mut purged: Vec<u64> = whole(&new_tenant).chain(whole(&existing)).collect();
+    engine.forget("fresh", Selector::Lsns(whole(&new_tenant).collect()), None, None).unwrap();
+    let mut purged: Vec<u64> = whole(&existing).collect();
     purged.extend([partial.first_lsn + 1, fact.lsn]);
-    husk(&disk, &purged);
-    for case in ["full replay", "checkpoint", "full replay without the checkpoint"] {
-        if case == "full replay without the checkpoint" {
+    engine.forget("tenant", Selector::Lsns(purged), None, None).unwrap();
+    drop(engine);
+    assert_eq!(purge(disk.clone()).records, 8, "3 + 3 turns, 1 of 3, and 1 fact");
+    for case in ["checkpoint", "full replay", "checkpoint again"] {
+        if case == "full replay" {
             disk.remove(Path::new("db/CHECKPOINT")).unwrap();
         }
         let engine = open(disk.clone(), options());
         let m = engine.metrics().unwrap();
-        assert_eq!(m.replayed_records == 0, case == "checkpoint", "{case}");
+        assert_eq!(m.replayed_records == 0, case != "full replay", "{case}");
         assert_eq!(m.checkpoint_warnings, 0, "{case}");
         for (scope, original) in [(&fresh, &new_tenant), (&scope("p"), &existing)]
             .into_iter()

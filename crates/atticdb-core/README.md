@@ -139,7 +139,7 @@ So later writes stay visible, and a retry can't move the cutoff.
 Retry keys are scoped by tenant. A changed payload with the same key is `IdempotencyConflict`.
 An empty LSN list, LSN 0 and `up_to_lsn = 0` are `InvalidInput`.
 
-Content is hidden from normal AtticDB reads. It stays on disk until purge ships (#159).
+Content is hidden from normal AtticDB reads. It stays on disk until you run atticdb purge.
 After the ack, no engine reader returns hidden content:
 - `window` returns a placeholder for each hidden turn. It has `redacted`, seq and LSN, role `System`, and empty or 0 fields.
   The check runs before the hot cache and the tape, so a placeholder costs no read and no budget bytes.
@@ -281,6 +281,18 @@ It replaces each payload with its husk, of the same length. The frame header doe
 - **Maintenance open:** `Engine::open_maintenance_with` runs recovery as any open does, then refuses every write with a `Configuration` error and `NotCommitted`.
   It starts no model and no word index, and never raises the MANIFEST.
   It keeps `VECTORS` when the file's checksum and header show it current: at most the durable LSN, the same record header there, and no forget after it. Else it deletes it. It deletes `VECTORS.next`.
+- **The run:** `Purge::plan` takes `LOCK` once, naming `purge`, and passes it to every tape it opens through `TapeOptions::held_lock`. So no other process gets the store between plan and done.
+  It opens for maintenance and plans every durable turn and fact revision a forget hides that is not a husk yet, by segment and offset. The readers' own checks decide it (I10, I11). A key forget covers revisions past `fact_history` too: the plan walks the tape.
+  `Purge::summary` says what it found. Dropping the plan writes nothing. `Purge::run` then does, each step durable before the next:
+  1. Free space: the free-space floor plus 1 segment, else `Storage(DiskFull)` before anything changes.
+  2. `PURGE` says running. Every checkpoint file goes. With records to erase, the MANIFEST goes to version 4.
+  3. `VECTORS` goes when it holds a vector of a planned record, whatever its header says. A rerun after an interruption can't tell what the last run husked, so it drops the file.
+  4. Each planned segment is rewritten by `atticdb_tape::Rewriter`: copied to `purge.tmp` with husks, checked, synced, renamed over the segment, then the folder synced. Free space is checked again before each.
+  5. A maintenance open replays the whole tape, as `PURGE` says running, and saves a full checkpoint. It starts with an empty hot cache.
+  6. `PURGE` says done, with `done_through` at the planned target.
+  A crash at any step leaves each segment old or new, and a rerun finishes. A run with nothing to erase and no interrupted run only moves `done_through`.
+- **Waiting forgets:** `Metrics::forgets_unpurged` counts `Forget` records above `done_through`. Recovery reads every frame at open anyway, and `RecoveryReport::forget_lsns` lists the `Forget` records it kept. Each published forget adds 1. It is `None` on a maintenance open.
+  A normal open while `PURGE` says running deletes `VECTORS`, so the model embeds again. On Windows a removal may not have reached the disk before a crash.
 
 ## Search index
 
