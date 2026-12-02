@@ -118,6 +118,11 @@ The oracles check rejection state, read-only recovery, and acknowledged durabili
 The engine sim also checks dedup state and verifies rejected-key retries commit exactly once.
 The engine sim checks I10 both ways for forgets, across crashes and reopens.
 Every reader hides exactly what a forget of its own tenant covers. A missing hide and an extra hide both fail.
+Both sims purge (design 0011), with their own draws, so a seed's other steps stay as they were.
+The tape sim rewrites up to 8 random records with same-length payloads on a held lock in about 1 generation in 4, cut at a random call. Each reads old or new, and once a reopen shows new, it stays new.
+The engine sim purges after 1 generation in 1 seed in 4. 3 runs in 4 take a crash image at a random call, often mid-purge. The image reopens and reads the same, and a rerun finishes.
+A husk must belong to a record a forget hides. After a finished purge every hidden record is a husk, and its random meta and content are in no segment.
+Retries of purged writes with another payload get the original receipt and write nothing.
 Failures print the seed, the capacity plan and the command that reproduces the run.
 
 ## Power loss
@@ -125,6 +130,8 @@ Failures print the seed, the capacity plan and the command that reproduces the r
 `tests/crash/power_loss.py` runs the release binary on [LazyFS](https://github.com/dsrhaslab/lazyfs), a FUSE filesystem that holds unsynced writes in memory.
 Killing LazyFS drops them, as a power cut does. Each round cuts power at a random moment or at a chosen syscall, such as before a segment `fsync` or after a `MANIFEST` rename.
 After each cut it runs `atticdb verify` on the raw directory, reopens, and checks that every acknowledged turn is back at its sequence, sequences are dense, and no batch is partial.
+About 1 round in 4 forgets 1 to 4 durable turns through the server, stops it, and cuts power during `atticdb purge --data-dir`: before a segment copy's `fsync`, around its rename over the segment, after `PURGE` says running, or at a random moment.
+A forgotten turn comes back as a placeholder, and only a forgotten one. The last round finishes the purge with no cut. Then no forgotten turn under 256 bytes is in any file, and every placeholder says purged.
 
 The `deep` workflow runs it nightly as 3 parallel runs of 20 cuts, and once with 20 cuts on pull requests that touch `atticdb-tape/src` or the harness. It needs Linux and FUSE:
 
@@ -137,6 +144,12 @@ The build script pins LazyFS and adds `statfs`. Without it FUSE reports 0 free b
 
 LazyFS passes metadata calls such as `rename` straight to the disk below, so it cannot catch a missing directory sync. It has no `fallocate`, so segments use the zero-fill fallback there.
 The same nightly job runs both sims on 20,000 new seeds each night.
+
+## Older releases
+
+`tests/compat` downloads v0.4.0, the last release before purge, from the release page. It checks its SHA256 against a pinned value, tries 3 times, and caches it in `target/old-release`.
+v0.4.0 writes a store and forgets a record, this build purges it, and v0.4.0 must then refuse to open it and change no file. Its message is `corruption at LSN 0, segment 0, offset 0: invalid metadata magic, version, or CRC`.
+CI runs it in the `sim-it` jobs, on Linux and macOS.
 
 ## Install smoke
 

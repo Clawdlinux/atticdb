@@ -9,11 +9,11 @@ pub use crate::recovery::{recover, Recovered};
 pub use crate::segment::{SegmentWriter, DEFAULT_SEGMENT_SIZE};
 pub use crate::writer::{PreparedBatch, WriteRequest, WriterCore};
 use crate::{
-    Clock, Committed, CommittedRecord, Durability, Error, HookIo, Io, Kind, Op, Outcome, Prepare,
-    RecordInput, RecoveryReport, Result, SimDisk, StateMachine, Tape, TapeOptions as Options,
-    WriteResult,
+    Clock, Committed, CommittedRecord, Durability, Error, Header, HeldLock, HookIo, Io, Kind, Op,
+    Outcome, Prepare, RecordInput, RecoveryReport, Result, Rewriter, SimDisk, StateMachine, Tape,
+    TapeOptions as Options, WriteResult, MANIFEST_PURGED,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -540,6 +540,10 @@ struct Batch {
 struct Oracle {
     batches: Vec<Batch>,
     durable: BTreeMap<u64, Vec<u8>>,
+    /// Per LSN a purge rewrote: its payload as written, and the same-length one in its place.
+    /// Either may read back until a reopen shows the new one. From then on only it may.
+    rewritten: BTreeMap<u64, (Vec<u8>, Vec<u8>)>,
+    landed: BTreeSet<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -629,6 +633,18 @@ impl Oracle {
         self.batches.push(batch);
     }
 
+    /// Whether `payload` is what the durable record at `lsn` may read back: as written, or as
+    /// a purge rewrote it.
+    fn reads_back(&self, lsn: u64, payload: &[u8]) -> bool {
+        let new = self.rewritten.get(&lsn).map(|(_, new)| new.as_slice());
+        match self.landed.contains(&lsn) {
+            true => new == Some(payload),
+            false => {
+                self.durable.get(&lsn).map(Vec::as_slice) == Some(payload) || new == Some(payload)
+            }
+        }
+    }
+
     fn verify<S: StateMachine>(&mut self, tape: &Tape<S>) {
         let candidates: BTreeMap<_, _> = self
             .batches
@@ -648,13 +664,24 @@ impl Oracle {
         for lsn in 1..=tape.durable_lsn() {
             let record = tape.read(lsn).unwrap().unwrap();
             let h = &record.header;
-            observed.insert(lsn, record.payload.clone());
+            // A rewritten record reads old or new, as a whole. It stands for the record written.
+            let payload = match self.rewritten.get(&lsn) {
+                Some((original, new)) if *new == record.payload => {
+                    self.landed.insert(lsn);
+                    original.clone()
+                }
+                _ => {
+                    assert!(!self.landed.contains(&lsn), "LSN {lsn}: a rewrite went back");
+                    record.payload.clone()
+                }
+            };
+            observed.insert(lsn, payload.clone());
             assert_eq!(h.lsn, lsn, "LSNs must strictly increase");
-            let &(b, r) = candidates.get(&record.payload).unwrap();
+            let &(b, r) = candidates.get(&payload).unwrap();
             let expected = &self.batches[b].records[r];
             assert_eq!(h.kind, expected.kind);
             assert_eq!(h.tenant_id, expected.tenant_id);
-            assert_eq!(record.payload, expected.content);
+            assert_eq!(payload, expected.content);
             if r == 0 {
                 assert_eq!(h.txn, last_txn + 1, "transactions must be dense");
                 last_txn = h.txn;
@@ -806,17 +833,16 @@ fn capacity_faults(
     }
     assert!(!core.is_poisoned(), "a floor hit must not poison");
     assert!(core.read_only(), "a floor hit must set read-only");
-    let (oldest, expected) = oracle.durable.first_key_value().unwrap();
+    let oldest = *oracle.durable.first_key_value().unwrap().0;
     let capacity = io.disk.total_bytes(Path::new("db")).unwrap();
     let free = io.disk.available_bytes(Path::new("db")).unwrap();
     io.disk.set_capacity(capacity - free).unwrap();
     let reloads = core.index_stats().unwrap().page_reloads;
-    assert_eq!(
-        core.read(*oldest)
-            .unwrap_or_else(|error| panic!("read-only cold read must not allocate: {error:?}"))
-            .unwrap()
-            .payload,
-        *expected,
+    let read = core
+        .read(oldest)
+        .unwrap_or_else(|error| panic!("read-only cold read must not allocate: {error:?}"));
+    assert!(
+        oracle.reads_back(oldest, &read.unwrap().payload),
         "acknowledged record must remain readable with no free space"
     );
     if boundary > 256 && reopens.base.lsn_index_bytes == 12 * 1024 {
@@ -930,6 +956,8 @@ fn run_seed_with_capacity(seed: u64, plan: &CapacityPlan) {
     let mut disk = SimDisk::new(seed);
     let mut oracle = Oracle::default();
     let mut reopens = Reopens::new(seed, &opts);
+    // Its own draws, so each seed keeps its schedule from before purge.
+    let mut purges = Rng::new(seed ^ 0x5055_5247_4553_0000);
     for generation in 0..generations {
         let mut io = CrashIo::new(disk);
         // Generation 0 creates the store. Every later open is a reopen.
@@ -1043,6 +1071,9 @@ fn run_seed_with_capacity(seed: u64, plan: &CapacityPlan) {
         oracle.verify(&tape);
         assert_eq!(report.records as u64, tape.durable_lsn());
         drop(tape);
+        if purges.below(4) == 0 {
+            disk = rewrite(disk, &clock, &mut reopens, &mut oracle, &mut purges);
+        }
     }
     let (mut core, published) =
         recording_core(Arc::new(disk.clone()), clock.clone(), reopens.opts());
@@ -1053,6 +1084,48 @@ fn run_seed_with_capacity(seed: u64, plan: &CapacityPlan) {
     let (tape, _) = recording_tape(Arc::new(disk.clone()), clock, reopens.opts());
     reopens.check(&disk);
     oracle.verify(&tape);
+}
+
+/// A purge's rewrite (design 0011), cut at a random mutating call, maybe in the middle: on 1
+/// held lock, a tape plans up to 8 durable records, then each of their segments is rewritten
+/// with new same-length payloads. Returns the disk as the cut left it, else as a crash would.
+fn rewrite(
+    disk: SimDisk,
+    clock: &Arc<SimClock>,
+    reopens: &mut Reopens,
+    oracle: &mut Oracle,
+    rng: &mut Rng,
+) -> SimDisk {
+    let io = CrashIo::new(disk);
+    io.faults.cut.store(1 + rng.below(80), Ordering::SeqCst);
+    let lock = HeldLock::acquire(io.hooks.as_ref(), Path::new("db"), "purge").unwrap();
+    let opts = Options { held_lock: Some(lock.clone()), ..reopens.opts() };
+    let (tape, _) = Tape::open(io.hooks.clone(), clock.clone(), "db", opts).unwrap();
+    let durable = tape.durable_lsn() as usize;
+    let mut plan = BTreeMap::<u64, BTreeMap<u64, Header>>::new();
+    let mut payloads = BTreeMap::new();
+    for _ in 0..(1 + rng.below(8)).min(durable) {
+        let lsn = 1 + rng.below(durable) as u64;
+        // An LSN is rewritten once, so it has exactly 2 payloads to read back.
+        if oracle.rewritten.contains_key(&lsn) || payloads.contains_key(&lsn) {
+            continue;
+        }
+        let frame = tape.read(lsn).unwrap().unwrap();
+        let (segment, offset) = tape.locate(lsn).unwrap().unwrap();
+        plan.entry(segment).or_default().insert(offset, frame.header);
+        payloads.insert(lsn, (frame.payload.clone(), rng.bytes(frame.payload.len())));
+    }
+    drop(tape);
+    let mut rewriter = Rewriter::open(io.hooks.clone(), &lock).unwrap();
+    rewriter.raise_manifest_version(MANIFEST_PURGED).unwrap();
+    for (&segment, planned) in &plan {
+        let new = |header: &Header, _: &[u8]| Ok(payloads[&header.lsn].1.clone());
+        rewriter.rewrite_segment(segment, planned, new).unwrap();
+    }
+    drop((rewriter, lock));
+    oracle.rewritten.extend(payloads);
+    let image = io.faults.image.lock().unwrap().take();
+    image.unwrap_or_else(|| io.disk.crash().unwrap())
 }
 
 fn large_record(seed: u64) {

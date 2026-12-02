@@ -3,9 +3,9 @@
 
 use atticdb_core::{
     forget::Selector, turn::decode, Appended, CompressionMode, Engine, EngineError, EngineOptions,
-    ErrorKind, FactQuery, FactWritten, Forgotten, Health, Hit, NewFact, NewTurn, Outcome, Record,
-    RecordQuery, Revision, Role, Scope, SearchOrder, SearchQuery, SessionQuery, SimFact, Turn,
-    WindowQuery,
+    ErrorKind, FactQuery, FactWritten, Forgotten, Health, Hit, NewFact, NewTurn, Outcome, Purge,
+    PurgeStatus, Record, RecordQuery, Revision, Role, Scope, SearchOrder, SearchQuery,
+    SessionQuery, SimFact, Turn, WindowQuery,
 };
 use atticdb_tape::sim::{CapacityError, CapacityPlan, PublishPause, SimClock, StorageFullFault};
 use atticdb_tape::{Clock, Error, HookIo, Io, Kind, Op, SimDisk, Tape, TapeOptions};
@@ -147,6 +147,8 @@ struct Oracle {
     fact_history: usize,
     /// Commit time of the newest fact or forget. They advance the tape's commit clock too.
     fact_time: u64,
+    /// LSNs the tape holds as husks, from the last scan. A husk never turns back (0011).
+    purged: BTreeSet<u64>,
 }
 impl Oracle {
     fn new() -> Self {
@@ -166,6 +168,7 @@ impl Oracle {
             forgets: BTreeMap::new(),
             fact_history: EngineOptions::default().fact_history,
             fact_time: 0,
+            purged: BTreeSet::new(),
         }
     }
     /// I10: a record is hidden exactly when an acknowledged forget of its own tenant covers it.
@@ -198,7 +201,7 @@ impl Oracle {
             content: vec![],
             meta: vec![],
             redacted: true,
-            purged: false,
+            purged: self.purged.contains(&turn.lsn),
         };
         let turns = self.history[scope].iter();
         turns.map(|turn| if hide(turn) { placeholder(turn) } else { turn.clone() }).collect()
@@ -218,16 +221,18 @@ impl Oracle {
     /// A revision as readers must return it: a forgotten one is a placeholder.
     fn revision(&self, key: &FactKey, lsn: u64, content: &Option<Vec<u8>>) -> Revision {
         if self.hidden(Target::Fact(key), lsn) {
-            let (agent, content, meta) = (String::new(), vec![], vec![]);
+            // A purged placeholder keeps its tombstone bit. A forgotten one shows none.
+            let purged = self.purged.contains(&lsn);
+            let (agent, meta) = (String::new(), vec![]);
             return Revision {
                 lsn,
                 commit_time_ns: 0,
                 agent,
-                deleted: false,
-                content,
+                deleted: purged && content.is_none(),
+                content: vec![],
                 meta,
                 redacted: true,
-                purged: false,
+                purged,
             };
         }
         let index = self.fact_batch(lsn);
@@ -325,6 +330,58 @@ impl Oracle {
             }
         }
         [sessions.len(), keys.len(), lsns.len()]
+    }
+    /// Whether a turn or fact batch holds a husk. Its retry entry then has no digest, so a
+    /// retry with any payload gets the original receipt (0011).
+    fn batch_purged(&self, index: usize) -> bool {
+        let batch = &self.batches[index];
+        batch.forget.is_none()
+            && batch
+                .receipt
+                .as_ref()
+                .is_some_and(|r| (r.first_lsn..=r.last_lsn).any(|lsn| self.purged.contains(&lsn)))
+    }
+    /// After a finished purge: every hidden turn and fact revision is a husk, and no segment
+    /// still holds its unique bytes. A turn's random meta, and random content of 32 bytes or
+    /// more, are unique. Deflate stores random bytes as they are, so they show if left.
+    fn assert_purged(&self, disk: &SimDisk) {
+        let mut needles = Vec::new();
+        let random =
+            |content: &[u8]| content.len() >= 32 && content.iter().any(|b| !b"ab".contains(b));
+        for (scope, turns) in self.scopes.iter().zip(&self.history) {
+            for turn in turns.iter().filter(|turn| self.hidden(Target::Turn(scope), turn.lsn)) {
+                assert!(self.purged.contains(&turn.lsn), "a forgotten turn kept: lsn={}", turn.lsn);
+                if turn.meta.len() >= 8 + 16 {
+                    needles.push((turn.lsn, turn.meta[8..].to_vec()));
+                }
+                if random(&turn.content) {
+                    needles.push((turn.lsn, turn.content[..32].to_vec()));
+                }
+            }
+        }
+        for (key, revs) in &self.facts {
+            for (lsn, content) in
+                revs.iter().filter(|(lsn, _)| self.hidden(Target::Fact(key), *lsn))
+            {
+                assert!(self.purged.contains(lsn), "a forgotten revision kept: lsn={lsn}");
+                if let Some(content) = content.as_deref().filter(|content| random(content)) {
+                    needles.push((*lsn, content[..32].to_vec()));
+                }
+            }
+        }
+        for path in disk.list(Path::new("db")).unwrap() {
+            if !path.file_name().unwrap().to_str().unwrap().starts_with("seg-") {
+                continue;
+            }
+            let file = disk.open(&path).unwrap();
+            let mut bytes = vec![0; disk.len(file).unwrap() as usize];
+            assert_eq!(disk.read_at(file, 0, &mut bytes).unwrap(), bytes.len());
+            disk.close(file).unwrap();
+            for (lsn, needle) in &needles {
+                let found = bytes.windows(needle.len()).any(|window| window == needle);
+                assert!(!found, "LSN {lsn}: forgotten bytes left in {}", path.display());
+            }
+        }
     }
     fn fact_key(&self, index: usize) -> Option<FactKey> {
         let batch = &self.batches[index];
@@ -618,6 +675,7 @@ impl Oracle {
         let mut facts: BTreeMap<FactKey, Revisions> = BTreeMap::new();
         let mut forgets = Forgets::new();
         let mut claimed = BTreeSet::new();
+        let mut husks = BTreeSet::new();
         let mut records = 0;
         for record in tape.scan(0) {
             let record = record.unwrap();
@@ -657,6 +715,23 @@ impl Oracle {
                 forgets.entry(tenant).or_default().push((record.lsn, forget.selector, cutoff));
                 continue;
             }
+            if record.kind == Kind::Fact && atticdb_core::fact::is_husk(&record.payload) {
+                // A purge erased it. Only a revision the oracle holds, and hides, may be one.
+                let (key, content) = self
+                    .facts
+                    .iter()
+                    .find_map(|(key, revs)| {
+                        let rev = revs.iter().find(|(lsn, _)| *lsn == record.lsn)?;
+                        Some((key.clone(), rev.1.clone()))
+                    })
+                    .unwrap_or_else(|| panic!("a husk of an unknown fact: lsn={}", record.lsn));
+                assert!(self.hidden(Target::Fact(&key), record.lsn), "I10: a visible fact husked");
+                let index = self.fact_batch(record.lsn);
+                transactions.entry(record.txn).or_default().push((index as u64, record.lsn));
+                facts.entry(key).or_default().push((record.lsn, content));
+                husks.insert(record.lsn);
+                continue;
+            }
             if record.kind == Kind::Fact {
                 let fact = atticdb_core::fact::decode(&record.payload).unwrap();
                 let index: usize = fact.agent.parse().unwrap();
@@ -674,6 +749,34 @@ impl Oracle {
                 continue;
             }
             assert_eq!(record.kind, Kind::Turn);
+            if atticdb_core::turn::is_husk(&record.payload) {
+                // A purge erased it. Only a turn the oracle holds, and hides, may be one.
+                let (scope, turn) = (0..self.scopes.len())
+                    .find_map(|s| {
+                        let turn = self.history[s].iter().find(|t| t.lsn == record.lsn)?;
+                        Some((s, turn.clone()))
+                    })
+                    .unwrap_or_else(|| panic!("a husk of an unknown turn: lsn={}", record.lsn));
+                let scope_ref = &self.scopes[scope];
+                assert!(
+                    self.hidden(Target::Turn(scope_ref), record.lsn),
+                    "I10: a visible turn husked"
+                );
+                let batch = (0..self.batches.len())
+                    .find(|&i| {
+                        let b = &self.batches[i];
+                        b.forget.is_none()
+                            && b.fact.is_none()
+                            && b.receipt
+                                .as_ref()
+                                .is_some_and(|r| (r.first_lsn..=r.last_lsn).contains(&record.lsn))
+                    })
+                    .unwrap();
+                transactions.entry(record.txn).or_default().push((batch as u64, record.lsn));
+                actual[scope].push(turn);
+                husks.insert(record.lsn);
+                continue;
+            }
             let decoded = decode(&record.payload).unwrap();
             let tenant = &tenant_names[&record.tenant_id];
             let scope = self
@@ -730,6 +833,9 @@ impl Oracle {
                 self.apply(index, receipt);
             }
         }
+        let lost: Vec<_> = self.purged.difference(&husks).collect();
+        assert!(lost.is_empty(), "a husk turned back into its record: {lost:?}");
+        self.purged = husks;
         assert_eq!(actual, self.history, "acknowledged data lost or unexpected turns recovered");
         assert_eq!(facts, self.facts, "acknowledged facts lost or unexpected facts recovered");
         assert_eq!(
@@ -749,6 +855,60 @@ fn assert_deduplicated(original: &Appended, retried: &Appended) {
 
 fn open(io: Arc<dyn Io>, clock: Arc<SimClock>, opts: &EngineOptions) -> Engine {
     Engine::open_with(io, clock, "db", opts.clone()).unwrap()
+}
+
+/// A retry of a purged write, with another payload: the original receipt, and no write.
+fn retry_purged(engine: &Engine, oracle: &Oracle, index: usize) {
+    let before = engine.metrics().unwrap().durable_lsn;
+    let receipt = write(engine, oracle, index, true)
+        .unwrap_or_else(|error| panic!("a retry of purged batch {index} failed: {error}"));
+    assert_deduplicated(oracle.batches[index].receipt.as_ref().unwrap(), &receipt);
+    assert_eq!(engine.metrics().unwrap().durable_lsn, before, "batch={index}: no write");
+}
+
+/// Every keyed batch that holds a husk, retried with another payload.
+fn retry_every_purged(engine: &Engine, oracle: &Oracle) {
+    for index in 0..oracle.batches.len() {
+        if oracle.batches[index].key.is_some() && oracle.batch_purged(index) {
+            retry_purged(engine, oracle, index);
+        }
+    }
+}
+
+/// `atticdb purge` between generations (0011). 3 runs in 4 crash at a random mutating call,
+/// maybe in the middle. The image recovers whole, opens and reads the same (I10), and a rerun
+/// finishes it. A finished purge leaves every forgotten record a husk, with no bytes left.
+fn purge(
+    io: &mut Arc<HookIo>,
+    clock: &Arc<SimClock>,
+    opts: &EngineOptions,
+    oracle: &mut Oracle,
+    rng: &mut Rng,
+) -> Engine {
+    let run = |io: &Arc<HookIo>| {
+        let plan = Purge::plan(io.clone(), clock.clone(), "db", opts.clone()).unwrap();
+        plan.run().unwrap()
+    };
+    let take = (rng.below(4) != 0).then(|| cut_at(io, 1 + rng.below(300)));
+    run(io);
+    if let Some(image) = take.and_then(|take| take()) {
+        oracle.recover(&image, clock.clone(), opts, &[]);
+        *io = Arc::new(HookIo::new(image));
+        let engine = open(io.clone(), clock.clone(), opts);
+        oracle.verify(&engine, rng);
+        retry_every_purged(&engine, oracle);
+        drop(engine);
+        run(io);
+    }
+    let records = oracle.recover(&io.inner, clock.clone(), opts, &[]);
+    oracle.assert_purged(&io.inner);
+    let status = atticdb_core::purge_status(io.as_ref(), Path::new("db"));
+    assert_eq!(status, PurgeStatus::Done { done_through: records }, "the purge finished");
+    let engine = open(io.clone(), clock.clone(), opts);
+    assert_eq!(engine.metrics().unwrap().forgets_unpurged, Some(0));
+    oracle.verify(&engine, rng);
+    retry_every_purged(&engine, oracle);
+    engine
 }
 
 fn retry(engine: &Engine, oracle: &mut Oracle, index: usize) {
@@ -1021,6 +1181,10 @@ fn run_seed_with_capacity(seed: u64, plan: &CapacityPlan) -> Vec<Vec<Turn>> {
     let mut engine = open(io.clone(), clock.clone(), &opts);
     let mut oracle = Oracle::new();
     oracle.fact_history = opts.fact_history;
+    // Its own draws, so each seed keeps its schedule from before purge. 1 seed in 4 purges
+    // after 1 of its generations.
+    let mut purges = Rng(seed ^ 0x5055_5247_4553_0000);
+    let purge_after = (purges.below(4) == 0).then(|| purges.below(3));
     for generation in 0..3 {
         // Later reopens switch modes, so stores mix plain and compressed turns and migrate.
         let modes = [CompressionMode::Auto, CompressionMode::Off, CompressionMode::On];
@@ -1036,9 +1200,13 @@ fn run_seed_with_capacity(seed: u64, plan: &CapacityPlan) -> Vec<Vec<Turn>> {
                 if oracle.batches[index].receipt.is_some() && oracle.batches[index].key.is_some() {
                     retry(&engine, &mut oracle, index);
                     let before = engine.metrics().unwrap().durable_lsn;
-                    let error = write(&engine, &oracle, index, true).unwrap_err();
-                    assert_eq!(error.outcome, Outcome::NotCommitted);
-                    assert!(matches!(error.kind, ErrorKind::IdempotencyConflict));
+                    if oracle.batch_purged(index) {
+                        retry_purged(&engine, &oracle, index);
+                    } else {
+                        let error = write(&engine, &oracle, index, true).unwrap_err();
+                        assert_eq!(error.outcome, Outcome::NotCommitted);
+                        assert!(matches!(error.kind, ErrorKind::IdempotencyConflict));
+                    }
                     assert_eq!(before, engine.metrics().unwrap().durable_lsn);
                 }
             }
@@ -1157,6 +1325,10 @@ fn run_seed_with_capacity(seed: u64, plan: &CapacityPlan) -> Vec<Vec<Turn>> {
             {
                 retry(&engine, &mut oracle, index);
             }
+        }
+        if purge_after == Some(generation) {
+            drop(engine);
+            engine = purge(&mut io, &clock, &opts, &mut oracle, &mut purges);
         }
     }
     let mut history = oracle.history;

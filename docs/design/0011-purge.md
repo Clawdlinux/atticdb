@@ -1,6 +1,6 @@
 # 0011: Purge forgotten records from disk
 
-Status: accepted, 2026-11-30 (D124). Phases A and B are built: the engine prerequisites, the purge and its CLI. D128 records the builder's choices. Part of #159.
+Status: accepted, 2026-11-30 (D124). Built in 3 phases: the engine prerequisites, the purge and its CLI, then the sims, power-loss rows and the old-release check. D128 records the builder's choices. Closes #159.
 Revised after a design review. Paths are relative to `crates/` unless they start with a top folder.
 
 ## Why
@@ -345,6 +345,8 @@ The waiting count comes from the server's stats. With no server, or on Windows, 
 ## Test plan
 
 Per `TESTING.md`: extend existing tests first, 1 scenario with many assertions, faults through `HookIo`.
+
+All 12 items are built. Item 8's script is `tests/compat/test_old_release.py`, run in CI. Items 9 and 10 are in `sim.rs` and `engine_sim.rs`, item 11 in `power_loss.py`. `TESTING.md` says what each checks.
 
 1. **Crash points (tape).** Add a purge case next to `every_operator_cut_crash_image_reopens_without_a_missing_durable_prefix` (`atticdb-tape/tests/it/recovery.rs:242-262`).
    `io.capture()` (`atticdb-tape/src/hook.rs:274-286`) takes an image after every mutating call. Open each image twice, as `recovery.rs:197-238` does.
