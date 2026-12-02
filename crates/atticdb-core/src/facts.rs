@@ -4,11 +4,26 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub(crate) type FactKey = (u32, String);
 
-/// A revision pointer. The tombstone bit is not content.
+/// A revision pointer. The tombstone and purged bits are not content.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Rev {
     pub(crate) lsn: u64,
     pub(crate) deleted: bool,
+    /// The tape holds a husk here. It hides itself, with or without a forget, and keeps its
+    /// tombstone bit in `deleted`.
+    pub(crate) purged: bool,
+}
+
+impl Rev {
+    /// A revision as written, not purged.
+    pub(crate) fn new(lsn: u64, deleted: bool) -> Self {
+        Self { lsn, deleted, purged: false }
+    }
+
+    /// True when this revision holds a value: neither a tombstone nor a husk.
+    pub(crate) fn live(&self) -> bool {
+        !self.deleted && !self.purged
+    }
 }
 
 /// Revisions a reader at `snapshot` may see, oldest first. Its current value is the newest
@@ -25,9 +40,10 @@ pub(crate) struct Revs {
     pub(crate) dropped: bool,
 }
 
-/// LSN of the current value, or 0 when the key has none.
+/// LSN of the current value, or 0 when the key has none. A purged newest revision is no
+/// value, never an older one (I9).
 pub(crate) fn current(newest: Option<&Rev>) -> u64 {
-    newest.filter(|rev| !rev.deleted).map_or(0, |rev| rev.lsn)
+    newest.filter(|rev| rev.live()).map_or(0, |rev| rev.lsn)
 }
 
 /// Published fact index: per key, revisions oldest first, capped by `max_facts` keys.

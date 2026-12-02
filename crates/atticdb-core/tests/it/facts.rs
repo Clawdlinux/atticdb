@@ -1,7 +1,8 @@
-use crate::support::{new_fact, open, options, query, turn};
+use crate::support::{husk, indexed, new_fact, open, options, query, turn};
 use atticdb_core::{
     forget::Selector, Engine, EngineError, EngineOptions, ErrorKind, ExportEntry, ExportQuery,
-    FactHistory, FactPage, FactWritten, NewFact, Outcome, Revision, Scope, StoredFact,
+    FactHistory, FactPage, FactWritten, NewFact, NewTurn, Outcome, Record, RecordQuery, Revision,
+    Role, Scope, SearchOrder, SearchQuery, StoredFact,
 };
 use atticdb_tape::sim::SimClock;
 use atticdb_tape::{Io, SimDisk};
@@ -285,6 +286,98 @@ fn put_supersede_delete_condition_and_reopen() {
     let engine = open(disk, options());
     assert_eq!(oracle(&engine), expected, "reopen keeps every forget");
     assert_eq!(counts(&engine), held);
+    drop(engine);
+
+    // A husk hides itself with no forget, as after a cut below the forget that purged it.
+    // History 2 of 3 revisions: the oldest is live but past the index, then a delete, then a
+    // keyed put. The 2 newest and 1 turn become husks.
+    let disk = Arc::new(SimDisk::new(65));
+    let opts = EngineOptions { fact_history: 2, ..options() };
+    let engine = open(disk.clone(), opts.clone());
+    let h1 = engine.fact_put("f", new_fact("h", 1, "a"), None, None).unwrap();
+    let h2 = engine.fact_delete("f", "h", "a", None, None).unwrap();
+    let h3 = engine.fact_put("f", new_fact("h", 3, "a"), Some("h3"), None).unwrap();
+    let chat = Scope { tenant: "f".into(), agent: "a".into(), session: "chat".into() };
+    let said = |text: &str| NewTurn { role: Role::User, content: text.into(), meta: vec![] };
+    let turns = vec![said("the needle was here"), said("this one stays"), said("forgot it")];
+    let appended = engine.append(&chat, turns, None).unwrap();
+    // The usual case after a purge: the forget is still there, over a husk.
+    engine.forget("f", Selector::Lsns(vec![appended.last_lsn]), None, None).unwrap();
+    drop(engine);
+    husk(&disk, &[h2.lsn, h3.lsn, appended.first_lsn, appended.last_lsn]);
+    let placeholder = |lsn, deleted| Revision {
+        lsn,
+        commit_time_ns: 0,
+        agent: String::new(),
+        deleted,
+        content: vec![],
+        meta: vec![],
+        redacted: true,
+        purged: true,
+    };
+    for case in ["full replay", "checkpoint"] {
+        let engine = open(disk.clone(), opts.clone());
+        let replayed = engine.metrics().unwrap().replayed_records;
+        assert_eq!(replayed == 0, case == "checkpoint", "{case}: {replayed} replayed");
+        let before = reads(&engine);
+        assert_eq!(value(&engine, "f", "h"), None, "{case}: never the older h1 (I9)");
+        let history = engine.fact_history("f", "h", usize::MAX).unwrap();
+        let purged = vec![placeholder(h3.lsn, false), placeholder(h2.lsn, true)];
+        assert_eq!(history.revisions, purged, "{case}: the tombstone bit stays");
+        assert_eq!(history.next, Some(h2.lsn), "{case}");
+        assert_eq!(reads(&engine), before, "{case}: purged placeholders read no tape");
+        let walk = |before| {
+            let page = engine.fact_history_before("f", "h", before, usize::MAX, 100).unwrap();
+            let shown = page.revisions.iter().map(|rev| (rev.lsn, rev.purged, rev.deleted));
+            (shown.collect::<Vec<_>>(), page.next)
+        };
+        let page = (vec![(h3.lsn, true, false), (h2.lsn, true, true)], Some(h2.lsn));
+        assert_eq!(walk(u64::MAX), page, "{case}: the tape walk decodes husks");
+        assert_eq!(walk(h2.lsn).0, [(h1.lsn, false, false)], "{case}: past the index");
+        assert!(engine.fact_list("f", query("", 100, usize::MAX)).unwrap().facts.is_empty());
+        let read_before = engine.metrics().unwrap().window_reads;
+        let window = engine.window(&chat, atticdb_core::WindowQuery::Last(5)).unwrap();
+        let window: Vec<_> = window.iter().map(|t| (t.seq, t.redacted, t.purged)).collect();
+        let expected = [(1, true, true), (2, false, false), (3, true, true)];
+        assert_eq!(window, expected, "{case}: purged with or without its forget");
+        let read = engine.metrics().unwrap().window_reads - read_before;
+        assert_eq!(read, 1, "{case}: placeholders read no tape");
+        let query = ExportQuery { at: None, after: None, max_bytes: usize::MAX, max_items: 10 };
+        let exported = engine.export("f", query).unwrap().entries.into_iter().filter_map(|e| {
+            let ExportEntry::Turn { turn, .. } = e else { return None };
+            Some((turn.seq, turn.redacted, turn.purged))
+        });
+        assert_eq!(exported.collect::<Vec<_>>(), expected, "{case}: export");
+        let all =
+            RecordQuery { before: None, limit: 50, kind: None, max_bytes: 1 << 20, visits: 50 };
+        let records = engine.records("f", all).unwrap().records;
+        let purged = records.iter().filter(|record| match record {
+            Record::Turn { turn, .. } => turn.purged && turn.content.is_empty(),
+            Record::Fact { revision, .. } => revision.purged && revision.content.is_empty(),
+        });
+        assert_eq!(purged.count(), 4, "{case}");
+        indexed(&engine);
+        for (words, hits) in [("needle", 0), ("stays", 1)] {
+            let (query, order) = (words.into(), SearchOrder::Newest);
+            let query =
+                SearchQuery { query, before: None, limit: 9, max_bytes: 99, visits: 99, order };
+            let found = engine.search("f", query).unwrap().hits.len();
+            assert_eq!(found, hits, "{case}: {words}");
+        }
+        assert_eq!(engine.metrics().unwrap().search_index_stopped, None, "{case}");
+        let retry = engine.fact_put("f", new_fact("h", 9, "b"), Some("h3"), None).unwrap();
+        assert_cached(&h3, retry, &format!("{case}: a purged write's receipt"));
+        assert_rejected(
+            &engine,
+            || engine.fact_put("f", new_fact("h", 4, "a"), None, Some(h3.lsn)),
+            "Conflict",
+            &format!("{case}: a purged revision is not current"),
+        );
+        engine.checkpoint().unwrap();
+    }
+    let engine = open(disk, opts);
+    let h4 = engine.fact_put("f", new_fact("h", 4, "a"), None, Some(0)).unwrap();
+    assert_eq!(value(&engine, "f", "h"), Some((4, "a".into(), h4.lsn)), "if_lsn 0 commits");
     drop(engine);
 
     let disk = Arc::new(SimDisk::new(63));

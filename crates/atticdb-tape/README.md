@@ -24,12 +24,21 @@ Footers are not application records.
 `Frame`, `Header` and `Kind` describe records.
 `Digest` is an application digest type, not a tape-integrity mechanism.
 `Io`, `StdIo`, `FileId` and `LockGuard` provide storage access.
+`atomic_install(io, dir, name, bytes)` writes `name.tmp`, syncs it, renames it over `name` and syncs the directory.
+`stored_segment_size` reads the MANIFEST without the lock.
 `Clock` and `SystemClock` provide timestamps.
 
 Implementation modules are private. The `sim` feature exposes deterministic test helpers.
 Use `sim::{WriterCore, PreparedBatch, WriteRequest, DataDir, SimClock}` in storage tests.
 Development dependencies enable those helpers for integration tests and benchmarks.
 Production builds do not enable them by default.
+
+## MANIFEST versions
+
+The MANIFEST lists the segment ids. Versions 2, 3 and 4 share 1 layout. A higher one only says older builds can't read some payloads, so they refuse the store at open, before reading a frame.
+Version 3 may hold compressed turns, which v0.2.0 and earlier can't read. Version 4, `MANIFEST_PURGED`, may hold husks from `atticdb purge`, which v0.4.x and earlier can't read.
+A new store starts at 2 or 3. Only `DataDir::raise_manifest_version` writes 4. Raising is one way.
+A version above 4 is refused as `CorruptionDetected`, with a reason that names it.
 
 ## Frame v2
 

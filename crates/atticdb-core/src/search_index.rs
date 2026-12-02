@@ -351,10 +351,19 @@ pub(crate) fn fields(
 ) -> Result<(Owner, Vec<Vec<u8>>), String> {
     let bad = |what: &str| format!("undecodable {what} payload");
     Ok(match kind {
+        // A husk has no text. It is hidden anyway, with or without a forget.
         Kind::Turn => {
-            let turn = crate::turn::decode(payload).map_err(|_| bad("turn"))?;
-            let owner = Owner::Session(Key(tenant, turn.agent_id, turn.session_id));
-            (owner, vec![turn.turn.content])
+            let turn = crate::turn::decode_ref(payload).map_err(|_| bad("turn"))?;
+            let key = Key(tenant, turn.agent_id.to_owned(), turn.session_id.to_owned());
+            let text = match turn.purged {
+                true => Vec::new(),
+                false => vec![turn.content.bytes().map_err(|_| bad("turn"))?.into_owned()],
+            };
+            (Owner::Session(key), text)
+        }
+        Kind::Fact if crate::fact::is_husk(payload) => {
+            let header = crate::fact::header(payload).map_err(|_| bad("fact"))?;
+            (Owner::Fact((tenant, header.key)), Vec::new())
         }
         Kind::Fact => {
             let fact = crate::fact::decode(payload).map_err(|_| bad("fact"))?;

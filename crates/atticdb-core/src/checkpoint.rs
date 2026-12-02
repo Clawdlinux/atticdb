@@ -211,14 +211,16 @@ fn load_inner(io: &dyn Io, dir: &Path, opts: &EngineOptions) -> Result<State> {
                 }
                 2 => {
                     let (key, index, slots) = page(&data)?;
+                    // A slot's bit 63 marks a purged turn. The rest is its LSN.
+                    let lsns: Vec<u64> = slots.iter().map(|&s| crate::session::slot(s).0).collect();
                     if key.0 == 0
                         || key.0 as usize > state.tenants.entries.len()
-                        || slots.iter().any(|&lsn| lsn == 0 || lsn > boundary)
-                        || slots.windows(2).any(|w| w[0] >= w[1])
+                        || lsns.iter().any(|&lsn| lsn == 0 || lsn > boundary)
+                        || lsns.windows(2).any(|w| w[0] >= w[1])
                     {
                         return Err(corrupt());
                     }
-                    let revision = *slots.last().ok_or_else(corrupt)?;
+                    let revision = *lsns.last().ok_or_else(corrupt)?;
                     state.index.restore(
                         key,
                         index,
@@ -227,49 +229,70 @@ fn load_inner(io: &dyn Io, dir: &Path, opts: &EngineOptions) -> Result<State> {
                         Backing { file: name.clone(), offset: off, len },
                     )?;
                 }
-                tag @ (3 | 5 | 6) => {
+                // Tags 10 and 11 are tags 3 and 5 of a purged transaction: no digest. Tag 10
+                // keeps the turn count after the first seq (0011).
+                tag @ (3 | 5 | 6 | 10 | 11) => {
                     let tenant = cur.u32()?;
                     let scope = cur.string(match tag {
-                        3 => 255,
-                        5 => 1024,
+                        3 | 10 => 255,
+                        5 | 11 => 1024,
                         _ => 0,
                     })?;
                     let key = cur.string(128)?;
-                    let digest = cur.take(32)?.try_into().map_err(|_| corrupt())?;
+                    let digest = match tag {
+                        10 | 11 => None,
+                        _ => Some(cur.take(32)?.try_into().map_err(|_| corrupt())?),
+                    };
                     let txn = cur.u64()?;
                     let first_lsn = cur.u64()?;
                     let last_lsn = cur.u64()?;
-                    let reply = if tag == 3 { cur.take(8)?.to_vec() } else { Vec::new() };
+                    let reply = match tag {
+                        3 => cur.take(8)?.to_vec(),
+                        10 => cur.take(12)?.to_vec(),
+                        _ => Vec::new(),
+                    };
                     cur.end()?;
+                    // A tenant record may share the transaction, so the count can be 1 less.
+                    let count = (tag == 10).then(|| {
+                        u64::from(u32::from_le_bytes(reply[8..].try_into().unwrap_or_default()))
+                    });
                     if first_lsn == 0
                         || first_lsn > last_lsn
                         || last_lsn > boundary
                         || tenant == 0
                         || tenant as usize > state.tenants.entries.len()
+                        || count.is_some_and(|count| count == 0 || count > last_lsn - first_lsn + 1)
                     {
                         return Err(corrupt());
                     }
                     let scope = match tag {
-                        3 => Scope::Session(scope),
-                        5 => Scope::Fact(scope),
+                        3 | 10 => Scope::Session(scope),
+                        5 | 11 => Scope::Fact(scope),
                         _ => Scope::Forget,
                     };
-                    state.dedup.insert(Entry::new(
+                    let (key, committed) = (
                         DedupKey(tenant, scope, key),
-                        digest,
                         Committed::Durable { txn, first_lsn, last_lsn, reply },
-                    ));
+                    );
+                    state.dedup.insert(match digest {
+                        Some(digest) => Entry::new(key, digest, committed),
+                        None => Entry::digestless(key, committed),
+                    });
                 }
                 4 => {
                     let tenant = cur.u32()?;
                     let key = cur.string(1024)?;
                     let history = cur.u32()? as usize;
                     let dropped = cur.byte()?;
+                    // Per revision, bit 0 is the tombstone and bit 1 marks a husk.
                     let revs = (0..cur.u32()?)
                         .map(|_| {
                             let lsn = cur.u64()?;
                             match cur.byte()? {
-                                deleted @ (0 | 1) => Ok(Rev { lsn, deleted: deleted == 1 }),
+                                flags @ 0..=3 => {
+                                    let (deleted, purged) = (flags & 1 == 1, flags & 2 == 2);
+                                    Ok(Rev { lsn, deleted, purged })
+                                }
                                 _ => Err(corrupt()),
                             }
                         })
@@ -604,22 +627,28 @@ pub(crate) fn save(io: &dyn Io, dir: &Path, shared: &Mutex<State>) -> Result<u64
         locations.push((key, index, revision, Backing { file: name.clone(), offset, len }));
     }
     for entry in snap.dedup {
-        let (tag, scope) = match &entry.key.1 {
-            Scope::Session(session) => (3, session.as_str()),
-            Scope::Fact(key) => (5, key.as_str()),
+        let (tag, scope) = match (&entry.key.1, entry.digest.is_some()) {
+            (Scope::Session(session), true) => (3, session.as_str()),
+            (Scope::Fact(key), true) => (5, key.as_str()),
             // Tag 5's layout with an empty scope: forgets share 1 scope per tenant.
-            Scope::Forget => (6, ""),
+            (Scope::Forget, true) => (6, ""),
+            // Purged transactions, without a digest. A forget is never purged.
+            (Scope::Session(session), false) => (10, session.as_str()),
+            (Scope::Fact(key), false) => (11, key.as_str()),
+            (Scope::Forget, false) => return Err(corrupt()),
         };
         let mut data = vec![tag];
         data.extend_from_slice(&entry.key.0.to_le_bytes());
         bytes(&mut data, scope.as_bytes());
         bytes(&mut data, entry.key.2.as_bytes());
-        data.extend_from_slice(&entry.digest);
+        if let Some(digest) = &entry.digest {
+            data.extend_from_slice(digest);
+        }
         let Committed::Durable { txn, first_lsn, last_lsn, ref reply } = entry.committed;
         for value in [txn, first_lsn, last_lsn] {
             data.extend_from_slice(&value.to_le_bytes());
         }
-        // Fact and forget replies are empty.
+        // Fact and forget replies are empty. A tag 10 reply adds the turn count.
         data.extend_from_slice(reply);
         buffer.record(&data)?;
     }
@@ -632,7 +661,7 @@ pub(crate) fn save(io: &dyn Io, dir: &Path, shared: &Mutex<State>) -> Result<u64
         data.extend_from_slice(&(revs.len() as u32).to_le_bytes());
         for rev in revs {
             data.extend_from_slice(&rev.lsn.to_le_bytes());
-            data.push(u8::from(rev.deleted));
+            data.push(u8::from(rev.deleted) | u8::from(rev.purged) << 1);
         }
         buffer.record(&data)?;
     }
@@ -1010,7 +1039,7 @@ mod tests {
             for i in 0..1000 {
                 let key = Key(1, "a".into(), i.to_string());
                 state.index.reserve(&key, 1).unwrap();
-                state.index.publish(&key, 1, i + 2).unwrap();
+                state.index.publish(&key, 1, i + 2, false).unwrap();
                 state.dirty.insert((key, 0));
             }
             state.published_lsn = 1001;
@@ -1028,7 +1057,7 @@ mod tests {
                 state.index.sessions[&key].pages[0].slots.as_ref().unwrap()
             ));
             state.index.reserve(&key, 1).unwrap();
-            state.index.publish(&key, 2, 1002).unwrap();
+            state.index.publish(&key, 2, 1002, false).unwrap();
             state.published_lsn = 1002;
             state.txn = 1001;
             assert_eq!(captured.len(), 1);
@@ -1042,7 +1071,7 @@ mod tests {
         {
             let mut state = shared.lock().unwrap();
             state.index.reserve(&key, 1).unwrap();
-            state.index.publish(&key, 3, 1003).unwrap();
+            state.index.publish(&key, 3, 1003, false).unwrap();
             state.dirty.insert((key, 0));
             state.published_lsn = 1003;
             state.txn = 1002;
@@ -1058,7 +1087,7 @@ mod tests {
         let mut state = state.lock().unwrap();
         let key = Key(1, "a".into(), "s".into());
         state.index.reserve(&key, 1).unwrap();
-        state.index.publish(&key, seq, seq + 1).unwrap();
+        state.index.publish(&key, seq, seq + 1, false).unwrap();
         state.dirty.insert((key, crate::session::address(seq).0));
         state.published_lsn = seq + 1;
         state.txn = seq;
@@ -1262,7 +1291,7 @@ mod tests {
                 state.index.reserve(&key, 5000).unwrap();
                 for seq in 1..=5000 {
                     lsn += 1;
-                    state.index.publish(&key, seq, lsn).unwrap();
+                    state.index.publish(&key, seq, lsn, false).unwrap();
                 }
             }
             state.published_lsn = lsn;

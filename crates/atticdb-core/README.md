@@ -53,7 +53,7 @@ Location-bound frame CRCs cover every payload, including assigned sequences.
 Changing an agent, role, metadata, content, or batch boundary produces a conflict.
 Retries return the original transaction, turn LSNs, and sequences.
 They set `Appended::deduplicated`, also after reopen. Fresh commits leave it false.
-Cached writer replies carry 1 marker byte after the 8-byte sequence. Dedup entries and checkpoints keep 8 bytes.
+Cached writer replies carry 1 marker byte after the 8-byte sequence. Dedup entries and checkpoints keep 8 bytes. A purged write's entry also keeps its turn count, 4 more bytes (see [Purge](#purge)).
 Keys outside the count window are new requests.
 `dedup_window_effective` reports the smallest retained count among tenants with retained keys.
 
@@ -123,6 +123,7 @@ The tape keeps every revision.
 
 Checkpoints write tag 4 fact entries and tag 5 fact retry entries.
 Tag 4 holds the newest `fact_history + 1` revisions, the `fact_history` they were written under, and a bit that says older ones were dropped.
+Each revision has a flag byte: bit 0 is the tombstone, bit 1 marks a husk (see [Purge](#purge)).
 A larger `fact_history` at open replays the tape. A smaller one trims on load.
 Install clears a key's dirty mark only if its newest LSN did not change after the snapshot.
 Install clears a forget entry's dirty mark only if the snapshot held its cutoff, or for an LSN pair, the pair.
@@ -160,6 +161,7 @@ In-memory index tokens stay until the next restart. The rebuild at open skips hi
 The vector index resets on a forget instead, so its file never holds a forgotten record's vector.
 
 Checkpoints write tag 6 forget retry entries, in tag 5's layout with an empty scope.
+Tags 10 and 11 hold retry entries of purged writes. See [Purge](#purge).
 Tag 7 holds a session cutoff and tag 8 a fact-key cutoff. Tag 9 holds up to 1,024 LSNs of 1 tenant.
 A delta writes only dirty forget entries. A full checkpoint writes them all.
 A binary from before S5 fails replay on a `Forget` frame with `corrupt_index`, and truncates nothing.
@@ -238,7 +240,47 @@ The tape batch limit counts stored bytes, so a compressible 4 MiB turn, which ca
 Checkpoint pacing counts turns at their version 1 size, so replay work after a crash doesn't grow with compression.
 
 A data directory holding version 2 has MANIFEST version 3. `CompressionMode` picks when that happens. The default is `Auto`.
+
+Version 3 is a husk: what `atticdb purge` leaves of a turn (design 0011). It has the same length as the payload it replaced:
+
+```text
+u8 version = 3
+agent_id, session_id, seq: as in version 1
+u8 key_present, idem_key: as in version 1
+zeros to the original length
+```
+
+A fact husk is fact version 2: `u8 version = 2`, the key, `u8 tombstone`, then `key_present` and the retry key, then zeros.
+Only a husk may end in zeros, and only zeros. `turn::husk` and `fact::husk` write them. `turn::is_husk` and `fact::is_husk` check them.
+`turn::decode` and `fact::decode` reject a husk: it has no content. A store that may hold husks has MANIFEST version 4.
 `Auto` compresses new directories and leaves version 2 ones alone, and `On` raises an existing directory after recovery.
+
+## Purge
+
+`atticdb purge` erases forgotten turns and facts from the store's files (design 0011, D124).
+It replaces each payload with its husk, of the same length. The frame header doesn't change.
+
+- **Husks hide themselves**, with or without a forget, as after a cut below the forget.
+  A turn husk reads as a placeholder with `redacted` and `purged` set. The fact index keeps a `purged` bit per revision, apart from the tombstone bit.
+  Session pages keep a purged bit in bit 63 of each slot, set at replay and kept in checkpoint tag 2. So `window` and export report `purged` under a forget too, with no tape read. Prepare refuses LSNs that would reach that bit.
+  A purged newest revision is no current value, never an older one (I9). So `fact_get` and `fact_list` skip it, and `if_lsn = 0` passes.
+  `fact_history` shows a placeholder with its tombstone bit in `deleted`, and reads no tape. `records` and `fact_history_before` decode the husk the same way. Search finds no husk.
+- **Retries of purged writes:** replay can't hash a husk, so the retry entry of a transaction with any husk has no digest.
+  A retry with its key gets the original receipt, `deduplicated`, for any payload. It never writes.
+  A turn entry keeps the transaction's turn count, which builds the receipt. The retry's count proves nothing, and a new tenant's record shares the transaction.
+  The engine's answer and the tape's cached reply both carry that count after the first seq.
+  Checkpoint tag 10 is tag 3 without the digest, its reply followed by the u32 turn count. Tag 11 is tag 5 without the digest.
+- **`PURGE`** says where purges stand. Every open reads it before it loads a checkpoint.
+  While it says running, or can't be read, open loads no checkpoint and removes every checkpoint file. It replays the whole tape.
+  Open reads it before the lock, so it reads it again once the tape holds the lock. A purge may have run in between. So if it changed, says running or can't be read, open drops the loaded checkpoint and replays the whole tape.
+  So an interrupted purge costs a full replay at each open until a purge finishes.
+  It also keeps `done_through`, the boundary the last finished purge covered, with the header of the record there.
+  An operator cut can drop that record and reuse its LSN. So open voids `done_through` to 0 when it is above the durable LSN or the header differs.
+  `purge_status` reads it without the lock. Its layout, little-endian: `ATTICPRG`, u32 version 1, 7 u64 values, then a CRC32C of all before it.
+  The values are the state (0 done, 1 running), the target, `done_through`, and that record's kind, txn, commit time and tenant. The last 4 are 0 when `done_through` is.
+- **Maintenance open:** `Engine::open_maintenance_with` runs recovery as any open does, then refuses every write with a `Configuration` error and `NotCommitted`.
+  It starts no model and no word index, and never raises the MANIFEST.
+  It keeps `VECTORS` when the file's checksum and header show it current: at most the durable LSN, the same record header there, and no forget after it. Else it deletes it. It deletes `VECTORS.next`.
 
 ## Search index
 
@@ -369,6 +411,7 @@ Open validates checkpoint CRCs, loads page locations, and replays application re
 Corrupt or missing checkpoint data logs a warning and triggers full replay.
 Checkpoints are derived data. They never authorize truncating tape records.
 Retry checkpoint records include the original sequence receipt.
+While `PURGE` says running, or can't be read, open loads no checkpoint at all. See [Purge](#purge).
 Every `ZCK1` file falls back to full tape replay, rather than guessing its receipt layout.
 The tape payload format is unchanged.
 Tape recovery still verifies the entire tape before application replay.

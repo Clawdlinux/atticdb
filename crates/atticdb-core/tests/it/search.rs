@@ -1,4 +1,4 @@
-use crate::support::{open, options, scope, turn};
+use crate::support::{indexed, open, options, scope, turn};
 use atticdb_core::{
     forget::Selector, Engine, EngineOptions, ErrorKind, Hit, NewFact, NewTurn, Outcome, Record,
     RecordKind, RecordQuery, Role, Scope, SearchOrder, SearchQuery, SessionQuery, WindowQuery,
@@ -499,19 +499,6 @@ impl Rng {
             text = text.repeat(40);
         }
         text
-    }
-}
-
-/// Waits until the word index covers every durable record or stopped growing.
-fn indexed(engine: &Engine) {
-    let started = std::time::Instant::now();
-    loop {
-        let m = engine.metrics().unwrap();
-        if m.search_index_lsn == m.durable_lsn || m.search_index_stopped.is_some() {
-            return;
-        }
-        assert!(started.elapsed().as_secs() < 20, "the index never caught up: {m:?}");
-        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 

@@ -16,12 +16,14 @@ mod forgets;
 mod hot_cache;
 mod machine;
 mod options;
+mod purge;
 mod rank;
 mod search_index;
 mod session;
 mod state;
 mod tenant;
 pub mod turn;
+mod vector_file;
 #[cfg(feature = "semantic")]
 mod vector_index;
 
@@ -38,4 +40,5 @@ pub use engine::{
 pub use engine::{SimAppend, SimFact, SimForget};
 pub use error::{EngineError, ErrorKind};
 pub use options::{Compression, CompressionMode, EngineOptions};
+pub use purge::{purge_status, PurgeStatus};
 pub use turn::{NewTurn, Role};

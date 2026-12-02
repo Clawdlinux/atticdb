@@ -36,8 +36,8 @@ proptest! {
         // A wrong size estimate either regrows the buffer or over-reserves it.
         prop_assert_eq!(bytes.capacity(), bytes.len());
         let decoded = turn::decode(&bytes).unwrap();
-        prop_assert_eq!((decoded.agent_id, decoded.session_id, decoded.seq), (a, b, n));
-        prop_assert_eq!((decoded.turn, decoded.idem_key), (value, key));
+        prop_assert_eq!((decoded.agent_id, decoded.session_id, decoded.seq), (a.clone(), b.clone(), n));
+        prop_assert_eq!((decoded.turn, decoded.idem_key), (value, key.clone()));
         // Compression never grows a payload, and reads back as the same turn and v1 bytes.
         for min in [0, 64, 4096] {
             let packed = turn::compress(bytes.clone(), 3, min).unwrap();
@@ -46,7 +46,44 @@ proptest! {
             prop_assert!(packed[0] == 1 || value_len(&bytes) >= min, "small content stays plain");
             prop_assert_eq!(turn::decode(&packed).unwrap(), turn::decode(&bytes).unwrap());
             prop_assert_eq!(&*turn::canonical(&packed).unwrap(), &bytes[..]);
+            // A husk keeps the length, agent, session, seq and retry key. The rest is zeros.
+            let mut expected = vec![3];
+            for field in [a.as_bytes(), b.as_bytes()] {
+                expected.extend_from_slice(&(field.len() as u32).to_le_bytes());
+                expected.extend_from_slice(field);
+            }
+            expected.extend_from_slice(&n.to_le_bytes());
+            expected.push(u8::from(key.is_some()));
+            if let Some(key) = &key {
+                expected.extend_from_slice(&(key.len() as u32).to_le_bytes());
+                expected.extend_from_slice(key.as_bytes());
+            }
+            expected.resize(packed.len(), 0);
+            let husk = turn::husk(&packed).unwrap();
+            prop_assert_eq!(&husk, &expected);
+            prop_assert!(turn::is_husk(&husk) && !turn::is_husk(&packed));
+            prop_assert!(turn::decode(&husk).is_err() && turn::canonical(&husk).is_err());
+            prop_assert!(turn::husk(&husk).is_err() && turn::compress(husk, 3, 0).is_err());
         }
+        let value = fact::Fact {
+            key: a.clone(), agent: b.clone(), content: vec![7; n as usize % 64],
+            meta: vec![], source_refs: vec![], idem_key: key.clone(), tombstone: flag,
+        };
+        let encoded = fact::encode(&value).unwrap();
+        let mut expected = vec![2];
+        expected.extend_from_slice(&(a.len() as u32).to_le_bytes());
+        expected.extend_from_slice(a.as_bytes());
+        expected.push(u8::from(flag));
+        expected.push(u8::from(key.is_some()));
+        if let Some(key) = &key {
+            expected.extend_from_slice(&(key.len() as u32).to_le_bytes());
+            expected.extend_from_slice(key.as_bytes());
+        }
+        expected.resize(encoded.len(), 0);
+        let husk = fact::husk(&encoded).unwrap();
+        prop_assert_eq!(&husk, &expected, "fact husk: key, tombstone bit, retry key, zeros");
+        prop_assert!(fact::is_husk(&husk) && !fact::is_husk(&encoded));
+        prop_assert!(fact::decode(&husk).is_err() && fact::husk(&husk).is_err());
     }
 
     #[test]
@@ -54,6 +91,7 @@ proptest! {
         let _ = fact::decode(&data);
         let _ = forget::decode(&data);
         let _ = turn::decode(&data);
+        let _ = (turn::is_husk(&data), fact::is_husk(&data), turn::husk(&data), fact::husk(&data));
     }
 }
 
@@ -104,6 +142,29 @@ fn payloads_reject_truncation_trailing_bytes_and_unknown_versions() {
     for (case, at) in [("tombstone flag", data.len() - 1), ("retry key tag", 21)] {
         data[at] = 2;
         assert!(fact::decode(&data).is_err(), "{case}");
+    }
+    // Only a husk may end in zeros, and only zeros. Its header must be whole.
+    let secret = fact::Fact {
+        key: "key".into(),
+        content: b"secret".to_vec(),
+        idem_key: Some("r".into()),
+        tombstone: false,
+        ..fact()
+    };
+    let husks: [(&str, Vec<u8>, Decodes); 2] = [
+        ("turn husk", turn::husk(&packed).unwrap(), turn::is_husk),
+        ("fact husk", fact::husk(&fact::encode(&secret).unwrap()).unwrap(), fact::is_husk),
+    ];
+    for (case, data, ok) in husks {
+        let header = data.iter().rposition(|&byte| byte != 0).unwrap() + 1;
+        assert!(ok(&data) && ok(&data[..header]), "{case}: trailing zeros are optional");
+        assert!((0..header).all(|n| !ok(&data[..n])), "{case}: truncated header");
+        let mut tail = data.clone();
+        *tail.last_mut().unwrap() = 1;
+        assert!(!ok(&tail), "{case}: a nonzero byte after the header");
+        let mut version = data.clone();
+        version[0] += 1;
+        assert!(!ok(&version), "{case}: unknown version");
     }
 }
 

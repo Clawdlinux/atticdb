@@ -104,7 +104,7 @@ pub struct TapeOptions {
     pub lsn_index_bytes: usize,
     /// Bytes kept free after group bytes and any new segments. Defaults to min(1 GiB, 5% of capacity).
     pub free_space_floor: Option<u64>,
-    /// MANIFEST version of a new directory, in [`crate::dir::MANIFEST_VERSIONS`].
+    /// MANIFEST version of a new directory: 2 or 3. Only a purge raises a store to 4.
     pub manifest_new: u32,
     /// After recovery and before the first write, an older MANIFEST is raised to this version.
     /// At most `manifest_new`.

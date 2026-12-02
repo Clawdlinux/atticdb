@@ -1,7 +1,7 @@
 use crate::support::*;
 use atticdb_core::{
-    forget::Selector, Appended, Engine, EngineOptions, ErrorKind, Health, NewTurn, Outcome, Scope,
-    WindowQuery,
+    forget::Selector, Appended, Engine, EngineOptions, ErrorKind, Health, NewTurn, Outcome,
+    PurgeStatus, Scope, WindowQuery,
 };
 use atticdb_tape::sim::SimClock;
 use atticdb_tape::{HookIo, Io, Kind, Op, SimDisk, Tape, TapeOptions};
@@ -286,6 +286,57 @@ fn retries_conflicts_scope_isolation_and_replay() {
     assert_eq!(engine.metrics().unwrap().replayed_records, 0);
     retried(&engine, "retry after reopen from a checkpoint");
     forgotten(&engine, "forget retry after reopen from a checkpoint");
+    drop(engine);
+
+    // A purged write has no digest left. Its retry gets the original receipt for any payload,
+    // with the turn count the entry keeps: a new tenant's create shares the txn, and a retry
+    // of another size must not shift the seqs. 1 husk makes its whole batch digestless.
+    let disk = Arc::new(SimDisk::new(21));
+    let engine = open(disk.clone(), options());
+    let batch = |base: u64, size: u64| (base..base + size).map(turn).collect::<Vec<_>>();
+    let fresh = Scope { tenant: "fresh".into(), ..scope("new") };
+    let new_tenant = engine.append(&fresh, batch(10, 3), Some("k")).unwrap();
+    assert_eq!(new_tenant.first_lsn, 2, "the tenant record comes first");
+    engine.append(&scope("p"), batch(0, 1), None).unwrap();
+    let existing = engine.append(&scope("p"), batch(20, 3), Some("k")).unwrap();
+    let partial = engine.append(&scope("q"), batch(30, 3), Some("k")).unwrap();
+    let fact = engine.fact_put("tenant", new_fact("f", 1, "a"), Some("k"), None).unwrap();
+    engine.append(&scope("r"), batch(40, 3), Some("k")).unwrap();
+    drop(engine);
+    let whole = |receipt: &Appended| receipt.first_lsn..=receipt.last_lsn;
+    let mut purged: Vec<u64> = whole(&new_tenant).chain(whole(&existing)).collect();
+    purged.extend([partial.first_lsn + 1, fact.lsn]);
+    husk(&disk, &purged);
+    for case in ["full replay", "checkpoint", "full replay without the checkpoint"] {
+        if case == "full replay without the checkpoint" {
+            disk.remove(Path::new("db/CHECKPOINT")).unwrap();
+        }
+        let engine = open(disk.clone(), options());
+        let m = engine.metrics().unwrap();
+        assert_eq!(m.replayed_records == 0, case == "checkpoint", "{case}");
+        assert_eq!(m.checkpoint_warnings, 0, "{case}");
+        for (scope, original) in [(&fresh, &new_tenant), (&scope("p"), &existing)]
+            .into_iter()
+            .chain([(&scope("q"), &partial)])
+        {
+            for size in [1, 3, 5] {
+                let receipt = engine.append(scope, batch(100, size), Some("k")).unwrap();
+                let case = format!("{case}: {} with {size} new turns", scope.session);
+                assert_deduplicated(original, receipt, &case);
+            }
+        }
+        let retry = engine.fact_put("tenant", new_fact("f", 9, "b"), Some("k"), None).unwrap();
+        assert!(retry.deduplicated && (retry.txn, retry.lsn) == (fact.txn, fact.lsn), "{case}");
+        let error = engine.append(&scope("r"), batch(99, 3), Some("k")).unwrap_err();
+        assert!(matches!(error.kind, ErrorKind::IdempotencyConflict), "{case}: not purged");
+        assert_eq!(engine.metrics().unwrap().durable_lsn, m.durable_lsn, "{case}: no writes");
+        let window = engine.window(&scope("q"), WindowQuery::Last(5)).unwrap();
+        let window: Vec<_> = window.iter().map(|turn| (turn.seq, turn.purged)).collect();
+        assert_eq!(window, [(1, false), (2, true), (3, false)], "{case}");
+        if case == "full replay" {
+            engine.checkpoint().unwrap();
+        }
+    }
 }
 
 #[test]
@@ -450,7 +501,7 @@ fn checkpoint_bounds_replay_and_corrupt_derived_data_falls_back() {
     let offset = image.windows(8).rposition(|w| w == b"fact/key").unwrap();
     disk.flip_bit(file, offset as u64).unwrap();
     disk.close(file).unwrap();
-    let engine = open(disk, options());
+    let engine = open(disk.clone(), options());
     assert_eq!(engine.metrics().unwrap().checkpoint_warnings, 1);
     assert_eq!(engine.metrics().unwrap().replayed_records, 113);
     assert_eq!(engine.window(&scope("s"), WindowQuery::Last(200)).unwrap(), oracle);
@@ -459,7 +510,141 @@ fn checkpoint_bounds_replay_and_corrupt_derived_data_falls_back() {
     assert!(forget_retry(&engine), "replayed forget retry");
     let retry = engine.fact_put("tenant", new_fact("fact/key", 1, "a"), Some("f"), None).unwrap();
     assert!(retry.deduplicated && retry.lsn == before.lsn && retry.txn == before.txn);
-    engine.fact_put("tenant", new_fact("fact/key", 3, "a"), None, Some(after.lsn)).unwrap();
+    let latest = engine.fact_put("tenant", new_fact("fact/key", 3, "a"), None, Some(after.lsn));
+    let latest = latest.unwrap();
+
+    // While `PURGE` says running, or can't be read, open loads no checkpoint and removes every
+    // checkpoint file. A swapped segment may have left an old one stale (0011).
+    let fact_oracle = facts(&engine);
+    let mut engine = engine;
+    let checkpoints = || {
+        let names = disk.list(Path::new("db")).unwrap().into_iter();
+        let names = names.map(|path| path.file_name().unwrap().to_str().unwrap().to_owned());
+        names.filter(|name| name.starts_with("ckpt-") || name == "CHECKPOINT").count()
+    };
+    for (case, marker, bypass) in [
+        ("running", purge_file(true, 9, 0, [0; 4]), true),
+        ("unreadable", b"not a purge file".to_vec(), true),
+        ("done", purge_file(false, 9, 0, [0; 4]), false),
+    ] {
+        engine.checkpoint().unwrap();
+        drop(engine);
+        install_purge(&disk, &marker);
+        let status = atticdb_core::purge_status(disk.as_ref(), Path::new("db"));
+        let running = matches!(status, PurgeStatus::Running { .. } | PurgeStatus::Unreadable(_));
+        assert_eq!(running, bypass, "{case}: {status:?}");
+        engine = open(disk.clone(), options());
+        let m = engine.metrics().unwrap();
+        let full = m.replayed_records == m.durable_lsn;
+        assert_eq!((full, m.checkpoint_warnings), (bypass, 0), "{case}");
+        assert_eq!(checkpoints() == 0, bypass, "{case}");
+        assert_eq!(engine.window(&scope("s"), WindowQuery::Last(200)).unwrap(), oracle, "{case}");
+        assert_eq!(facts(&engine), fact_oracle, "{case}");
+        assert!(forget_retry(&engine), "{case}");
+    }
+    // Open reads `PURGE` before it loads a checkpoint, then takes the lock. A whole purge can
+    // run in between. So it reads `PURGE` again under the lock, and replays the whole tape
+    // when that changed. Here the purge husks the current value and finishes.
+    engine.checkpoint().unwrap();
+    let durable = engine.metrics().unwrap().durable_lsn;
+    drop(engine);
+    let (armed, inner) = (AtomicBool::new(true), disk.clone());
+    let hook = HookIo::new((*disk).clone()).with(move |op, next| {
+        if matches!(op, Op::Lock(_)) && armed.swap(false, Ordering::SeqCst) {
+            husk(&inner, &[latest.lsn]);
+            let marker = purge_file(false, durable, durable, mark(&inner, durable));
+            install_purge(&inner, &marker);
+        }
+        next()
+    });
+    let engine = open(Arc::new(hook), options());
+    let m = engine.metrics().unwrap();
+    assert_eq!((m.replayed_records, m.checkpoint_warnings), (durable, 0), "full replay");
+    assert_eq!(engine.fact_get("tenant", "fact/key").unwrap(), None, "a purged value");
+    let status = atticdb_core::purge_status(disk.as_ref(), Path::new("db"));
+    assert_eq!(status, PurgeStatus::Done { done_through: durable });
+    assert_eq!(checkpoints(), 0, "the stale checkpoint is gone");
+}
+
+#[test]
+fn a_cut_voids_the_purge_watermark_and_maintenance_opens_write_nothing() {
+    let disk = Arc::new(SimDisk::new(22));
+    let engine = open(disk.clone(), options());
+    for value in 0..4 {
+        engine.append(&scope("s"), vec![turn(value)], None).unwrap();
+    }
+    drop(engine);
+    let status = || atticdb_core::purge_status(disk.as_ref(), Path::new("db"));
+    assert_eq!(status(), PurgeStatus::Never);
+    // LSN 4 is the third turn. `PURGE` names it with its header, as `VECTORS` does.
+    let old = mark(&disk, 4);
+    let done = |mark| purge_file(false, 4, 4, mark);
+    for (case, marker, cut, writes, expected) in [
+        ("its record is still there", done(old), None, 0, PurgeStatus::Done { done_through: 4 }),
+        (
+            "an interrupted run keeps its target",
+            purge_file(true, 5, 4, old),
+            None,
+            0,
+            PurgeStatus::Running { target: 5, done_through: 4 },
+        ),
+        ("a cut below it", done(old), Some(3), 0, PurgeStatus::Done { done_through: 0 }),
+        ("its LSN holds another record", done(old), None, 2, PurgeStatus::Done { done_through: 0 }),
+    ] {
+        install_purge(&disk, &marker);
+        if let Some(lsn) = cut {
+            Tape::recover_truncate_at_with(disk.clone(), "db", lsn).unwrap();
+        }
+        // A later clock, so a reused LSN gets another commit time, as on a real disk.
+        let clock = Arc::new(SimClock::default());
+        clock.advance(1_000);
+        let engine = Engine::open_with(disk.clone(), clock, "db", options()).unwrap();
+        for value in 0..writes {
+            engine.append(&scope("s"), vec![turn(value)], None).unwrap();
+        }
+        drop(engine);
+        if writes > 0 {
+            assert_ne!(mark(&disk, 4), old, "{case}: LSN 4 was reused");
+            assert_eq!(status(), PurgeStatus::Done { done_through: 0 }, "{case}: voided at open");
+            install_purge(&disk, &marker);
+            drop(open(disk.clone(), options()));
+        }
+        assert_eq!(status(), expected, "{case}");
+    }
+    install_purge(&disk, &done(mark(&disk, 4)));
+    drop(open(disk.clone(), options()));
+    assert_eq!(status(), PurgeStatus::Done { done_through: 4 }, "the new record's mark");
+
+    // A maintenance open, as `atticdb purge` takes, writes no record. It keeps a current
+    // `VECTORS` and deletes one it can't vouch for, with no model.
+    let clock = Arc::new(SimClock::default());
+    let vectors = Path::new("db/VECTORS");
+    let file = disk.create(vectors).unwrap();
+    disk.write_at(file, 0, b"not a vector index").unwrap();
+    disk.close(file).unwrap();
+    let engine = Engine::open_maintenance_with(disk.clone(), clock, "db", options()).unwrap();
+    let durable = engine.metrics().unwrap().durable_lsn;
+    let selector = Selector::Lsns(vec![2]);
+    let refused = [
+        engine.append(&scope("s"), vec![turn(9)], None).map(|_| ()),
+        engine.append(&scope("s"), vec![turn(0)], Some("k")).map(|_| ()),
+        engine.fact_put("tenant", new_fact("k", 1, "a"), None, None).map(|_| ()),
+        engine.forget("tenant", selector, None, None).map(|_| ()),
+    ];
+    for error in refused.into_iter().map(Result::unwrap_err) {
+        assert!(matches!(error.kind, ErrorKind::Storage(atticdb_tape::Error::Configuration(_))));
+        assert_eq!(error.outcome, Outcome::NotCommitted, "{error}");
+    }
+    assert_eq!(engine.metrics().unwrap().durable_lsn, durable);
+    assert_eq!(engine.window(&scope("s"), WindowQuery::Last(9)).unwrap().len(), 4);
+    drop(engine);
+    assert!(!disk.exists(vectors).unwrap(), "an unreadable index file is deleted");
+    // A purged store has MANIFEST version 4. It opens and compresses as version 3 does.
+    let mut dir = atticdb_tape::sim::DataDir::open(disk.clone(), "db", None, 1).unwrap();
+    dir.raise_manifest_version(atticdb_tape::MANIFEST_PURGED).unwrap();
+    drop(dir);
+    let m = open(disk, options()).metrics().unwrap();
+    assert_eq!((m.manifest_version, m.compressing), (4, true));
 }
 
 #[test]

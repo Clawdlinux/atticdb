@@ -8,7 +8,7 @@ use crate::machine::{Machine, REPLY_DEDUPLICATED};
 use crate::rank::Candidate;
 use crate::session::{address, Key};
 use crate::state::State;
-use crate::turn::{decode, decode_ref, encode, ParsedTurn};
+use crate::turn::{decode_ref, encode, ParsedTurn};
 use crate::{CompressionMode, EngineError, EngineOptions, ErrorKind, NewTurn, Role};
 use atticdb_tape::{
     Clock, Committed, Digest, Durability, Frame, Header, Io, Kind, RecordInput, StdIo, SystemClock,
@@ -95,7 +95,8 @@ pub struct StoredFact {
     pub meta: Vec<u8>,
 }
 /// One revision of a fact key. A deleted revision has empty content and meta. A forgotten one
-/// is a placeholder: `redacted`, its LSN, and every other field empty, false or 0.
+/// is a placeholder: `redacted`, its LSN, and every other field empty, false or 0. A purged
+/// one is a placeholder too, with `purged` set and its tombstone bit in `deleted`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Revision {
     /// The revision's LSN.
@@ -110,8 +111,11 @@ pub struct Revision {
     pub content: Vec<u8>,
     /// Opaque metadata.
     pub meta: Vec<u8>,
-    /// True when a forget hides this revision.
+    /// True when a forget hides this revision, or a purge erased it.
     pub redacted: bool,
+    /// True when `atticdb purge` erased this revision's content from disk. It is hidden with or
+    /// without the forget that purged it.
+    pub purged: bool,
 }
 /// A key's revisions, newest first, at most `fact_history`.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -145,7 +149,8 @@ pub struct FactPage {
     pub next: Option<String>,
 }
 /// A durable turn returned in sequence order. A forgotten turn is a placeholder: `redacted`,
-/// its LSN and seq, role `System`, empty content and meta, and `commit_time_ns` 0 (I5).
+/// its LSN and seq, role `System`, empty content and meta, and `commit_time_ns` 0 (I5). A
+/// purged turn is the same placeholder, with `purged` set.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Turn {
     /// Stable tape address.
@@ -160,21 +165,30 @@ pub struct Turn {
     pub content: Vec<u8>,
     /// Opaque metadata.
     pub meta: Vec<u8>,
-    /// True when a forget hides this turn.
+    /// True when a forget hides this turn, or a purge erased it.
     pub redacted: bool,
+    /// True when `atticdb purge` erased this turn's content from disk. It is hidden with or
+    /// without the forget that purged it.
+    pub purged: bool,
 }
 impl Turn {
-    /// The placeholder of a forgotten turn.
-    fn redacted(lsn: u64, seq: u64) -> Self {
+    /// The placeholder of a forgotten turn, or of a purged one.
+    fn redacted(lsn: u64, seq: u64, purged: bool) -> Self {
         let (role, content, meta) = (Role::System, Vec::new(), Vec::new());
-        Self { lsn, seq, commit_time_ns: 0, role, content, meta, redacted: true }
+        Self { lsn, seq, commit_time_ns: 0, role, content, meta, redacted: true, purged }
     }
 }
 impl Revision {
     /// The placeholder of a forgotten revision.
     fn redacted(lsn: u64) -> Self {
         let (agent, content, meta) = (String::new(), Vec::new(), Vec::new());
-        Self { lsn, commit_time_ns: 0, agent, deleted: false, content, meta, redacted: true }
+        let (deleted, purged) = (false, false);
+        Self { lsn, commit_time_ns: 0, agent, deleted, content, meta, redacted: true, purged }
+    }
+
+    /// The placeholder of a purged revision. The husk keeps its tombstone bit.
+    fn purged(lsn: u64, deleted: bool) -> Self {
+        Self { deleted, purged: true, ..Self::redacted(lsn) }
     }
 }
 /// An ordered session window.
@@ -541,7 +555,7 @@ const RRF_K: f64 = 60.0;
 
 /// The vector index file in the store's folder. Only the `semantic` feature writes it, but
 /// every build deletes it after a forget when no model maintains it.
-pub(crate) const VECTORS_FILE: &str = "VECTORS";
+pub(crate) const VECTORS_FILE: &str = crate::vector_file::FILE;
 
 /// Durable session storage. Drop joins the checkpoint worker before closing the tape.
 pub struct Engine {
@@ -568,6 +582,8 @@ pub struct Engine {
     compress: Option<(u8, usize)>,
     manifest_version: u32,
     compressed_turns: AtomicU64,
+    /// Opened for `atticdb purge`: no writes, no model, and `VECTORS` kept when current.
+    maintenance: bool,
 }
 impl std::fmt::Debug for Engine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -613,7 +629,30 @@ impl Engine {
         io: Arc<dyn Io>,
         clock: Arc<dyn Clock>,
         path: impl AsRef<Path>,
+        opts: EngineOptions,
+    ) -> Result<Self> {
+        Self::open_mode(io, clock, path.as_ref(), opts, false)
+    }
+
+    /// Opens for maintenance, as `atticdb purge` does. Recovery runs as at any open. Then every
+    /// write is refused with a `Configuration` error and `NotCommitted`. It starts no model and
+    /// no word index, and never raises the MANIFEST. It keeps `VECTORS` when the file's header
+    /// shows it current, and deletes it otherwise. Real directories must already exist.
+    pub fn open_maintenance_with(
+        io: Arc<dyn Io>,
+        clock: Arc<dyn Clock>,
+        path: impl AsRef<Path>,
+        opts: EngineOptions,
+    ) -> Result<Self> {
+        Self::open_mode(io, clock, path.as_ref(), opts, true)
+    }
+
+    fn open_mode(
+        io: Arc<dyn Io>,
+        clock: Arc<dyn Clock>,
+        path: &Path,
         mut opts: EngineOptions,
+        maintenance: bool,
     ) -> Result<Self> {
         if opts.hot_page_bytes < 128
             || opts.max_sessions == 0
@@ -634,42 +673,86 @@ impl Engine {
             CompressionMode::On => (3, 3),
             CompressionMode::Off => (2, 2),
         };
-        let dir = path.as_ref().to_owned();
-        let state = Arc::new(Mutex::new(checkpoint::load(io.as_ref(), &dir, &opts)));
+        if maintenance {
+            opts.tape.manifest_min = 2;
+            opts.search_index_bytes = 0;
+            #[cfg(feature = "semantic")]
+            {
+                opts.embedder = None;
+            }
+        }
+        let dir = path.to_owned();
+        // Before any checkpoint loads. While a purge is unfinished, a checkpoint may hold retry
+        // digests or fact bits of segments it has since swapped (0011).
+        let marker = crate::purge::read(io.as_ref(), &dir);
+        let state = match &marker {
+            Ok(None | Some(crate::purge::Marker { running: false, .. })) => {
+                checkpoint::load(io.as_ref(), &dir, &opts)
+            }
+            Ok(Some(_)) => {
+                eprintln!("atticdb: a purge was interrupted, replaying the whole tape");
+                State::new(&opts)
+            }
+            Err(error) => {
+                eprintln!("atticdb: {error}, replaying the whole tape");
+                State::new(&opts)
+            }
+        };
+        let state = Arc::new(Mutex::new(state));
         opts.tape.replay_from_lsn = lock(&state)?.watermark;
         let machine = Machine::new(state.clone(), io.clone(), dir.clone(), opts.clone())?;
         let opened = Tape::open_with(machine, io.clone(), clock.clone(), &dir, opts.tape.clone());
-        let retry = opts.tape.replay_from_lsn > 0
-            && match &opened {
-                Ok((_, report)) => report.durable_lsn < opts.tape.replay_from_lsn,
-                Err(_) => lock(&state)?.replay_failed,
-            };
-        let tape = if retry {
+        // `PURGE` was read before the lock. A whole purge can run in between, so read it again
+        // under the lock. A change, a running purge or an unreadable file voids the checkpoint.
+        let locked = opened.as_ref().ok().map(|_| crate::purge::read(io.as_ref(), &dir));
+        let purged_since = locked.as_ref().is_some_and(|locked| match locked {
+            Ok(now) => *locked != marker || now.is_some_and(|now| now.running),
+            Err(_) => true,
+        });
+        let inconsistent = match &opened {
+            Ok((_, report)) => report.durable_lsn < opts.tape.replay_from_lsn,
+            Err(_) => lock(&state)?.replay_failed,
+        };
+        let retry = opts.tape.replay_from_lsn > 0 && (inconsistent || purged_since);
+        let (tape, marker) = if retry {
             drop(opened);
             let mut fresh = State::new(&opts);
-            fresh.warnings = 1;
+            fresh.warnings = u64::from(inconsistent);
             {
                 let mut previous = lock(&state)?;
                 fresh.checkpoint_attempt = previous.checkpoint_attempt;
                 *previous = fresh;
             }
-            eprintln!("atticdb: checkpoint inconsistent with recovered tape, replaying tape");
+            match inconsistent {
+                true => eprintln!(
+                    "atticdb: checkpoint inconsistent with recovered tape, replaying tape"
+                ),
+                false => eprintln!("atticdb: a purge ran during open, replaying the whole tape"),
+            }
             opts.tape.replay_from_lsn = 0;
-            Tape::open_with(
+            let tape = Tape::open_with(
                 Machine::new(state.clone(), io.clone(), dir.clone(), opts.clone())?,
                 io.clone(),
                 clock,
                 &dir,
                 opts.tape.clone(),
-            )?
+            )?;
+            // A full replay is right whatever `PURGE` says. Its watermark check needs the
+            // file as it is under this lock.
+            (tape, crate::purge::read(io.as_ref(), &dir))
         } else {
-            opened?
+            (opened?, locked.unwrap_or(marker))
         };
         let (tape, manifest_version) = (tape.0, tape.1.manifest_version);
         let compress = (opts.compression.mode != CompressionMode::Off && manifest_version >= 3)
             .then_some((opts.compression.level, opts.compression.min_content));
         let chain = lock(&state)?.chain.clone();
+        // With no chain loaded, this removes every checkpoint file too.
         checkpoint::sweep(io.as_ref(), &dir, &chain)?;
+        if let Ok(Some(marker)) = marker {
+            let durable = tape.durable_lsn();
+            crate::purge::check_watermark(io.clone(), &dir, marker, durable, &mut tape.reader())?;
+        }
         let worker = Worker::start(io.clone(), dir.clone(), state.clone(), &opts)?;
         lock(&state)?.notify = worker.sender.clone();
         let failed = lock(&state)?.failed.clone();
@@ -720,10 +803,28 @@ impl Engine {
             compress,
             manifest_version,
             compressed_turns: AtomicU64::new(0),
+            maintenance,
         };
-        // A file a forget couldn't delete, as after a crash between its ack and the delete.
-        engine.drop_vectors();
+        if maintenance {
+            let reads = engine.tape.durable_reads();
+            if let Some(why) = crate::vector_file::keep(engine.io.as_ref(), &engine.dir, &reads)? {
+                eprintln!("atticdb: deleted {VECTORS_FILE}: {why}");
+            }
+        } else {
+            // A file a forget couldn't delete, as after a crash between its ack and the delete.
+            engine.drop_vectors();
+        }
         Ok(engine)
+    }
+
+    /// Refuses a write on a maintenance open, before it reaches the tape.
+    fn writable(&self) -> Result<()> {
+        match self.maintenance {
+            true => Err(EngineError::from(atticdb_tape::Error::Configuration(
+                "opened for maintenance, which takes no writes".into(),
+            ))),
+            false => Ok(()),
+        }
     }
 
     /// Compresses turn payloads when this store allows it. Runs on the caller's thread, after
@@ -850,6 +951,7 @@ impl Engine {
         tenant: &str,
         retry: Option<(dedup::Scope, &str, Digest)>,
     ) -> Result<Start<'_>> {
+        self.writable()?;
         let mut covered = false;
         {
             let state = lock(&self.state)?;
@@ -985,6 +1087,7 @@ impl Engine {
         idem_key: Option<&str>,
         if_lsn: Option<u64>,
     ) -> Result<SimFact<'_>> {
+        self.writable()?;
         let id = lock(&self.state)?
             .tenants
             .get(tenant)
@@ -1044,7 +1147,7 @@ impl Engine {
         // The forget committed even when its receipt fails, so the file goes either way.
         self.drop_vectors();
         let forgotten = forgotten?;
-        self.purge(tenant, &selector, forgotten.cutoff);
+        self.evict_hidden(tenant, &selector, forgotten.cutoff);
         Ok(forgotten)
     }
 
@@ -1080,12 +1183,12 @@ impl Engine {
 
     /// Drops hot cache entries a forget covers. Readers check forgets before the cache, so
     /// this is hygiene. It runs after the ack, outside the state lock.
-    fn purge(&self, tenant: &str, selector: &Selector, cutoff: u64) {
+    fn evict_hidden(&self, tenant: &str, selector: &Selector, cutoff: u64) {
         let Some(id) = lock(&self.state).ok().and_then(|state| state.tenants.get(tenant)) else {
             return;
         };
         match selector {
-            Selector::Session { agent, session } => self.hot.purge(|lsn, cached| {
+            Selector::Session { agent, session } => self.hot.evict_hidden(|lsn, cached| {
                 cached.tenant == id
                     && lsn <= cutoff
                     && *cached.agent == **agent
@@ -1093,7 +1196,7 @@ impl Engine {
             }),
             Selector::Lsns(lsns) => {
                 let lsns: std::collections::HashSet<u64> = lsns.iter().copied().collect();
-                self.hot.purge(|lsn, cached| {
+                self.hot.evict_hidden(|lsn, cached| {
                     cached.tenant == id && lsn <= cutoff && lsns.contains(&lsn)
                 });
             }
@@ -1111,6 +1214,7 @@ impl Engine {
         idem_key: Option<&str>,
         up_to_lsn: Option<u64>,
     ) -> Result<SimForget<'_>> {
+        self.writable()?;
         let id = lock(&self.state)?
             .tenants
             .get(tenant)
@@ -1137,7 +1241,9 @@ impl Engine {
     }
 
     /// Builds a receipt from a writer reply: the 8-byte first sequence, plus the
-    /// cached-reply marker when preparation answered from the dedup table.
+    /// cached-reply marker when preparation answered from the dedup table. A purged write's
+    /// entry adds its u32 turn count after the sequence. That count wins over `count`, the
+    /// retry's own, which a retry with no digest to match proves nothing about (0011).
     fn receipt(
         &self,
         count: u64,
@@ -1147,18 +1253,25 @@ impl Engine {
         cached: bool,
     ) -> Result<Appended> {
         self.published(|| {
-            let (seq, marked) = match reply {
-                [seq @ .., REPLY_DEDUPLICATED] if seq.len() == 8 => (seq, true),
-                seq => (seq, false),
+            let corrupt = || EngineError::rejected(ErrorKind::CorruptIndex);
+            let (body, marked) = match reply {
+                [body @ .., REPLY_DEDUPLICATED] if matches!(body.len(), 8 | 12) => (body, true),
+                body => (body, false),
             };
-            let seq = u64::from_le_bytes(
-                seq.try_into().map_err(|_| EngineError::rejected(ErrorKind::CorruptIndex))?,
-            );
+            let (seq, count) = match body.split_at_checked(8) {
+                Some((seq, [])) => (seq, count),
+                Some((seq, stored)) => {
+                    let stored = u32::from_le_bytes(stored.try_into().map_err(|_| corrupt())?);
+                    (seq, u64::from(stored))
+                }
+                None => return Err(corrupt()),
+            };
+            let seq = u64::from_le_bytes(seq.try_into().map_err(|_| corrupt())?);
             let end = seq
                 .checked_add(count)
                 .ok_or_else(|| EngineError::rejected(ErrorKind::CorruptIndex))?;
-            if seq == 0 || last_lsn < count {
-                return Err(EngineError::rejected(ErrorKind::CorruptIndex));
+            if seq == 0 || count == 0 || last_lsn < count {
+                return Err(corrupt());
             }
             Ok(Appended {
                 txn,
@@ -1178,6 +1291,7 @@ impl Engine {
         turns: Vec<NewTurn>,
         idem_key: Option<&str>,
     ) -> Result<SimAppend<'_>> {
+        self.writable()?;
         if turns.is_empty() || scope.tenant.len() > 255 {
             return Err(EngineError::rejected(ErrorKind::InvalidInput));
         }
@@ -1350,7 +1464,7 @@ impl Engine {
                     match slots.get(lo as usize..hi as usize) {
                         Some(range) if !state.forgets.lsns.is_empty() => range
                             .iter()
-                            .copied()
+                            .map(|&slot| crate::session::slot(slot).0)
                             .filter(|&lsn| state.forgets.hides_lsn(tenant, lsn))
                             .collect(),
                         _ => HashSet::new(),
@@ -1358,10 +1472,11 @@ impl Engine {
                 };
                 current = Some((page, slots, hidden));
             }
-            let (lsn, hidden) = current
+            let (slot, hidden) = current
                 .as_ref()
-                .and_then(|(_, slots, hidden)| slots.get(offset).map(|lsn| (*lsn, hidden)))
+                .and_then(|(_, slots, hidden)| slots.get(offset).map(|slot| (*slot, hidden)))
                 .ok_or_else(|| EngineError::rejected(ErrorKind::CorruptIndex))?;
+            let (lsn, purged) = crate::session::slot(slot);
             // Session LSNs grow with seq, so turns past the snapshot form a suffix.
             if lsn > snapshot {
                 match query {
@@ -1369,10 +1484,10 @@ impl Engine {
                     WindowQuery::Since { .. } => break,
                 }
             }
-            // Checked before the hot cache and the tape: a hidden turn gets no read, no
-            // inflate, and costs no budget bytes.
-            if lsn <= cut || hidden.contains(&lsn) {
-                turns.push(Turn::redacted(lsn, seq));
+            // Checked before the hot cache and the tape: a hidden or purged turn gets no read,
+            // no inflate, and costs no budget bytes. The slot says purged even under a forget.
+            if purged || lsn <= cut || hidden.contains(&lsn) {
+                turns.push(Turn::redacted(lsn, seq, purged));
                 continue;
             }
             self.reads.fetch_add(1, Ordering::Relaxed);
@@ -1395,25 +1510,31 @@ impl Engine {
                         content: cached.content.clone(),
                         meta: cached.meta.clone(),
                         redacted: false,
+                        purged: false,
                     }
                 }
                 None => {
                     let frame = reader
                         .read(lsn)?
                         .ok_or_else(|| EngineError::rejected(ErrorKind::CorruptIndex))?;
-                    let decoded = decode(&frame.payload)
-                        .map_err(|_| EngineError::rejected(ErrorKind::CorruptIndex))?;
+                    let parsed = parse_turn(&frame)?;
                     if frame.header.kind != Kind::Turn
                         || frame.header.tenant_id != tenant
-                        || decoded.agent_id != scope.agent
-                        || decoded.session_id != scope.session
-                        || decoded.seq != seq
+                        || parsed.agent_id != scope.agent
+                        || parsed.session_id != scope.session
+                        || parsed.seq != seq
                     {
                         return Err(EngineError::rejected(ErrorKind::CorruptIndex));
                     }
+                    // The slot marks every husk replay saw. Check the payload as well.
+                    if parsed.purged {
+                        turns.push(Turn::redacted(lsn, seq, true));
+                        continue;
+                    }
                     let commit_time_ns = frame.header.commit_time_ns;
-                    let (role, content, meta) =
-                        (decoded.turn.role, decoded.turn.content, decoded.turn.meta);
+                    let corrupt = |_| EngineError::rejected(ErrorKind::CorruptIndex);
+                    let content = parsed.content.bytes().map_err(corrupt)?.into_owned();
+                    let (role, meta) = (parsed.role, parsed.meta.to_vec());
                     if export.is_none() {
                         self.hot.insert(
                             lsn,
@@ -1429,7 +1550,8 @@ impl Engine {
                             ),
                         );
                     }
-                    Turn { lsn, seq, commit_time_ns, role, content, meta, redacted: false }
+                    let redacted = false;
+                    Turn { lsn, seq, commit_time_ns, role, content, meta, redacted, purged: false }
                 }
             };
             let size = turn.content.len().saturating_add(turn.meta.len());
@@ -1468,7 +1590,7 @@ impl Engine {
             // A forgotten newest revision means no current value, never an older one (I9).
             match revs
                 .and_then(|revs| visible(revs, snapshot).last())
-                .filter(|rev| !rev.deleted && !state.forgets.hides_fact(&fact_key, rev.lsn))
+                .filter(|rev| rev.live() && !state.forgets.hides_fact(&fact_key, rev.lsn))
             {
                 Some(rev) => (id, *rev),
                 None => return Ok(None),
@@ -1492,15 +1614,19 @@ impl Engine {
             let (shown, history) = (visible(revs, snapshot), state.facts.history);
             let truncated = shown.len() > history || (revs.dropped && !shown.is_empty());
             let newest = shown.iter().rev().take(history);
-            let hidden = |rev: &Rev| state.forgets.hides_fact(&fact_key, rev.lsn);
+            let hidden = |rev: &Rev| rev.purged || state.forgets.hides_fact(&fact_key, rev.lsn);
             (id, newest.map(|rev| (*rev, hidden(rev))).collect::<Vec<_>>(), truncated)
         };
-        // Hidden revisions are placeholders and get no tape read.
+        // Hidden and purged revisions are placeholders and get no tape read.
         let shown = newest.iter().filter(|(_, hidden)| !hidden).map(|(rev, _)| (key, *rev));
         let (read, cut) = self.read_facts(id, shown, max_bytes)?;
         let mut read = read.into_iter();
         let mut revisions = Vec::with_capacity(newest.len());
         for (rev, hidden) in newest {
+            if rev.purged {
+                revisions.push(Revision::purged(rev.lsn, rev.deleted));
+                continue;
+            }
             if hidden {
                 revisions.push(Revision::redacted(rev.lsn));
                 continue;
@@ -1515,6 +1641,7 @@ impl Engine {
                 content: fact.content,
                 meta: fact.meta,
                 redacted: false,
+                purged: false,
             });
         }
         let truncated = cut || truncated;
@@ -1539,11 +1666,11 @@ impl Engine {
         let (revisions, next) = self.newest_first(tenant, walk, wanted, |frame| {
             let corrupt = |_| EngineError::rejected(ErrorKind::CorruptIndex);
             // The key is in the payload, so other keys are skipped here, not in `wanted`.
-            let (found, _, _) = crate::fact::header(&frame.payload).map_err(corrupt)?;
-            if found != key {
+            let header = crate::fact::header(&frame.payload).map_err(corrupt)?;
+            if header.key != key {
                 return Ok(None);
             }
-            let rev = self.fact_revision(frame, found)?;
+            let rev = self.fact_revision(frame, header)?;
             let size = key.len() + rev.agent.len() + rev.content.len() + rev.meta.len();
             Ok(Some((rev, size)))
         })?;
@@ -1577,8 +1704,8 @@ impl Engine {
                 visited += 1;
                 last = Some(key);
                 let newest = visible(revs, snapshot).last();
-                if let Some(rev) = newest
-                    .filter(|rev| !rev.deleted && !state.forgets.hides_fact(fact_key, rev.lsn))
+                if let Some(rev) =
+                    newest.filter(|rev| rev.live() && !state.forgets.hides_fact(fact_key, rev.lsn))
                 {
                     picked.push((key.clone(), *rev));
                 }
@@ -1880,14 +2007,14 @@ impl Engine {
             let revs = state.facts.map.get(&fact_key);
             let newest = revs.and_then(|revs| visible(revs, self.tape.durable_lsn()).last());
             Ok(newest.is_some_and(|rev| {
-                rev.lsn == lsn && !rev.deleted && !state.forgets.hides_fact(&fact_key, lsn)
+                rev.lsn == lsn && rev.live() && !state.forgets.hides_fact(&fact_key, lsn)
             }))
         };
         let hit = match frame.header.kind {
             Kind::Turn => {
                 // Parsed without inflating, checked, then inflated only when visible.
                 let parsed = parse_turn(frame)?;
-                if self.hides_turn(frame, &parsed)? {
+                if parsed.purged || self.hides_turn(frame, &parsed)? {
                     return Ok(None);
                 }
                 let (agent, session, turn) = turn_parsed(frame, parsed)?;
@@ -1898,6 +2025,9 @@ impl Engine {
             }
             Kind::Fact => {
                 let corrupt = |_| EngineError::rejected(ErrorKind::CorruptIndex);
+                if crate::fact::is_husk(&frame.payload) {
+                    return Ok(None);
+                }
                 let fact = crate::fact::decode(&frame.payload).map_err(corrupt)?;
                 let (id, lsn) = (frame.header.tenant_id, frame.header.lsn);
                 let keep =
@@ -1905,7 +2035,7 @@ impl Engine {
                 if !keep {
                     return Ok(None);
                 }
-                let rev = Rev { lsn, deleted: false };
+                let rev = Rev::new(lsn, false);
                 Hit::Fact(stored((rev, frame.header.commit_time_ns, fact)))
             }
             _ => return Ok(None),
@@ -1939,17 +2069,19 @@ impl Engine {
             let record = match frame.header.kind {
                 Kind::Turn => {
                     let parsed = parse_turn(frame)?;
-                    if self.hides_turn(frame, &parsed)? {
+                    if parsed.purged || self.hides_turn(frame, &parsed)? {
                         let (agent, session) = (parsed.agent_id.into(), parsed.session_id.into());
-                        Record::Turn { agent, session, turn: Turn::redacted(lsn, parsed.seq) }
+                        let turn = Turn::redacted(lsn, parsed.seq, parsed.purged);
+                        Record::Turn { agent, session, turn }
                     } else {
                         let (agent, session, turn) = turn_parsed(frame, parsed)?;
                         Record::Turn { agent, session, turn }
                     }
                 }
                 Kind::Fact => {
-                    let (key, _, _) = crate::fact::header(&frame.payload).map_err(corrupt)?;
-                    let revision = self.fact_revision(frame, key.clone())?;
+                    let header = crate::fact::header(&frame.payload).map_err(corrupt)?;
+                    let key = header.key.clone();
+                    let revision = self.fact_revision(frame, header)?;
                     Record::Fact { key, revision }
                 }
                 _ => return Ok(None),
@@ -1969,11 +2101,14 @@ impl Engine {
         Ok(RecordPage { records, next })
     }
 
-    /// Builds a fact frame's revision for `records` and `fact_history_before`. A forgotten
-    /// revision is a placeholder with its LSN and gets no full decode.
-    fn fact_revision(&self, frame: &Frame, key: String) -> Result<Revision> {
+    /// Builds a fact frame's revision for `records` and `fact_history_before`. A forgotten or
+    /// purged revision is a placeholder with its LSN and gets no full decode.
+    fn fact_revision(&self, frame: &Frame, header: crate::fact::Header) -> Result<Revision> {
         let lsn = frame.header.lsn;
-        if lock(&self.state)?.forgets.hides_fact(&(frame.header.tenant_id, key), lsn) {
+        if header.purged {
+            return Ok(Revision::purged(lsn, header.tombstone));
+        }
+        if lock(&self.state)?.forgets.hides_fact(&(frame.header.tenant_id, header.key), lsn) {
             return Ok(Revision::redacted(lsn));
         }
         let fact = crate::fact::decode(&frame.payload)
@@ -1988,6 +2123,7 @@ impl Engine {
             content,
             meta,
             redacted: false,
+            purged: false,
         })
     }
 
@@ -2166,7 +2302,7 @@ impl Engine {
                         }
                         continue;
                     };
-                    if !rev.deleted && !state.forgets.hides_fact(fact_key, rev.lsn) {
+                    if rev.live() && !state.forgets.hides_fact(fact_key, rev.lsn) {
                         picks.push((fact_key.1.clone(), *rev));
                     }
                 }
@@ -2601,6 +2737,7 @@ fn turn_parsed(frame: &Frame, parsed: ParsedTurn<'_>) -> Result<(String, String,
         content: parsed.content.bytes().map_err(corrupt)?.into_owned(),
         meta: parsed.meta.to_vec(),
         redacted: false,
+        purged: false,
     };
     Ok((parsed.agent_id.to_owned(), parsed.session_id.to_owned(), turn))
 }
@@ -2701,6 +2838,41 @@ mod tests {
         let error = engine.forget("t", selector, None, None).unwrap_err();
         assert_eq!(error.outcome, atticdb_tape::Outcome::Committed, "{error:?}");
         assert!(!io.exists(&file).unwrap());
+    }
+
+    /// A purged write's entry has no digest. A retry the tape answers carries the stored turn
+    /// count in its reply, so the receipt keeps the original seqs whatever the retry's size.
+    #[test]
+    fn a_purged_retry_reply_carries_the_original_turn_count() {
+        use crate::dedup::{DedupKey, Entry, Scope as Retry};
+        use atticdb_tape::{Prepare, PreparedBatch};
+        let opts = EngineOptions::default();
+        let mut state = State::new(&opts);
+        state.tenants.insert("t", 1, 1, 10_000).unwrap();
+        (state.published_lsn, state.txn) = (4, 1);
+        let mut reply = 1u64.to_le_bytes().to_vec();
+        reply.extend_from_slice(&3u32.to_le_bytes());
+        let committed = Committed::Durable { txn: 1, first_lsn: 1, last_lsn: 4, reply };
+        let key = DedupKey(1, Retry::Session("s".into()), "k".into());
+        state.dedup.insert(Entry::digestless(key, committed));
+        let disk = Arc::new(SimDisk::new(3));
+        let shared = Arc::new(Mutex::new(state));
+        let mut machine = Machine::new(shared, disk.clone(), "db".into(), opts.clone()).unwrap();
+        let turn = NewTurn { role: Role::User, content: b"new".to_vec(), meta: vec![] };
+        let content = encode("a", "s", 0, &turn, Some("k")).unwrap();
+        let record = RecordInput { kind: Kind::Turn, tenant_id: 1, content };
+        let mut batch = PreparedBatch::new(vec![record; 5], Durability::Durable).unwrap();
+        let Prepare::Reply(Committed::Durable { txn, last_lsn, reply, .. }) =
+            machine.prepare(&mut batch)
+        else {
+            panic!("a purged retry key is answered, never written");
+        };
+        assert_eq!(reply.len(), 13, "seq, turn count, then the cached marker");
+        let engine = Engine::open_with(disk, Arc::new(SimClock::default()), "other", opts);
+        let receipt = engine.unwrap().receipt(5, txn, last_lsn, &reply, false).unwrap();
+        let expected =
+            Appended { txn: 1, first_lsn: 2, last_lsn: 4, seqs: vec![1, 2, 3], deduplicated: true };
+        assert_eq!(receipt, expected, "the tenant record at LSN 1 is not a turn");
     }
 
     #[test]

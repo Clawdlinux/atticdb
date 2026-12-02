@@ -161,7 +161,7 @@ impl HotCache {
 
     /// Drops every entry `hidden` selects. Readers check forgets before `get`, so this is
     /// hygiene: correctness never depends on it.
-    pub(crate) fn purge(&self, hidden: impl Fn(u64, &Cached) -> bool) {
+    pub(crate) fn evict_hidden(&self, hidden: impl Fn(u64, &Cached) -> bool) {
         if self.budget == 0 {
             return;
         }

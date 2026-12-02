@@ -44,6 +44,15 @@ pub(crate) fn address(seq: u64) -> (usize, usize) {
     (4 + ((offset - base) / 4096) as usize, ((offset - base) % 4096) as usize)
 }
 
+/// Bit 63 of a slot marks a husk: the turn is purged, with or without a forget (0011). The
+/// rest is its LSN. Prepare refuses LSNs that reach it, so it never clashes with one.
+pub(crate) const PURGED: u64 = 1 << 63;
+
+/// A slot's LSN and its purged bit.
+pub(crate) fn slot(slot: u64) -> (u64, bool) {
+    (slot & !PURGED, slot & PURGED != 0)
+}
+
 pub(crate) fn capacity(page: usize) -> usize {
     [16, 64, 256, 1024].get(page).copied().unwrap_or(4096)
 }
@@ -158,7 +167,8 @@ impl Index {
         Ok(old + 1)
     }
 
-    pub(crate) fn publish(&mut self, key: &Key, seq: u64, lsn: u64) -> Result<()> {
+    /// Appends the turn at `seq`. `purged` sets its slot's [`PURGED`] bit.
+    pub(crate) fn publish(&mut self, key: &Key, seq: u64, lsn: u64, purged: bool) -> Result<()> {
         let entry = self
             .sessions
             .get_mut(key)
@@ -172,14 +182,14 @@ impl Index {
             .get_mut(page)
             .ok_or_else(|| EngineError::rejected(ErrorKind::CorruptIndex))?;
         let slots = Arc::make_mut(p.slots.as_mut().ok_or_else(|| exhausted("hot_pages"))?);
-        if slots.len() != slot {
+        if slots.len() != slot || lsn & PURGED != 0 {
             return Err(EngineError::rejected(ErrorKind::CorruptIndex));
         }
         if slots.capacity() < capacity(page) {
             slots.reserve_exact(capacity(page) - slots.len());
         }
         self.lru.remove(&(p.touch, key.clone(), page));
-        slots.push(lsn);
+        slots.push(if purged { lsn | PURGED } else { lsn });
         p.used = slots.len();
         p.revision = lsn;
         if !p.dirty {
@@ -230,7 +240,7 @@ impl Index {
         if p.backing.as_ref() != Some(backing) {
             return Ok(false);
         }
-        if slots.len() != p.used || slots.last().copied() != Some(p.revision) {
+        if slots.len() != p.used || slots.last().map(|&last| slot(last).0) != Some(p.revision) {
             return Err(EngineError::rejected(ErrorKind::CorruptIndex));
         }
         self.room(capacity(page) * 8)?;
@@ -353,10 +363,24 @@ mod tests {
         let key = Key(1, "a".into(), "s".into());
         let mut index = Index::new(4096, 10, 100);
         index.reserve(&key, 17).unwrap();
-        index.publish(&key, 1, 2).unwrap();
+        index.publish(&key, 1, 2, false).unwrap();
         assert_eq!(index.window(&key, 1, 2, |_| unreachable!()).unwrap(), vec![2]);
         index.sessions.get_mut(&key).unwrap().len = 17;
         let error = index.window(&key, 10, 11, |_| unreachable!()).unwrap_err();
+        assert!(matches!(error.kind, ErrorKind::CorruptIndex));
+    }
+
+    #[test]
+    fn purged_bit_round_trips_and_never_takes_an_lsn() {
+        let key = Key(1, "a".into(), "s".into());
+        let mut index = Index::new(4096, 10, 100);
+        index.reserve(&key, 3).unwrap();
+        index.publish(&key, 1, 2, true).unwrap();
+        index.publish(&key, 2, 3, false).unwrap();
+        let slots = index.window(&key, 1, 3, |_| unreachable!()).unwrap();
+        assert_eq!(slots.into_iter().map(slot).collect::<Vec<_>>(), [(2, true), (3, false)]);
+        assert_eq!(index.sessions[&key].pages[0].revision, 3);
+        let error = index.publish(&key, 3, PURGED | 4, false).unwrap_err();
         assert!(matches!(error.kind, ErrorKind::CorruptIndex));
     }
 }

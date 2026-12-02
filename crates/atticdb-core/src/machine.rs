@@ -42,6 +42,10 @@ pub(crate) struct Machine {
     first_lsn: u64,
     first_seq: u64,
     hash: blake3::Hasher,
+    /// Keyed turns replayed in `digest_txn` so far.
+    turns: u32,
+    /// `digest_txn` holds a husk, so its retry entry has no digest.
+    husked: bool,
     #[cfg(test)]
     prepare_hash_bytes: usize,
 }
@@ -71,6 +75,8 @@ impl Machine {
             first_lsn: 0,
             first_seq: 0,
             hash: blake3::Hasher::new(),
+            turns: 0,
+            husked: false,
             #[cfg(test)]
             prepare_hash_bytes: 0,
         };
@@ -125,14 +131,15 @@ impl Machine {
             let staged = Some(((tenant, fact.key.clone()), fact.tombstone));
             (None, staged, Scope::Fact(fact.key), fact.idem_key)
         } else {
-            let first = decode(&head.content)?;
+            // A husk is never written as a new turn.
+            let first = decode(&head.content)?.content()?;
             let key = Key(tenant, first.agent_id.to_owned(), first.session_id.to_owned());
             for (i, record) in body.iter().enumerate() {
                 let next;
                 let decoded = if i == 0 {
                     &first
                 } else {
-                    next = decode(&record.content)?;
+                    next = decode(&record.content)?.content()?;
                     &next
                 };
                 if record.kind != Kind::Turn
@@ -222,9 +229,11 @@ impl Machine {
             .lsn
             .checked_add(1)
             .ok_or_else(|| EngineError::rejected(ErrorKind::ResourceExhausted("lsn")))?;
+        // Session slots keep a purged bit above every LSN.
         let last_lsn = self
             .lsn
             .checked_add(count as u64)
+            .filter(|&lsn| lsn < crate::session::PURGED)
             .ok_or_else(|| EngineError::rejected(ErrorKind::ResourceExhausted("lsn")))?;
         let txn = self
             .txn
@@ -253,12 +262,12 @@ impl Machine {
             self.dedup.insert(Entry {
                 hash,
                 key,
-                digest,
+                digest: Some(digest),
                 committed: Committed::Durable { txn, first_lsn, last_lsn, reply },
             });
         }
         if let Some((key, deleted)) = fact {
-            self.facts.insert(key, Rev { lsn: last_lsn, deleted });
+            self.facts.insert(key, Rev::new(last_lsn, deleted));
         }
         if let Some(forget) = forget {
             let cut = cutoff(forget.up_to_lsn, last_lsn);
@@ -320,7 +329,7 @@ impl Machine {
         }
         if let Some(id) = forget.idem_key.filter(|_| replay) {
             let key = DedupKey(tenant, Scope::Forget, id);
-            self.rebuild(state, record, key, &record.payload, Vec::new());
+            self.rebuild(state, record, key, Some(&record.payload), Vec::new());
         }
         // Published now, so the staged overlay of this and older forgets can go.
         if self.forget_keys.values().any(|&(_, lsn)| lsn <= record.lsn) {
@@ -353,6 +362,7 @@ impl Machine {
             self.first_lsn = record.lsn;
             self.first_seq = 0;
             self.hash.reset();
+            (self.turns, self.husked) = (0, false);
         }
         if record.kind != Kind::TenantCreate
             && (record.tenant_id == 0 || record.tenant_id as usize > state.tenants.entries.len())
@@ -390,34 +400,47 @@ impl Machine {
                     }
                     state.index.reserve(&key, 1)?;
                 }
-                state.index.publish(&key, turn.seq, record.lsn)?;
+                state.index.publish(&key, turn.seq, record.lsn, turn.purged)?;
                 state.dirty.insert((key, address(turn.seq).0));
                 if let Some(id) = turn.idem_key.filter(|_| replay) {
                     // Digests cover version 1 bytes, as the engine hashed them before compressing.
-                    let canonical =
-                        crate::turn::canonical(&record.payload).map_err(|_| corrupt())?;
-                    let mut normalized = canonical.into_owned();
-                    set_seq(&mut normalized, 0)?;
+                    // A husk has none left.
+                    let normalized = match turn.purged {
+                        true => None,
+                        false => {
+                            let canonical =
+                                crate::turn::canonical(&record.payload).map_err(|_| corrupt())?;
+                            let mut normalized = canonical.into_owned();
+                            set_seq(&mut normalized, 0)?;
+                            Some(normalized)
+                        }
+                    };
                     let key = DedupKey(
                         record.tenant_id,
                         Scope::Session(turn.session_id.to_owned()),
                         id.to_owned(),
                     );
-                    let reply = self.first_seq.to_le_bytes().to_vec();
-                    self.rebuild(state, record, key, &normalized, reply);
+                    self.turns += 1;
+                    let mut reply = self.first_seq.to_le_bytes().to_vec();
+                    if self.husked || turn.purged {
+                        // A retry's own count can't build the receipt: it proved no size.
+                        reply.extend_from_slice(&self.turns.to_le_bytes());
+                    }
+                    self.rebuild(state, record, key, normalized.as_deref(), reply);
                 }
             }
             Kind::Fact => {
-                let (key, idem_key, deleted) =
-                    fact::header(&record.payload).map_err(|_| corrupt())?;
-                let key = (record.tenant_id, key);
-                state.facts.install(&key, Rev { lsn: record.lsn, deleted }, floor)?;
+                let header = fact::header(&record.payload).map_err(|_| corrupt())?;
+                let (deleted, purged) = (header.tombstone, header.purged);
+                let key = (record.tenant_id, header.key);
+                state.facts.install(&key, Rev { lsn: record.lsn, deleted, purged }, floor)?;
                 if self.facts.get(&key).is_some_and(|rev| rev.lsn == record.lsn) {
                     self.facts.remove(&key);
                 }
-                if let Some(id) = idem_key.filter(|_| replay) {
+                if let Some(id) = header.idem_key.filter(|_| replay) {
                     let key = DedupKey(record.tenant_id, Scope::Fact(key.1), id);
-                    self.rebuild(state, record, key, &record.payload, Vec::new());
+                    let payload = (!purged).then_some(&record.payload[..]);
+                    self.rebuild(state, record, key, payload, Vec::new());
                 }
             }
             Kind::Forget => self.install_forget(state, record, replay)?,
@@ -446,26 +469,28 @@ impl Machine {
     }
 
     /// Rebuilds a replayed retry entry. The digest covers the transaction's payloads so far.
+    /// A husk, passed as None, leaves the whole transaction's entry digestless (0011).
     fn rebuild(
         &mut self,
         state: &mut State,
         record: &CommittedRecord,
         key: DedupKey,
-        payload: &[u8],
+        payload: Option<&[u8]>,
         reply: Vec<u8>,
     ) {
-        self.hash.update(&(payload.len() as u32).to_le_bytes());
-        self.hash.update(payload);
-        state.dedup.insert(Entry::new(
-            key,
-            *self.hash.finalize().as_bytes(),
-            Committed::Durable {
-                txn: record.txn,
-                first_lsn: self.first_lsn,
-                last_lsn: record.lsn,
-                reply,
-            },
-        ));
+        match payload {
+            Some(payload) => {
+                self.hash.update(&(payload.len() as u32).to_le_bytes());
+                self.hash.update(payload);
+            }
+            None => self.husked = true,
+        }
+        let (txn, first_lsn, last_lsn) = (record.txn, self.first_lsn, record.lsn);
+        let committed = Committed::Durable { txn, first_lsn, last_lsn, reply };
+        state.dedup.insert(match self.husked {
+            true => Entry::digestless(key, committed),
+            false => Entry::new(key, *self.hash.finalize().as_bytes(), committed),
+        });
     }
 }
 fn tape_error(error: EngineError) -> Error {
@@ -833,7 +858,7 @@ mod tests {
         initial.tenants.insert("t", 1, 1, 10_000).unwrap();
         let published = Key(1, "a".into(), "published".into());
         initial.index.reserve(&published, 1).unwrap();
-        initial.index.publish(&published, 1, 2).unwrap();
+        initial.index.publish(&published, 1, 2, false).unwrap();
         initial.dirty.insert((published.clone(), 0));
         initial.published_lsn = 2;
         initial.txn = 1;

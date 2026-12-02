@@ -198,6 +198,7 @@ impl Oracle {
             content: vec![],
             meta: vec![],
             redacted: true,
+            purged: false,
         };
         let turns = self.history[scope].iter();
         turns.map(|turn| if hide(turn) { placeholder(turn) } else { turn.clone() }).collect()
@@ -226,6 +227,7 @@ impl Oracle {
                 content,
                 meta,
                 redacted: true,
+                purged: false,
             };
         }
         let index = self.fact_batch(lsn);
@@ -237,6 +239,7 @@ impl Oracle {
             content: content.clone().unwrap_or_default(),
             meta: vec![],
             redacted: false,
+            purged: false,
         }
     }
     /// The acknowledged fact batch that wrote the revision at `lsn`.
@@ -418,6 +421,7 @@ impl Oracle {
                 content: turn.content.clone(),
                 meta: turn.meta.clone(),
                 redacted: false,
+                purged: false,
             });
         }
         b.receipt = Some(receipt);
@@ -700,6 +704,7 @@ impl Oracle {
                 content: decoded.turn.content,
                 meta: decoded.turn.meta,
                 redacted: false,
+                purged: false,
             });
         }
         for (&txn, turns) in &transactions {

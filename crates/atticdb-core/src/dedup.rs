@@ -34,20 +34,31 @@ pub(crate) struct Entry {
     /// `hash_key(&key)`, kept so staging, publication and eviction never rehash.
     pub(crate) hash: u64,
     pub(crate) key: DedupKey,
-    pub(crate) digest: Digest,
+    /// None when the transaction holds a husk: no payload is left to hash (0011).
+    pub(crate) digest: Option<Digest>,
+    /// A turn entry's reply is its first seq. A digestless one adds the u32 turn count, so a
+    /// retry of another size still gets the original seqs.
     pub(crate) committed: Committed,
 }
 
 impl Entry {
     pub(crate) fn new(key: DedupKey, digest: Digest, committed: Committed) -> Self {
-        Self { hash: hash_key(&key), key, digest, committed }
+        Self { hash: hash_key(&key), key, digest: Some(digest), committed }
     }
 
+    /// An entry of a purged transaction. Any payload resolves to its receipt.
+    pub(crate) fn digestless(key: DedupKey, committed: Committed) -> Self {
+        Self { hash: hash_key(&key), key, digest: None, committed }
+    }
+
+    /// The receipt, when `digest` matches. A digestless entry returns it for any payload and
+    /// never writes, so a retry can't put purged content back.
     pub(crate) fn resolve(&self, digest: Digest) -> Result<Committed> {
-        if self.digest == digest {
-            Ok(self.committed.clone())
-        } else {
-            Err(EngineError::rejected(ErrorKind::IdempotencyConflict))
+        match self.digest {
+            Some(held) if held != digest => {
+                Err(EngineError::rejected(ErrorKind::IdempotencyConflict))
+            }
+            _ => Ok(self.committed.clone()),
         }
     }
 

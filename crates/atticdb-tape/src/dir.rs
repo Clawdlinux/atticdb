@@ -271,10 +271,18 @@ pub struct DataDir {
     first_spare_fill_skipped: bool,
 }
 
-/// MANIFEST versions this build reads. Version 3 has version 2's layout. It marks a store whose
-/// application payloads may use formats that v0.2.0 and earlier can't read, so those builds
-/// refuse it at open, before they read any frame.
-pub const MANIFEST_VERSIONS: std::ops::RangeInclusive<u32> = 2..=3;
+/// MANIFEST versions this build reads. Versions 3 and 4 have version 2's layout. Each marks a
+/// store whose application payloads may use formats older builds can't read, so those builds
+/// refuse it at open, before they read any frame. Version 3: v0.2.0 and earlier. Version 4:
+/// v0.4.x and earlier.
+pub const MANIFEST_VERSIONS: std::ops::RangeInclusive<u32> = 2..=MANIFEST_PURGED;
+
+/// The MANIFEST version of a store that may hold husks, payloads `atticdb purge` erased
+/// (design 0011). Only [`DataDir::raise_manifest_version`] writes it. No new store starts at it.
+pub const MANIFEST_PURGED: u32 = 4;
+
+/// MANIFEST versions a new directory may start at.
+const MANIFEST_NEW: std::ops::RangeInclusive<u32> = 2..=3;
 
 /// A parsed MANIFEST.
 struct Manifest {
@@ -285,7 +293,18 @@ struct Manifest {
 
 /// Reads and checks the MANIFEST in the data directory `path`. Takes no lock.
 fn read_manifest(io: Arc<dyn Io>, path: &Path) -> Result<Manifest> {
-    let (version, values) = read_any(io, &path.join("MANIFEST"), b"ZDBMANIF", MANIFEST_VERSIONS)?;
+    let path = path.join("MANIFEST");
+    let (version, values) = read_any(io.clone(), &path, b"ZDBMANIF", MANIFEST_VERSIONS).map_err(
+        |error| match read_any(io, &path, b"ZDBMANIF", 0..=u32::MAX) {
+            Ok((version, _)) if version > *MANIFEST_VERSIONS.end() => corruption(
+                0,
+                0,
+                0,
+                format!("MANIFEST version {version} is newer than this build reads"),
+            ),
+            _ => error,
+        },
+    )?;
     let (stored, segments) =
         values.split_first().ok_or_else(|| corruption(0, 0, 0, "missing segment size"))?;
     if *stored == 0 || usize::try_from(*stored).is_err() {
@@ -337,7 +356,7 @@ impl DataDir {
         segment_size: u64,
         manifest_new: u32,
     ) -> Result<Self> {
-        if !MANIFEST_VERSIONS.contains(&manifest_new) {
+        if !MANIFEST_NEW.contains(&manifest_new) {
             return Err(Error::Configuration(format!("unknown manifest version {manifest_new}")));
         }
         Self::open_inner(io, path.as_ref(), address, Some(segment_size), manifest_new)

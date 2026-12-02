@@ -2,7 +2,7 @@ use atticdb_core::{
     fact, Appended, Engine, EngineOptions, FactQuery, NewFact, NewTurn, Role, Scope,
 };
 use atticdb_tape::sim::SimClock;
-use atticdb_tape::{HookIo, Io, Op, TapeOptions};
+use atticdb_tape::{HookIo, Io, Kind, Op, SimDisk, TapeOptions};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -72,6 +72,93 @@ pub(crate) fn fact() -> fact::Fact {
         source_refs: vec![],
         idem_key: None,
         tombstone: false,
+    }
+}
+
+/// Rewrites the turns and facts at `lsns` into husks in place, as `atticdb purge` leaves them:
+/// same length, new frame CRCs and a new footer `records_crc`. The store must be closed.
+pub(crate) fn husk(disk: &Arc<SimDisk>, lsns: &[u64]) {
+    use atticdb_tape::sim::{frame, DataDir};
+    let dir = DataDir::open(disk.clone(), "db", None, 1).unwrap();
+    let mut husked = 0;
+    for &segment in dir.segments() {
+        let file = disk.open(&dir.segment_path(segment)).unwrap();
+        let mut bytes = vec![0; disk.len(file).unwrap() as usize];
+        assert_eq!(disk.read_at(file, 0, &mut bytes).unwrap(), bytes.len());
+        let (mut at, mut records, mut changed) = (0, Vec::new(), false);
+        while let Ok((mut found, len)) = frame::decode(&bytes[at..], segment, at as u64) {
+            if found.header.kind == Kind::Footer {
+                let crcs: Vec<u8> =
+                    records.iter().flat_map(|&r: &usize| bytes[r..r + 4].to_vec()).collect();
+                let mut footer = frame::Footer::decode(&found.payload).unwrap();
+                footer.records_crc = atticdb_tape::crc32c(&crcs);
+                found.payload = footer.encode().to_vec();
+                bytes[at..at + len]
+                    .copy_from_slice(&frame::encode(&found, segment, at as u64).unwrap());
+                records.clear();
+            } else {
+                if lsns.contains(&found.header.lsn) {
+                    found.payload = match found.header.kind {
+                        Kind::Turn => atticdb_core::turn::husk(&found.payload),
+                        Kind::Fact => fact::husk(&found.payload),
+                        kind => panic!("LSN {} is a {kind:?}", found.header.lsn),
+                    }
+                    .unwrap();
+                    let encoded = frame::encode(&found, segment, at as u64).unwrap();
+                    assert_eq!(encoded.len(), len, "a husk keeps the frame's length");
+                    bytes[at..at + len].copy_from_slice(&encoded);
+                    (changed, husked) = (true, husked + 1);
+                }
+                records.push(at);
+            }
+            at += len;
+        }
+        if changed {
+            disk.write_at(file, 0, &bytes).unwrap();
+            disk.sync_data(file).unwrap();
+        }
+        disk.close(file).unwrap();
+    }
+    assert_eq!(husked, lsns.len(), "every LSN is a turn or a fact");
+}
+
+/// A `PURGE` file as the core README lays it out. `mark` is the header of the record at
+/// `done_through`: kind, txn, commit time and tenant.
+pub(crate) fn purge_file(running: bool, target: u64, done_through: u64, mark: [u64; 4]) -> Vec<u8> {
+    let mut bytes = b"ATTICPRG".to_vec();
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    for value in [u64::from(running), target, done_through].into_iter().chain(mark) {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    let crc = atticdb_tape::crc32c(&bytes);
+    bytes.extend_from_slice(&crc.to_le_bytes());
+    bytes
+}
+
+/// Installs `bytes` as the closed store's `PURGE`.
+pub(crate) fn install_purge(disk: &Arc<SimDisk>, bytes: &[u8]) {
+    atticdb_tape::sim::atomic_install(disk.clone(), std::path::Path::new("db"), "PURGE", bytes)
+        .unwrap();
+}
+
+/// The header of the record at `lsn` of a closed store, as `PURGE` keeps it.
+pub(crate) fn mark(disk: &Arc<SimDisk>, lsn: u64) -> [u64; 4] {
+    let clock = Arc::new(SimClock::default());
+    let (tape, _) = atticdb_tape::Tape::open(disk.clone(), clock, "db", options().tape).unwrap();
+    let header = tape.read(lsn).unwrap().unwrap().header;
+    [header.kind as u64, header.txn, header.commit_time_ns, u64::from(header.tenant_id)]
+}
+
+/// Waits until the word index covers every durable record or stopped growing.
+pub(crate) fn indexed(engine: &Engine) {
+    let started = std::time::Instant::now();
+    loop {
+        let m = engine.metrics().unwrap();
+        if m.search_index_lsn == m.durable_lsn || m.search_index_stopped.is_some() {
+            return;
+        }
+        assert!(started.elapsed().as_secs() < 20, "the index never caught up: {m:?}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 
