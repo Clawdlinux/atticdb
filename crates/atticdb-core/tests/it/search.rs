@@ -4,8 +4,10 @@ use atticdb_core::{
     Record, RecordKind, RecordQuery, Role, Scope, SearchOrder, SearchQuery, SessionQuery, View,
     WindowQuery,
 };
-use atticdb_tape::SimDisk;
+use atticdb_tape::{HookIo, Op, SimDisk};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 fn say(engine: &Engine, scope: &Scope, text: &str) {
     let turn = NewTurn { role: Role::User, content: text.into(), meta: vec![] };
@@ -923,6 +925,108 @@ fn ranked_search_scores_records_above_the_index_watermark() {
     ];
     assert_eq!(ranked(&engine, "tenant", r("caroline sunrise")), expected);
     assert_eq!(ranked(&engine, "tenant", r("zebra")), ["s:zebra crossing"], "unseen by the index");
+}
+
+/// Holds the word index's reads until `open` is set. Opens it on drop, so a failed assert
+/// can't hang the engine's drop on a held builder.
+struct Gate(Arc<AtomicBool>);
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// A store whose word index reads nothing until the gate opens.
+fn held_index(seed: u64, opts: EngineOptions) -> (Engine, Gate) {
+    let open = Arc::new(AtomicBool::new(false));
+    let held = open.clone();
+    let io = HookIo::sim(seed).with(move |op, next| {
+        let builder = std::thread::current().name() == Some("atticdb-index");
+        while builder && matches!(op, Op::Read(..)) && !held.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        next()
+    });
+    (crate::support::open(Arc::new(io), opts), Gate(open))
+}
+
+/// 30 turns hold 3 common query words, 30 hold none, and a turn and a fact hold 1 rare word.
+fn rare_and_common(engine: &Engine) {
+    for i in 0..30 {
+        say(engine, &scope("s"), &format!("deploy staging release step {i}"));
+        say(engine, &scope("s"), &format!("lunch was fine {i}"));
+    }
+    say(engine, &scope("s"), "remember zqmark: canary goes first");
+    set(engine, "decisions/zqmark", "canary goes first");
+}
+
+/// A search right after a write weighs words as a caught-up index would. Else, on a fresh store
+/// with no record indexed, `N` is 0 and every word weighs ln 2. Then 3 common words beat 1
+/// rare one, and the note just written falls out of the top 10.
+#[test]
+fn ranked_search_waits_for_the_index_to_reach_its_snapshot() {
+    let rare = ["decisions/zqmark=canary goes first", "s:remember zqmark: canary goes first"];
+    let query = r("zqmark deploy staging release");
+    let settled = {
+        let engine = open(Arc::new(SimDisk::new(80)), options());
+        rare_and_common(&engine);
+        indexed(&engine);
+        ranked(&engine, "tenant", query.clone())
+    };
+    assert_eq!(settled[..2], rare, "the rare word wins once the index caught up");
+
+    let (engine, gate) = held_index(81, options());
+    rare_and_common(&engine);
+    assert_eq!(engine.metrics().unwrap().search_index_lsn, 0, "the index is held");
+    let opener = gate.0.clone();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        opener.store(true, Ordering::SeqCst);
+    });
+    assert_eq!(ranked(&engine, "tenant", query), settled, "weighed as if caught up");
+    release.join().unwrap();
+}
+
+/// The wait is bounded, and only ranked order waits. A held index still finds every hit, but
+/// weighs words by what it holds.
+#[test]
+fn search_waits_for_the_index_at_most_search_index_wait() {
+    let rare = ["decisions/zqmark=canary goes first", "s:remember zqmark: canary goes first"];
+    let wait = |ms| EngineOptions { search_index_wait: Duration::from_millis(ms), ..options() };
+    let (engine, _gate) = held_index(82, wait(50));
+    rare_and_common(&engine);
+    let started = Instant::now();
+    let all = ranked(&engine, "tenant", SearchQuery { limit: 100, ..r("zqmark deploy staging") });
+    assert!(started.elapsed() >= Duration::from_millis(50), "it waited");
+    assert_eq!(all.len(), 32, "every hit, from the walk");
+    assert_eq!(all[30..], rare, "with no record indexed, 2 common words beat 1 rare word");
+    assert_eq!(engine.metrics().unwrap().search_index_lsn, 0, "still held");
+
+    // Each of these would wait a minute if it waited at all.
+    let quick = |case: &str, started: Instant| {
+        assert!(started.elapsed() < Duration::from_secs(30), "{case} waited");
+    };
+    let (engine, _gate) = held_index(83, wait(60_000));
+    rare_and_common(&engine);
+    let started = Instant::now();
+    assert_eq!(search(&engine, "tenant", q("zqmark")), rare);
+    quick("newest order", started);
+    let off = EngineOptions { search_index_bytes: 0, ..wait(60_000) };
+    let engine = open(Arc::new(SimDisk::new(84)), off);
+    rare_and_common(&engine);
+    let started = Instant::now();
+    assert_eq!(ranked(&engine, "tenant", r("zqmark")), rare);
+    quick("an index that is off", started);
+    let full = EngineOptions { search_index_bytes: 1, ..wait(60_000) };
+    let engine = open(Arc::new(SimDisk::new(85)), full);
+    rare_and_common(&engine);
+    indexed(&engine);
+    let m = engine.metrics().unwrap();
+    assert!(m.search_index_stopped.is_some() && m.search_index_lsn < m.durable_lsn, "{m:?}");
+    let started = Instant::now();
+    assert_eq!(ranked(&engine, "tenant", r("zqmark")), rare);
+    quick("an index that stopped", started);
 }
 
 /// A reader that sees 1 session can't learn whether a word is in records it can't see. It
