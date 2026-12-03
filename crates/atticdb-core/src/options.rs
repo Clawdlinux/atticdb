@@ -65,6 +65,11 @@ pub struct EngineOptions {
     /// Newest records `search` walks 1 by 1 before it asks the word index. A common word fills
     /// its page there, cheaper than a dictionary scan.
     pub search_walk_first: u64,
+    /// How long ranked and hybrid search wait for the word index to cover their snapshot.
+    /// Their word weights come from the index, so a search right after a bulk write would
+    /// weigh words by a partial index. Past the wait, search goes on with the index as it is.
+    /// Newest order never waits: its hits don't depend on the index.
+    pub search_index_wait: Duration,
     /// Memory budget of the hot cache of decoded turns behind `window`, in bytes. 0 turns it
     /// off. Every hit is checked against a CRC32C taken when the turn was cached.
     pub hot_cache_bytes: usize,
@@ -101,6 +106,9 @@ impl Default for EngineOptions {
             // With trigram lookups in the dictionary, a short walk wins: on 512 MiB of real
             // transcripts search p50 was 2.1 ms at 64 against 3.0 ms at 1,024.
             search_walk_first: 64,
+            // The index catches up thousands of records in milliseconds. A restart's rebuild
+            // of a large store can take longer. Its searches then walk the rest anyway.
+            search_index_wait: Duration::from_secs(1),
             hot_cache_bytes: 64 * 1024 * 1024,
             max_forgotten_lsns: 100_000,
             #[cfg(feature = "semantic")]

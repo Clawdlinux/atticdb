@@ -19,6 +19,9 @@
 //!
 //! It also keeps each record's owner: its session or fact key. Ranked search uses it to weigh
 //! words, and to pick candidates, only from the records a [`View`] sees.
+//!
+//! Those weights depend on how far the index got. So ranked search first waits, bounded, for
+//! the index to reach its snapshot. The builder notifies `moved` after each batch.
 
 use crate::engine::View;
 use crate::facts::FactKey;
@@ -28,9 +31,9 @@ use crate::state::State;
 use atticdb_tape::{DurableReads, Kind};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The text search matches: lossy UTF-8, lowercased as a whole, as `found` in `search` does.
 pub(crate) fn lower(field: &[u8]) -> String {
@@ -467,7 +470,8 @@ struct Source {
 
 /// Indexes every durable record above the watermark, in batches. A record hidden when its
 /// batch is checked is skipped: the watermark passes it, and none of its tokens are kept.
-fn catch_up(source: &Source, index: &Mutex<Index>) -> Result<(), String> {
+/// `moved` is notified after each batch, so a search waiting for an LSN wakes.
+fn catch_up(source: &Source, index: &Mutex<Index>, moved: &Condvar) -> Result<(), String> {
     let lock = || index.lock().map_err(|_| "index lock poisoned".to_owned());
     let (from, end) = (lock()?.lsn + 1, source.reads.durable_lsn());
     let mut reader = source.reads.reader();
@@ -488,11 +492,15 @@ fn catch_up(source: &Source, index: &Mutex<Index>) -> Result<(), String> {
                     }
                 }
             }
-            let mut index = lock()?;
-            for (tenant, lsn, owner, fields) in batch.drain(..) {
-                if !index.add(tenant, lsn, &owner, &fields) {
-                    return Ok(());
-                }
+            let added = {
+                let mut index = lock()?;
+                batch
+                    .drain(..)
+                    .all(|(tenant, lsn, owner, fields)| index.add(tenant, lsn, &owner, &fields))
+            };
+            moved.notify_all();
+            if !added {
+                return Ok(());
             }
         }
     }
@@ -503,6 +511,8 @@ fn catch_up(source: &Source, index: &Mutex<Index>) -> Result<(), String> {
 #[derive(Debug)]
 pub(crate) struct Indexer {
     index: Arc<Mutex<Index>>,
+    /// Notified when the watermark moves or indexing stops.
+    moved: Arc<Condvar>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     /// Simulations catch up inline, before each search, so runs stay deterministic.
@@ -522,9 +532,14 @@ impl Indexer {
     ) -> std::io::Result<Self> {
         let source = Source { reads, state };
         let index = Arc::new(Mutex::new(Index::new(budget)));
-        let stop = Arc::new(AtomicBool::new(false));
-        let mut indexer =
-            Self { index: index.clone(), stop: stop.clone(), thread: None, inline: None };
+        let (moved, stop) = (Arc::new(Condvar::new()), Arc::new(AtomicBool::new(false)));
+        let mut indexer = Self {
+            index: index.clone(),
+            moved: moved.clone(),
+            stop: stop.clone(),
+            thread: None,
+            inline: None,
+        };
         if budget == 0 {
             if let Ok(mut index) = index.lock() {
                 index.stopped = Some("off".into());
@@ -537,10 +552,11 @@ impl Indexer {
         }
         let build = move || {
             while !stop.load(Ordering::Acquire) {
-                if let Err(error) = catch_up(&source, &index) {
+                if let Err(error) = catch_up(&source, &index, &moved) {
                     if let Ok(mut index) = index.lock() {
                         index.stopped = Some(error);
                     }
+                    moved.notify_all();
                     return;
                 }
                 if index.lock().map_or(true, |index| index.stopped.is_some()) {
@@ -563,11 +579,34 @@ impl Indexer {
     /// record through the index.
     pub(crate) fn current<T>(&self, f: impl FnOnce(&Index) -> T) -> Option<T> {
         if let Some(source) = &self.inline {
-            if let Err(error) = catch_up(source, &self.index) {
+            if let Err(error) = catch_up(source, &self.index, &self.moved) {
                 self.index.lock().ok()?.stopped = Some(error);
             }
         }
         self.with(f)
+    }
+
+    /// Like [`Indexer::current`], but first waits up to `wait` for the watermark to reach
+    /// `lsn`. It stops waiting early once indexing stops. Then `f` sees the index as it is.
+    pub(crate) fn current_at<T>(
+        &self,
+        lsn: u64,
+        wait: Duration,
+        f: impl FnOnce(&Index) -> T,
+    ) -> Option<T> {
+        let Some(thread) = &self.thread else { return self.current(f) };
+        let deadline = Instant::now().checked_add(wait);
+        let mut index = self.index.lock().ok()?;
+        while index.lsn < lsn && index.stopped.is_none() {
+            let left = deadline.map_or(wait, |end| end.saturating_duration_since(Instant::now()));
+            if left.is_zero() {
+                break;
+            }
+            // The builder may be idle. Each wake re-arms it, so it never sleeps out `IDLE`.
+            thread.thread().unpark();
+            index = self.moved.wait_timeout(index, left).ok()?.0;
+        }
+        Some(f(&index))
     }
 }
 

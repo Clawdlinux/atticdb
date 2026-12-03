@@ -603,6 +603,8 @@ pub struct Engine {
     vectors: Option<crate::vector_index::VectorIndexer>,
     /// See [`EngineOptions::search_walk_first`].
     walk_first: u64,
+    /// See [`EngineOptions::search_index_wait`].
+    index_wait: std::time::Duration,
     /// Decoded recent turns for `window`, checked on every hit.
     hot: crate::hot_cache::HotCache,
     worker: Worker,
@@ -848,6 +850,7 @@ impl Engine {
             #[cfg(feature = "semantic")]
             vectors,
             walk_first: opts.search_walk_first,
+            index_wait: opts.search_index_wait,
             hot: crate::hot_cache::HotCache::new(opts.hot_cache_bytes),
             worker,
             tape,
@@ -1785,7 +1788,8 @@ impl Engine {
     /// Visits at most `query.visits` records; `next` resumes below them.
     ///
     /// In relevance order, a hit needs only 1 query word. Hits are ranked by summed IDF in 1
-    /// page of at most `query.limit`, with no `next`.
+    /// page of at most `query.limit`, with no `next`. It first waits up to
+    /// [`EngineOptions::search_index_wait`] for the word index to cover the snapshot.
     pub fn search(&self, tenant: &str, query: SearchQuery) -> Result<SearchPage> {
         self.search_in(tenant, query, &Everything)
     }
@@ -1924,11 +1928,12 @@ impl Engine {
         drop(state);
         let top = query.before.map_or(snapshot, |before| before.saturating_sub(1).min(snapshot));
         // `df` counts every indexed LSN `view` sees, so `before` and the walk don't change a
-        // word's weight.
+        // word's weight. The index first gets a short wait to reach the snapshot. Else a search
+        // right after a write would weigh words by the part of the store indexed so far.
         let all = view.all();
         let (watermark, n, mut postings, seen) = self
             .indexer
-            .current(|index| {
+            .current_at(snapshot, self.index_wait, |index| {
                 let seen = (!all).then(|| index.seen(id, view));
                 let pairs = words.iter().zip(&stems);
                 let lists: Vec<Vec<u64>> = pairs
