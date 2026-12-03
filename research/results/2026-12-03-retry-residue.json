@@ -1,0 +1,3291 @@
+{
+ "meta": {
+  "runs": 9,
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "python": "3.14.6",
+  "atticdb": "atticdb 0.1.0+dev",
+  "atticdb_sha256": "11ecb33719178ba62fbd0b8e23bf6a4bef1845a933df82b812718f6947fd65cd",
+  "atticdb_commit": "17288ee471f4ecd70cc280594e6dba1b2c18d6cd",
+  "sqlite": "3.54.1",
+  "secure_delete": 0,
+  "journal_mode": "delete (default, file database)",
+  "reference": "@modelcontextprotocol/server-memory@2.0.0",
+  "node": "v22.23.4",
+  "mem0": {
+   "mem0ai": "2.2.1",
+   "qdrant-client": "1.20.0",
+   "ollama": "0.6.3"
+  },
+  "ollama": "0.17.0",
+  "embedder": {
+   "nomic-embed-text:v1.5": "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f"
+  }
+ },
+ "rows": [
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "memory_append with op_id",
+   "run": 0,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "memory_append without op_id",
+   "run": 0,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "fact_set with op_id",
+   "run": 0,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": 1,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "fact_set without op_id",
+   "run": 0,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": 2,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "reference",
+   "cell": "add_observations",
+   "run": 0,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 1
+  },
+  {
+   "eval": "retry",
+   "system": "reference",
+   "cell": "create_entities",
+   "run": 0,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "sqlite",
+   "cell": "INSERT",
+   "run": 0,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "sqlite",
+   "cell": "INSERT, UNIQUE op_id",
+   "run": 0,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "mem0",
+   "cell": "add, infer=False",
+   "run": 0,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": 2,
+   "deliberate": 2
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 0,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "short_b": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "long": []
+   },
+   "inflated": {
+    "long": [
+     "zh/data/seg-0000000000000001.zdb"
+    ]
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 0,
+   "step": "forget",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "short_b": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "long": []
+   },
+   "inflated": {
+    "long": [
+     "zh/data/seg-0000000000000001.zdb"
+    ]
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 0,
+   "step": "purge",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "reference",
+   "run": 0,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "memory.jsonl"
+    ],
+    "short_b": [
+     "memory.jsonl"
+    ],
+    "long": [
+     "memory.jsonl"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "reference",
+   "run": 0,
+   "step": "delete",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 0,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "notes.db"
+    ],
+    "short_b": [
+     "notes.db"
+    ],
+    "long": [
+     "notes.db"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 0,
+   "step": "DELETE",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [
+     "notes.db"
+    ],
+    "short_b": [
+     "notes.db"
+    ],
+    "long": [
+     "notes.db"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 0,
+   "step": "VACUUM",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "mem0",
+   "run": 0,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "short_b": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "long": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "mem0",
+   "run": 0,
+   "step": "delete",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "history_api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "short_b": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "long": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "memory_append with op_id",
+   "run": 1,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "memory_append without op_id",
+   "run": 1,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "fact_set with op_id",
+   "run": 1,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": 1,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "fact_set without op_id",
+   "run": 1,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": 2,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "reference",
+   "cell": "add_observations",
+   "run": 1,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 1
+  },
+  {
+   "eval": "retry",
+   "system": "reference",
+   "cell": "create_entities",
+   "run": 1,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "sqlite",
+   "cell": "INSERT",
+   "run": 1,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "sqlite",
+   "cell": "INSERT, UNIQUE op_id",
+   "run": 1,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "mem0",
+   "cell": "add, infer=False",
+   "run": 1,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": 2,
+   "deliberate": 2
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 1,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "short_b": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "long": []
+   },
+   "inflated": {
+    "long": [
+     "zh/data/seg-0000000000000001.zdb"
+    ]
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 1,
+   "step": "forget",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "short_b": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "long": []
+   },
+   "inflated": {
+    "long": [
+     "zh/data/seg-0000000000000001.zdb"
+    ]
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 1,
+   "step": "purge",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "reference",
+   "run": 1,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "memory.jsonl"
+    ],
+    "short_b": [
+     "memory.jsonl"
+    ],
+    "long": [
+     "memory.jsonl"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "reference",
+   "run": 1,
+   "step": "delete",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 1,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "notes.db"
+    ],
+    "short_b": [
+     "notes.db"
+    ],
+    "long": [
+     "notes.db"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 1,
+   "step": "DELETE",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [
+     "notes.db"
+    ],
+    "short_b": [
+     "notes.db"
+    ],
+    "long": [
+     "notes.db"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 1,
+   "step": "VACUUM",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "mem0",
+   "run": 1,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "short_b": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "long": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "mem0",
+   "run": 1,
+   "step": "delete",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "history_api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "short_b": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "long": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "memory_append with op_id",
+   "run": 2,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "memory_append without op_id",
+   "run": 2,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "fact_set with op_id",
+   "run": 2,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": 1,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "fact_set without op_id",
+   "run": 2,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": 2,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "reference",
+   "cell": "add_observations",
+   "run": 2,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 1
+  },
+  {
+   "eval": "retry",
+   "system": "reference",
+   "cell": "create_entities",
+   "run": 2,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "sqlite",
+   "cell": "INSERT",
+   "run": 2,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "sqlite",
+   "cell": "INSERT, UNIQUE op_id",
+   "run": 2,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "mem0",
+   "cell": "add, infer=False",
+   "run": 2,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": 2,
+   "deliberate": 2
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 2,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "short_b": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "long": []
+   },
+   "inflated": {
+    "long": [
+     "zh/data/seg-0000000000000001.zdb"
+    ]
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 2,
+   "step": "forget",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "short_b": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "long": []
+   },
+   "inflated": {
+    "long": [
+     "zh/data/seg-0000000000000001.zdb"
+    ]
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 2,
+   "step": "purge",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "reference",
+   "run": 2,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "memory.jsonl"
+    ],
+    "short_b": [
+     "memory.jsonl"
+    ],
+    "long": [
+     "memory.jsonl"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "reference",
+   "run": 2,
+   "step": "delete",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 2,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "notes.db"
+    ],
+    "short_b": [
+     "notes.db"
+    ],
+    "long": [
+     "notes.db"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 2,
+   "step": "DELETE",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [
+     "notes.db"
+    ],
+    "short_b": [
+     "notes.db"
+    ],
+    "long": [
+     "notes.db"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 2,
+   "step": "VACUUM",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "mem0",
+   "run": 2,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "short_b": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "long": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "mem0",
+   "run": 2,
+   "step": "delete",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "history_api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "short_b": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "long": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "memory_append with op_id",
+   "run": 3,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "memory_append without op_id",
+   "run": 3,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "fact_set with op_id",
+   "run": 3,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": 1,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "fact_set without op_id",
+   "run": 3,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": 2,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "reference",
+   "cell": "add_observations",
+   "run": 3,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 1
+  },
+  {
+   "eval": "retry",
+   "system": "reference",
+   "cell": "create_entities",
+   "run": 3,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "sqlite",
+   "cell": "INSERT",
+   "run": 3,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "sqlite",
+   "cell": "INSERT, UNIQUE op_id",
+   "run": 3,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "mem0",
+   "cell": "add, infer=False",
+   "run": 3,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": 2,
+   "deliberate": 2
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 3,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "short_b": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "long": []
+   },
+   "inflated": {
+    "long": [
+     "zh/data/seg-0000000000000001.zdb"
+    ]
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 3,
+   "step": "forget",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "short_b": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "long": []
+   },
+   "inflated": {
+    "long": [
+     "zh/data/seg-0000000000000001.zdb"
+    ]
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 3,
+   "step": "purge",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "reference",
+   "run": 3,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "memory.jsonl"
+    ],
+    "short_b": [
+     "memory.jsonl"
+    ],
+    "long": [
+     "memory.jsonl"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "reference",
+   "run": 3,
+   "step": "delete",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 3,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "notes.db"
+    ],
+    "short_b": [
+     "notes.db"
+    ],
+    "long": [
+     "notes.db"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 3,
+   "step": "DELETE",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [
+     "notes.db"
+    ],
+    "short_b": [
+     "notes.db"
+    ],
+    "long": [
+     "notes.db"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 3,
+   "step": "VACUUM",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "mem0",
+   "run": 3,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "short_b": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "long": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "mem0",
+   "run": 3,
+   "step": "delete",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "history_api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "short_b": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "long": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "memory_append with op_id",
+   "run": 4,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "memory_append without op_id",
+   "run": 4,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "fact_set with op_id",
+   "run": 4,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": 1,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "fact_set without op_id",
+   "run": 4,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": 2,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "reference",
+   "cell": "add_observations",
+   "run": 4,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 1
+  },
+  {
+   "eval": "retry",
+   "system": "reference",
+   "cell": "create_entities",
+   "run": 4,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "sqlite",
+   "cell": "INSERT",
+   "run": 4,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "sqlite",
+   "cell": "INSERT, UNIQUE op_id",
+   "run": 4,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "mem0",
+   "cell": "add, infer=False",
+   "run": 4,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": 2,
+   "deliberate": 2
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 4,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "short_b": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "long": []
+   },
+   "inflated": {
+    "long": [
+     "zh/data/seg-0000000000000001.zdb"
+    ]
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 4,
+   "step": "forget",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "short_b": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "long": []
+   },
+   "inflated": {
+    "long": [
+     "zh/data/seg-0000000000000001.zdb"
+    ]
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 4,
+   "step": "purge",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "reference",
+   "run": 4,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "memory.jsonl"
+    ],
+    "short_b": [
+     "memory.jsonl"
+    ],
+    "long": [
+     "memory.jsonl"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "reference",
+   "run": 4,
+   "step": "delete",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 4,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "notes.db"
+    ],
+    "short_b": [
+     "notes.db"
+    ],
+    "long": [
+     "notes.db"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 4,
+   "step": "DELETE",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [
+     "notes.db"
+    ],
+    "short_b": [
+     "notes.db"
+    ],
+    "long": [
+     "notes.db"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 4,
+   "step": "VACUUM",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "mem0",
+   "run": 4,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "short_b": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "long": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "mem0",
+   "run": 4,
+   "step": "delete",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "history_api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "short_b": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "long": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "memory_append with op_id",
+   "run": 5,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "memory_append without op_id",
+   "run": 5,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "fact_set with op_id",
+   "run": 5,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": 1,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "fact_set without op_id",
+   "run": 5,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": 2,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "reference",
+   "cell": "add_observations",
+   "run": 5,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 1
+  },
+  {
+   "eval": "retry",
+   "system": "reference",
+   "cell": "create_entities",
+   "run": 5,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "sqlite",
+   "cell": "INSERT",
+   "run": 5,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "sqlite",
+   "cell": "INSERT, UNIQUE op_id",
+   "run": 5,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "mem0",
+   "cell": "add, infer=False",
+   "run": 5,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": 2,
+   "deliberate": 2
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 5,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "short_b": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "long": []
+   },
+   "inflated": {
+    "long": [
+     "zh/data/seg-0000000000000001.zdb"
+    ]
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 5,
+   "step": "forget",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "short_b": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "long": []
+   },
+   "inflated": {
+    "long": [
+     "zh/data/seg-0000000000000001.zdb"
+    ]
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 5,
+   "step": "purge",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "reference",
+   "run": 5,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "memory.jsonl"
+    ],
+    "short_b": [
+     "memory.jsonl"
+    ],
+    "long": [
+     "memory.jsonl"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "reference",
+   "run": 5,
+   "step": "delete",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 5,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "notes.db"
+    ],
+    "short_b": [
+     "notes.db"
+    ],
+    "long": [
+     "notes.db"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 5,
+   "step": "DELETE",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [
+     "notes.db"
+    ],
+    "short_b": [
+     "notes.db"
+    ],
+    "long": [
+     "notes.db"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 5,
+   "step": "VACUUM",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "mem0",
+   "run": 5,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "short_b": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "long": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "mem0",
+   "run": 5,
+   "step": "delete",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "history_api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "short_b": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "long": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "memory_append with op_id",
+   "run": 6,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "memory_append without op_id",
+   "run": 6,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "fact_set with op_id",
+   "run": 6,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": 1,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "fact_set without op_id",
+   "run": 6,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": 2,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "reference",
+   "cell": "add_observations",
+   "run": 6,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 1
+  },
+  {
+   "eval": "retry",
+   "system": "reference",
+   "cell": "create_entities",
+   "run": 6,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "sqlite",
+   "cell": "INSERT",
+   "run": 6,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "sqlite",
+   "cell": "INSERT, UNIQUE op_id",
+   "run": 6,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "mem0",
+   "cell": "add, infer=False",
+   "run": 6,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": 2,
+   "deliberate": 2
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 6,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "short_b": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "long": []
+   },
+   "inflated": {
+    "long": [
+     "zh/data/seg-0000000000000001.zdb"
+    ]
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 6,
+   "step": "forget",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "short_b": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "long": []
+   },
+   "inflated": {
+    "long": [
+     "zh/data/seg-0000000000000001.zdb"
+    ]
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 6,
+   "step": "purge",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "reference",
+   "run": 6,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "memory.jsonl"
+    ],
+    "short_b": [
+     "memory.jsonl"
+    ],
+    "long": [
+     "memory.jsonl"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "reference",
+   "run": 6,
+   "step": "delete",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 6,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "notes.db"
+    ],
+    "short_b": [
+     "notes.db"
+    ],
+    "long": [
+     "notes.db"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 6,
+   "step": "DELETE",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [
+     "notes.db"
+    ],
+    "short_b": [
+     "notes.db"
+    ],
+    "long": [
+     "notes.db"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 6,
+   "step": "VACUUM",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "mem0",
+   "run": 6,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "short_b": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "long": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "mem0",
+   "run": 6,
+   "step": "delete",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "history_api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "short_b": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "long": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "memory_append with op_id",
+   "run": 7,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "memory_append without op_id",
+   "run": 7,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "fact_set with op_id",
+   "run": 7,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": 1,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "fact_set without op_id",
+   "run": 7,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": 2,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "reference",
+   "cell": "add_observations",
+   "run": 7,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 1
+  },
+  {
+   "eval": "retry",
+   "system": "reference",
+   "cell": "create_entities",
+   "run": 7,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "sqlite",
+   "cell": "INSERT",
+   "run": 7,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "sqlite",
+   "cell": "INSERT, UNIQUE op_id",
+   "run": 7,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "mem0",
+   "cell": "add, infer=False",
+   "run": 7,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": 2,
+   "deliberate": 2
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 7,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "short_b": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "long": []
+   },
+   "inflated": {
+    "long": [
+     "zh/data/seg-0000000000000001.zdb"
+    ]
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 7,
+   "step": "forget",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "short_b": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "long": []
+   },
+   "inflated": {
+    "long": [
+     "zh/data/seg-0000000000000001.zdb"
+    ]
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 7,
+   "step": "purge",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "reference",
+   "run": 7,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "memory.jsonl"
+    ],
+    "short_b": [
+     "memory.jsonl"
+    ],
+    "long": [
+     "memory.jsonl"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "reference",
+   "run": 7,
+   "step": "delete",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 7,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "notes.db"
+    ],
+    "short_b": [
+     "notes.db"
+    ],
+    "long": [
+     "notes.db"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 7,
+   "step": "DELETE",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [
+     "notes.db"
+    ],
+    "short_b": [
+     "notes.db"
+    ],
+    "long": [
+     "notes.db"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 7,
+   "step": "VACUUM",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "mem0",
+   "run": 7,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "short_b": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "long": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "mem0",
+   "run": 7,
+   "step": "delete",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "history_api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "short_b": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "long": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "memory_append with op_id",
+   "run": 8,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "memory_append without op_id",
+   "run": 8,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "fact_set with op_id",
+   "run": 8,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": 1,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "atticdb",
+   "cell": "fact_set without op_id",
+   "run": 8,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": 2,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "reference",
+   "cell": "add_observations",
+   "run": 8,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 1
+  },
+  {
+   "eval": "retry",
+   "system": "reference",
+   "cell": "create_entities",
+   "run": 8,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": null
+  },
+  {
+   "eval": "retry",
+   "system": "sqlite",
+   "cell": "INSERT",
+   "run": 8,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "sqlite",
+   "cell": "INSERT, UNIQUE op_id",
+   "run": 8,
+   "stored": 1,
+   "said_duplicate": true,
+   "history": null,
+   "deliberate": 2
+  },
+  {
+   "eval": "retry",
+   "system": "mem0",
+   "cell": "add, infer=False",
+   "run": 8,
+   "stored": 2,
+   "said_duplicate": false,
+   "history": 2,
+   "deliberate": 2
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 8,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "short_b": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "long": []
+   },
+   "inflated": {
+    "long": [
+     "zh/data/seg-0000000000000001.zdb"
+    ]
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 8,
+   "step": "forget",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "short_b": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "long": []
+   },
+   "inflated": {
+    "long": [
+     "zh/data/seg-0000000000000001.zdb"
+    ]
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "atticdb",
+   "run": 8,
+   "step": "purge",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "reference",
+   "run": 8,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "memory.jsonl"
+    ],
+    "short_b": [
+     "memory.jsonl"
+    ],
+    "long": [
+     "memory.jsonl"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "reference",
+   "run": 8,
+   "step": "delete",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 8,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "notes.db"
+    ],
+    "short_b": [
+     "notes.db"
+    ],
+    "long": [
+     "notes.db"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 8,
+   "step": "DELETE",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [
+     "notes.db"
+    ],
+    "short_b": [
+     "notes.db"
+    ],
+    "long": [
+     "notes.db"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "sqlite",
+   "run": 8,
+   "step": "VACUUM",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "disk": {
+    "short_a": [],
+    "short_b": [],
+    "long": []
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "mem0",
+   "run": 8,
+   "step": "written",
+   "api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "short_b": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "long": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  },
+  {
+   "eval": "residue",
+   "system": "mem0",
+   "run": 8,
+   "step": "delete",
+   "api": {
+    "short_a": false,
+    "short_b": false,
+    "long": false
+   },
+   "history_api": {
+    "short_a": true,
+    "short_b": true,
+    "long": true
+   },
+   "disk": {
+    "short_a": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "short_b": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "long": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ]
+   },
+   "inflated": {
+    "long": []
+   }
+  }
+ ],
+ "summary": {
+  "retry": [
+   {
+    "system": "atticdb",
+    "cell": "memory_append with op_id",
+    "one_copy": "9/9",
+    "copies": [
+     1
+    ],
+    "said_duplicate": "9/9",
+    "history_one": "-",
+    "deliberate_two": "9/9"
+   },
+   {
+    "system": "atticdb",
+    "cell": "memory_append without op_id",
+    "one_copy": "0/9",
+    "copies": [
+     2
+    ],
+    "said_duplicate": "0/9",
+    "history_one": "-",
+    "deliberate_two": "9/9"
+   },
+   {
+    "system": "atticdb",
+    "cell": "fact_set with op_id",
+    "one_copy": "9/9",
+    "copies": [
+     1
+    ],
+    "said_duplicate": "9/9",
+    "history_one": "9/9",
+    "deliberate_two": "-"
+   },
+   {
+    "system": "atticdb",
+    "cell": "fact_set without op_id",
+    "one_copy": "0/9",
+    "copies": [
+     2
+    ],
+    "said_duplicate": "0/9",
+    "history_one": "0/9",
+    "deliberate_two": "-"
+   },
+   {
+    "system": "reference",
+    "cell": "add_observations",
+    "one_copy": "9/9",
+    "copies": [
+     1
+    ],
+    "said_duplicate": "9/9",
+    "history_one": "-",
+    "deliberate_two": "0/9"
+   },
+   {
+    "system": "reference",
+    "cell": "create_entities",
+    "one_copy": "9/9",
+    "copies": [
+     1
+    ],
+    "said_duplicate": "9/9",
+    "history_one": "-",
+    "deliberate_two": "-"
+   },
+   {
+    "system": "sqlite",
+    "cell": "INSERT",
+    "one_copy": "0/9",
+    "copies": [
+     2
+    ],
+    "said_duplicate": "0/9",
+    "history_one": "-",
+    "deliberate_two": "9/9"
+   },
+   {
+    "system": "sqlite",
+    "cell": "INSERT, UNIQUE op_id",
+    "one_copy": "9/9",
+    "copies": [
+     1
+    ],
+    "said_duplicate": "9/9",
+    "history_one": "-",
+    "deliberate_two": "9/9"
+   },
+   {
+    "system": "mem0",
+    "cell": "add, infer=False",
+    "one_copy": "0/9",
+    "copies": [
+     2
+    ],
+    "said_duplicate": "0/9",
+    "history_one": "0/9",
+    "deliberate_two": "9/9"
+   }
+  ],
+  "residue": [
+   {
+    "system": "atticdb",
+    "step": "written",
+    "short_api": "9/9",
+    "short_disk": "9/9",
+    "short_files": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "long_api": "9/9",
+    "long_raw": "0/9",
+    "long_inflated": "9/9",
+    "long_disk": "9/9",
+    "long_files": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "any_disk": "9/9"
+   },
+   {
+    "system": "atticdb",
+    "step": "forget",
+    "short_api": "0/9",
+    "short_disk": "9/9",
+    "short_files": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "long_api": "0/9",
+    "long_raw": "0/9",
+    "long_inflated": "9/9",
+    "long_disk": "9/9",
+    "long_files": [
+     "zh/data/seg-0000000000000001.zdb"
+    ],
+    "any_disk": "9/9"
+   },
+   {
+    "system": "atticdb",
+    "step": "purge",
+    "short_api": "0/9",
+    "short_disk": "0/9",
+    "short_files": [],
+    "long_api": "0/9",
+    "long_raw": "0/9",
+    "long_inflated": "0/9",
+    "long_disk": "0/9",
+    "long_files": [],
+    "any_disk": "0/9"
+   },
+   {
+    "system": "reference",
+    "step": "written",
+    "short_api": "9/9",
+    "short_disk": "9/9",
+    "short_files": [
+     "memory.jsonl"
+    ],
+    "long_api": "9/9",
+    "long_raw": "9/9",
+    "long_inflated": "0/9",
+    "long_disk": "9/9",
+    "long_files": [
+     "memory.jsonl"
+    ],
+    "any_disk": "9/9"
+   },
+   {
+    "system": "reference",
+    "step": "delete",
+    "short_api": "0/9",
+    "short_disk": "0/9",
+    "short_files": [],
+    "long_api": "0/9",
+    "long_raw": "0/9",
+    "long_inflated": "0/9",
+    "long_disk": "0/9",
+    "long_files": [],
+    "any_disk": "0/9"
+   },
+   {
+    "system": "sqlite",
+    "step": "written",
+    "short_api": "9/9",
+    "short_disk": "9/9",
+    "short_files": [
+     "notes.db"
+    ],
+    "long_api": "9/9",
+    "long_raw": "9/9",
+    "long_inflated": "0/9",
+    "long_disk": "9/9",
+    "long_files": [
+     "notes.db"
+    ],
+    "any_disk": "9/9"
+   },
+   {
+    "system": "sqlite",
+    "step": "DELETE",
+    "short_api": "0/9",
+    "short_disk": "9/9",
+    "short_files": [
+     "notes.db"
+    ],
+    "long_api": "0/9",
+    "long_raw": "9/9",
+    "long_inflated": "0/9",
+    "long_disk": "9/9",
+    "long_files": [
+     "notes.db"
+    ],
+    "any_disk": "9/9"
+   },
+   {
+    "system": "sqlite",
+    "step": "VACUUM",
+    "short_api": "0/9",
+    "short_disk": "0/9",
+    "short_files": [],
+    "long_api": "0/9",
+    "long_raw": "0/9",
+    "long_inflated": "0/9",
+    "long_disk": "0/9",
+    "long_files": [],
+    "any_disk": "0/9"
+   },
+   {
+    "system": "mem0",
+    "step": "written",
+    "short_api": "9/9",
+    "short_disk": "9/9",
+    "short_files": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "long_api": "9/9",
+    "long_raw": "9/9",
+    "long_inflated": "0/9",
+    "long_disk": "9/9",
+    "long_files": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "any_disk": "9/9"
+   },
+   {
+    "system": "mem0",
+    "step": "delete",
+    "short_api": "0/9",
+    "short_disk": "9/9",
+    "short_files": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "long_api": "0/9",
+    "long_raw": "9/9",
+    "long_inflated": "0/9",
+    "long_disk": "9/9",
+    "long_files": [
+     "history.db",
+     "qdrant/collection/mem0/storage.sqlite"
+    ],
+    "any_disk": "9/9",
+    "history_api": "9/9"
+   }
+  ]
+ }
+}

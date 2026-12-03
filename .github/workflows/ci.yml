@@ -72,6 +72,8 @@ jobs:
       - run: python3 -m pytest research/longmemeval/test_run.py
       # Stub agents only, never a real model. The end-to-end test runs the binary built above.
       - run: ATTICDB_BIN=target/release/atticdb python3 -m pytest research/setup_eval/tests research/handoff_eval/tests
+      # Retry and delete residue: SQLite and AtticDB only. The reference server and Mem0 tests skip.
+      - run: ATTICDB_BIN=target/release/atticdb python3 -m pytest research/test_retry_residue_eval.py
       # install.sh against fake releases on 127.0.0.1. The correction demo and interactive setup on a pty run
       # the binary built above.
       # Neither touches the real HOME.
