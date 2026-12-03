@@ -16,6 +16,7 @@ SOURCES = {
     "readme": "README.md",
     "pilot": "research/handoff_eval/results/2026-11-04-pilot.md",
     "codex": "research/handoff_eval/results/2026-11-29-codex.md",
+    "longmemeval": "research/longmemeval/results/2026-12-03-hybrid.md",
 }
 ATTIC, ATTIC_DARK, OTHER, MUTED = "#e4572e", "#a33a1a", "#5b6c8f", "#8aa1c7"
 SQLITE = "#76b041"
@@ -151,6 +152,26 @@ def retrieval():
     return svg(1090, 465, title, desc, body)
 
 
+def longmemeval():
+    rows = {r[0]: r for r in table(text("longmemeval"), "Arm")}
+    arms = [("AtticDB, turn-aligned, settled index", "AtticDB words, settled index", ATTIC),
+            ("AtticDB, turn-aligned hybrid", "AtticDB hybrid (opt-in)", ATTIC_DARK),
+            ("SQLite FTS5, turn-aligned", "SQLite FTS5 BM25", SQLITE)]
+    groups = [(f"{sample} sample\n60 questions", [(pct(rows[a][c]), rows[a][c].rstrip("%")) for a, _, _ in arms])
+              for c, sample in ((1, "Development"), (2, "Confirmation"))]
+    body = bars(60, 95, 520, 220, "Packed evidence recall at 2,048 tokens", groups, [c for _, _, c in arms])
+    body += legend(60, 370, [(label, color) for _, label, color in arms])
+    body += [
+        note(30, 400, "Loss: SQLite is 1.2 points above hybrid on confirmation. Hybrid is 0.9 above on development."),
+        note(30, 418, "Same turn-aligned chunks and budget. Not answer accuracy. 120 questions, 3 question types."),
+        note(30, 440, f"Source: {SOURCES['longmemeval']}", 11),
+    ]
+    title = "LongMemEval-S evidence recall: AtticDB hybrid vs SQLite FTS5"
+    desc = "Grouped bars. " + "; ".join(
+        f"{label}: development {rows[a][1]}, confirmation {rows[a][2]}" for a, label, _ in arms)
+    return svg(680, 455, title, desc, body)
+
+
 def handoff():
     rows = table(text("readme"), "Writer to reader")
     groups = []
@@ -249,7 +270,7 @@ def retry_residue():
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     for name, draw in (("retrieval", retrieval), ("handoff", handoff), ("corrections", corrections),
-                       ("retry_residue", retry_residue)):
+                       ("retry_residue", retry_residue), ("longmemeval", longmemeval)):
         (OUT / f"{name}.svg").write_text(draw())
 
 

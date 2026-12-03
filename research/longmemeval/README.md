@@ -50,28 +50,48 @@ On the 4 answerable pilot questions, AtticDB's top 20 covered 10 of 11 labeled t
 Only 2 of those turns made it into the 2,048-token context.
 The fixed chunks could split a turn, so finding 1 chunk did not always recover the whole turn.
 
-The [retrieval study](retrieval.py) compares fixed chunks, turn-aligned chunks, and a BM25 rerank.
+The [retrieval study](retrieval.py) compares fixed chunks, turn-aligned chunks, a BM25 rerank and hybrid search.
 It uses 2 disjoint samples of 60 questions and excludes the initial QA pilot.
 Reranking uses the first 100 AtticDB hits. Every arm packs at most 20 hits into the same context budget.
+Hybrid fuses word ranking with the local `potion-base-8M` model. It needs `--semantic-model`.
 Recall counts a labeled turn only when every chunk containing that turn fits.
 The labels never enter the index or the reranker.
 
 | Arm | Development recall | Confirmation recall |
 |---|---:|---:|
 | AtticDB, fixed chunks | 60.1% | 68.7% |
-| AtticDB, turn-aligned chunks | 63.3% | 71.6% |
-| AtticDB, turn-aligned chunks + rerank | 72.1% | 77.4% |
+| AtticDB, turn-aligned chunks | 63.3% | 67.4% |
+| AtticDB, turn-aligned chunks + rerank | 73.0% | 77.0% |
+| AtticDB, turn-aligned chunks, settled index | 65.0% | 72.7% |
+| AtticDB, turn-aligned chunks, settled index + rerank | 72.5% | 77.4% |
+| AtticDB, turn-aligned chunks, hybrid | 76.3% | 78.0% |
+| AtticDB, turn-aligned chunks, hybrid + rerank | 74.1% | 77.3% |
 | SQLite FTS5, turn-aligned chunks | 75.4% | 79.2% |
 
 These are packed evidence scores, not answer accuracy. The rerank runs only in the research harness.
-To reproduce, use the dataset, tokenizer and binary from the QA run:
+All rows come from 1 run of 1 build. See the [2026-12-03 results](results/2026-12-03-hybrid.md).
+
+Hybrid search (opt-in, `--features semantic`) about ties SQLite. It is 0.9 points above on development and 1.2 below on confirmation.
+SQLite still has the best confirmation score. Before packing, hybrid's top 20 holds the most evidence of any arm.
+The BM25 rerank doesn't help hybrid.
+
+AtticDB's word index builds in the background. The plain AtticDB rows search right after ingest, so they move between runs.
+Over 4 runs, turn-aligned confirmation read 67.4% to 69.1%. The earlier table said 71.6%, from an older binary.
+The settled-index rows wait for the index first, as hybrid must. They don't move.
+
+To reproduce, use the dataset and tokenizer from the QA run.
+Build with `cargo build --release --locked -p atticdb --features semantic` and run `atticdb model fetch` once.
+Leave out `--semantic-model` to run only the first 3 AtticDB rows and SQLite.
 
 ```sh
 TMPDIR=/tmp python -m research.longmemeval.retrieval \
   --atticdb target/release/atticdb \
   --dataset /path/to/longmemeval_s_cleaned.json \
-  --tokenizer /path/to/tokenizer.json
+  --tokenizer /path/to/tokenizer.json \
+  --semantic-model /path/to/potion-base-8M
 ```
+
+![LongMemEval packed evidence recall for AtticDB settled, AtticDB hybrid and SQLite FTS5 on the development and confirmation samples.](../../docs/charts/longmemeval.svg)
 
 [dataset]: https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/98d7416c24c778c2fee6e6f3006e7a073259d48f/longmemeval_s_cleaned.json
 [tokenizer]: https://huggingface.co/Qwen/Qwen2.5-3B-Instruct/resolve/aa8e72537993ba99e69dfaafa59ed015b17504d1/tokenizer.json

@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="455" viewBox="0 0 680 455" role="img" aria-labelledby="t d" font-family="Helvetica, Arial, sans-serif" fill="#222">
+<title id="t">LongMemEval-S evidence recall: AtticDB hybrid vs SQLite FTS5</title>
+<desc id="d">Grouped bars. AtticDB words, settled index: development 65.0%, confirmation 72.7%; AtticDB hybrid (opt-in): development 76.3%, confirmation 78.0%; SQLite FTS5 BM25: development 75.4%, confirmation 79.2%</desc>
+<rect width="680" height="455" fill="white"/>
+<text x="30" y="30" font-size="17" font-weight="700">LongMemEval-S evidence recall: AtticDB hybrid vs SQLite FTS5</text>
+<text x="60" y="65" font-size="14" font-weight="600">Packed evidence recall at 2,048 tokens</text>
+<line x1="60" y1="315.0" x2="580" y2="315.0" stroke="#e3e3e3"/>
+<text x="54" y="319.0" font-size="10" fill="#444" text-anchor="end">0%</text>
+<line x1="60" y1="260.0" x2="580" y2="260.0" stroke="#e3e3e3"/>
+<text x="54" y="264.0" font-size="10" fill="#444" text-anchor="end">25%</text>
+<line x1="60" y1="205.0" x2="580" y2="205.0" stroke="#e3e3e3"/>
+<text x="54" y="209.0" font-size="10" fill="#444" text-anchor="end">50%</text>
+<line x1="60" y1="150.0" x2="580" y2="150.0" stroke="#e3e3e3"/>
+<text x="54" y="154.0" font-size="10" fill="#444" text-anchor="end">75%</text>
+<line x1="60" y1="95.0" x2="580" y2="95.0" stroke="#e3e3e3"/>
+<text x="54" y="99.0" font-size="10" fill="#444" text-anchor="end">100%</text>
+<line x1="60" y1="315" x2="580" y2="315" stroke="#999"/>
+<text x="190.0" y="331" font-size="11" text-anchor="middle">Development sample</text>
+<text x="190.0" y="344" font-size="11" text-anchor="middle">60 questions</text>
+<rect x="86.0" y="172.0" width="62.4" height="143.0" fill="#e4572e"/>
+<text x="117.2" y="168.0" font-size="11" text-anchor="middle">65.0</text>
+<rect x="155.3" y="147.1" width="62.4" height="167.9" fill="#a33a1a"/>
+<text x="186.5" y="143.1" font-size="11" text-anchor="middle">76.3</text>
+<rect x="224.7" y="149.1" width="62.4" height="165.9" fill="#76b041"/>
+<text x="255.9" y="145.1" font-size="11" text-anchor="middle">75.4</text>
+<text x="450.0" y="331" font-size="11" text-anchor="middle">Confirmation sample</text>
+<text x="450.0" y="344" font-size="11" text-anchor="middle">60 questions</text>
+<rect x="346.0" y="155.1" width="62.4" height="159.9" fill="#e4572e"/>
+<text x="377.2" y="151.1" font-size="11" text-anchor="middle">72.7</text>
+<rect x="415.3" y="143.4" width="62.4" height="171.6" fill="#a33a1a"/>
+<text x="446.5" y="139.4" font-size="11" text-anchor="middle">78.0</text>
+<rect x="484.7" y="140.8" width="62.4" height="174.2" fill="#76b041"/>
+<text x="515.9" y="136.8" font-size="11" text-anchor="middle">79.2</text>
+<rect x="60" y="359" width="12" height="12" fill="#e4572e"/>
+<text x="77" y="370" font-size="12">AtticDB words, settled index</text>
+<rect x="280" y="359" width="12" height="12" fill="#a33a1a"/>
+<text x="297" y="370" font-size="12">AtticDB hybrid (opt-in)</text>
+<rect x="465" y="359" width="12" height="12" fill="#76b041"/>
+<text x="482" y="370" font-size="12">SQLite FTS5 BM25</text>
+<text x="30" y="400" font-size="12" fill="#444">Loss: SQLite is 1.2 points above hybrid on confirmation. Hybrid is 0.9 above on development.</text>
+<text x="30" y="418" font-size="12" fill="#444">Same turn-aligned chunks and budget. Not answer accuracy. 120 questions, 3 question types.</text>
+<text x="30" y="440" font-size="11" fill="#444">Source: research/longmemeval/results/2026-12-03-hybrid.md</text>
+</svg>
