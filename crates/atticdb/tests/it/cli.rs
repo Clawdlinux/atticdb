@@ -191,14 +191,9 @@ fn verify_and_dump_open_any_stored_segment_size() {
     let turn = NewTurn { role: Role::User, content: b"hi".to_vec(), meta: b"{}".to_vec() };
     engine.append(&scope, vec![turn], None).unwrap();
     drop(engine);
-    let data = data.to_str().unwrap();
     for (verb, line) in [("verify", "health=ok"), ("dump", "lsn=1 ")] {
-        let mut command = bare();
-        command.args([verb, "--data-dir", data]).current_dir(&dir.0).env("HOME", dir.0.join("h"));
-        let out = command.stdin(Stdio::null()).output().unwrap();
-        let (stdout, stderr) =
-            (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        assert_eq!(out.status.code(), Some(0), "{verb}: {stdout}{stderr}");
+        let (code, stdout, stderr) = reopen(|| run(&dir, verb, &data, &[]), locked_by_us);
+        assert_eq!(code, Some(0), "{verb}: {stdout}{stderr}");
         assert!(stdout.lines().any(|got| got.starts_with(line)), "{verb}: {stdout}");
     }
 }
@@ -241,15 +236,19 @@ fn a_forget_leaves_the_bytes_and_purge_erases_them_from_every_file() {
     engine.fact_put("a", new, Some("kf"), None).unwrap();
     engine.checkpoint().unwrap();
     drop(engine);
-    let engine = Engine::open(&data, options(CompressionMode::On)).unwrap();
+    let engine = open_engine(&data, &options(CompressionMode::On));
     let deflated =
         engine.append(&scope, vec![said(format!("{compressed}{}", "z".repeat(1000)))], None);
     let deflated = deflated.unwrap();
     drop(engine);
     // Read back as stored: the deflate stream's tail, and the keyed turn's retry digest.
-    let (io, clock) = (Arc::new(atticdb_tape::StdIo::new()), Arc::new(atticdb_tape::SystemClock));
-    let opts = atticdb_tape::TapeOptions::default();
-    let (tape, _) = atticdb_tape::Tape::open(io, clock, &data, opts).unwrap();
+    let open = || {
+        let (io, clock) =
+            (Arc::new(atticdb_tape::StdIo::new()), Arc::new(atticdb_tape::SystemClock));
+        atticdb_tape::Tape::open(io, clock, &data, atticdb_tape::TapeOptions::default())
+    };
+    let ours = |opened: &atticdb_tape::Result<_>| opened.as_ref().is_err_and(tape_locked_by_us);
+    let (tape, _) = reopen(open, ours).unwrap();
     let stored = tape.read(deflated.first_lsn).unwrap().unwrap().payload;
     assert!(!stored.windows(32).any(|w| w == compressed.as_bytes()), "the turn is deflated");
     let stream = stored[stored.len() - 24..].to_vec();
@@ -287,7 +286,7 @@ fn a_forget_leaves_the_bytes_and_purge_erases_them_from_every_file() {
     let every: Vec<&str> = needles.iter().map(|(name, _)| *name).collect();
     assert_eq!(found("written"), every);
 
-    let engine = Engine::open(&data, options(CompressionMode::On)).unwrap();
+    let engine = open_engine(&data, &options(CompressionMode::On));
     let session = Selector::Session { agent: "a".into(), session: "s".into() };
     engine.forget("a", session, None, None).unwrap();
     engine.forget("a", Selector::FactKey("f/secret".into()), None, None).unwrap();
@@ -315,15 +314,102 @@ fn a_forget_leaves_the_bytes_and_purge_erases_them_from_every_file() {
     assert!(window.iter().all(|turn| turn.redacted && turn.purged), "{window:?}");
 }
 
+/// A reopen right after `drop(engine)` can find `LOCK` still held, naming this process. A
+/// child that another test thread is spawning holds a copy of every open file until it execs,
+/// on Linux as on macOS. `reopen` waits that out. 2 threads spawn `true` all along here.
+#[cfg(unix)]
+#[test]
+fn a_reopen_waits_out_a_child_holding_the_dropped_lock() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Stop(Arc<AtomicBool>);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let dir = Dir::new();
+    let data = dir.0.join("data");
+    let mut options = atticdb_core::EngineOptions::default();
+    options.tape.segment_size = 1 << 20;
+    let stop = Stop(Arc::new(AtomicBool::new(false)));
+    for _ in 0..2 {
+        let stop = stop.0.clone();
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                Command::new("true").status().unwrap();
+            }
+        });
+    }
+    for _ in 0..300 {
+        drop(open_engine(&data, &options));
+    }
+}
+
 /// Runs `atticdb purge --data-dir <data>` with `extra` flags. Returns the exit code, stdout
-/// and stderr.
+/// and stderr. See [`reopen`].
 fn purge(dir: &Dir, data: &std::path::Path, extra: &[&str]) -> (Option<i32>, String, String) {
+    reopen(|| run(dir, "purge", data, extra), locked_by_us)
+}
+
+/// Runs `atticdb <verb> --data-dir <data>` with `extra` flags. Returns the exit code, stdout
+/// and stderr.
+fn run(
+    dir: &Dir,
+    verb: &str,
+    data: &std::path::Path,
+    extra: &[&str],
+) -> (Option<i32>, String, String) {
     let mut command = bare();
-    command.args(["purge", "--data-dir", data.to_str().unwrap()]).args(extra);
+    command.args([verb, "--data-dir", data.to_str().unwrap()]).args(extra);
     let out = command.current_dir(&dir.0).env("HOME", dir.0.join("h")).stdin(Stdio::null());
     let out = out.output().unwrap();
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     (out.status.code(), text(&out.stdout), text(&out.stderr))
+}
+
+/// Whether a command exited 75 on a `LOCK` held by this process. See [`reopen`].
+fn locked_by_us((code, _, stderr): &(Option<i32>, String, String)) -> bool {
+    *code == Some(75) && names_us(stderr)
+}
+
+/// Runs `attempt` again while `ours` says a lock held by this process stopped it, for up to
+/// 10 s. A lock this process dropped stays held while a child that another test thread is
+/// spawning has a copy of the file. The copy closes when the child execs. Waiting until
+/// `LOCK` looks free would not do: the check's own file can be copied the same way.
+fn reopen<R>(mut attempt: impl FnMut() -> R, ours: impl Fn(&R) -> bool) -> R {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let result = attempt();
+        if !ours(&result) || std::time::Instant::now() > deadline {
+            return result;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Whether `text` names this process as the holder of a `LOCK`.
+fn names_us(text: &str) -> bool {
+    let me = format!("pid={}", std::process::id());
+    let digit = |rest: &str| rest.starts_with(|c: char| c.is_ascii_digit());
+    text.match_indices(&me).any(|(at, _)| !digit(&text[at + me.len()..]))
+}
+
+/// Opens an engine on `data`. See [`reopen`].
+fn open_engine(
+    data: &std::path::Path,
+    options: &atticdb_core::EngineOptions,
+) -> atticdb_core::Engine {
+    use atticdb_core::{Engine, EngineError, ErrorKind};
+    let ours = |opened: &Result<Engine, EngineError>| match opened {
+        Err(EngineError { kind: ErrorKind::Storage(error), .. }) => tape_locked_by_us(error),
+        _ => false,
+    };
+    reopen(|| Engine::open(data, options.clone()), ours).unwrap()
+}
+
+/// Whether a tape open failed on a `LOCK` held by this process. See [`reopen`].
+fn tape_locked_by_us(error: &atticdb_tape::Error) -> bool {
+    matches!(error, atticdb_tape::Error::DataDirLocked { holder } if names_us(holder))
 }
 
 /// Every file of `data`: its bytes and its modification time.
