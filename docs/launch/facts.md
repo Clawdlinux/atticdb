@@ -123,6 +123,20 @@ Source: [research/stale_rule/results/2026-11-15-results.md](../../research/stale
 
 Boundaries: simulated SessionStart hook (no live MCP calls), 4 small 3-commit repos, 1 harness and 1 model. The guide update itself is tracked in `#233`.
 
+### 6. Retry after a lost reply, and delete residue
+
+Source: [research/results/2026-12-03-retry-residue.md](../../research/results/2026-12-03-retry-residue.md) and [README comparison](../../README.md#memory-comparison).
+9 fresh-store runs per cell, on an Apple M4. Baselines: MCP reference memory server 2.0.0, SQLite 3.54.1, Mem0 OSS 2.2.1 with `infer=False`.
+
+- A write commits and the reply is dropped. With `op_id`, AtticDB kept 1 copy and said `deduplicated`, `9/9`. Without `op_id` it kept 2, `9/9`.
+- The reference server kept 1 copy too, by skipping text it already holds. It also merged 2 deliberate writes of the same text, `9/9`.
+- Plain SQLite `INSERT` and Mem0 kept 2 copies. SQLite with a `UNIQUE` op_id column kept 1.
+- After `atticdb forget`, marker bytes stayed in the segment file, `9/9`. After `atticdb purge`, `0/9`, compressed turn included.
+- The reference server's delete left `0/9`. SQLite `DELETE` left `9/9`, `VACUUM` `0/9`. Mem0 `delete` left `9/9`.
+
+Loss / boundary: AtticDB dedups only with `op_id`, and erasing takes a 2nd command with the server stopped.
+The scan reads files, not freed disk blocks. The reference server is a reference implementation, not a product.
+
 ## Links
 
 - Website: https://atticdb.com

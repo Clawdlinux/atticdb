@@ -199,9 +199,57 @@ def corrections():
     return svg(700, 455, title, desc, body)
 
 
+def row_bars(x, y, w, title, rows):
+    """1 horizontal bar per row, out of its run count. rows: [(label, (k, n), color)]."""
+    out = [f'<text x="{x}" y="{y}" font-size="14" font-weight="600">{escape(title)}</text>']
+    label_w, step = 330, 22
+    for i, (label, (k, n), color) in enumerate(rows):
+        ry = y + 14 + i * step
+        bw = (w - label_w - 40) * k / n
+        out.append(f'<text x="{x}" y="{ry + 13}" font-size="11">{escape(label)}</text>')
+        out.append(f'<rect x="{x + label_w}" y="{ry + 2}" width="{w - label_w - 40}" height="14" fill="#f1f1f1"/>')
+        if k:
+            out.append(f'<rect x="{x + label_w}" y="{ry + 2}" width="{bw:.1f}" height="14" fill="{color}"/>')
+        out.append(f'<text x="{x + w - 34}" y="{ry + 13}" font-size="11">{k}/{n}</text>')
+    return out, y + 14 + len(rows) * step
+
+
+def retry_residue():
+    readme = text("readme")
+    retry = table(readme, "Retried write")
+    residue = table(readme, "System and step")
+
+    def color(label):
+        return ATTIC if label.startswith("AtticDB") else SQLITE if label.startswith("SQLite") else OTHER
+
+    def short(label):
+        return (label.replace("MCP reference memory server 2.0.0", "MCP reference server")
+                .replace("`", "").replace("delete_observations and delete_entities", "delete tools")
+                .replace("atticdb ", ""))
+
+    body, y = row_bars(30, 70, 720, "Retry after a lost reply: runs that kept exactly 1 copy",
+                       [(short(r[0]), fraction(r[1]), color(r[0])) for r in retry])
+    part, y = row_bars(30, y + 34, 720, "Delete: runs with marker bytes left in the files",
+                       [(short(r[0]), fraction(r[2]), color(r[0])) for r in residue])
+    body += part
+    body += legend(30, y + 22, [("AtticDB", ATTIC), ("MCP reference server or Mem0", OTHER), ("SQLite", SQLITE)])
+    body += [
+        note(30, y + 50, "Losses: without op_id, AtticDB saved a retry twice. Its forget left the bytes until purge."),
+        note(30, y + 68, "The reference server also merges 2 deliberate writes of the same text. It is a reference, "
+                         "not a product."),
+        note(30, y + 90, "Source: README.md, Measured retry and Measured delete residue; "
+                         "research/results/2026-12-03-retry-residue.md", 11),
+    ]
+    title = "Retry after a lost reply, and delete residue, 9 fresh runs each"
+    desc = ("Horizontal bars. Retry, 1 copy: " + "; ".join(f"{r[0]} {r[1]}" for r in retry)
+            + ". Residue, bytes left: " + "; ".join(f"{r[0]} {r[2]}" for r in residue))
+    return svg(800, y + 105, title, desc, body)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    for name, draw in (("retrieval", retrieval), ("handoff", handoff), ("corrections", corrections)):
+    for name, draw in (("retrieval", retrieval), ("handoff", handoff), ("corrections", corrections),
+                       ("retry_residue", retry_residue)):
         (OUT / f"{name}.svg").write_text(draw())
 
 

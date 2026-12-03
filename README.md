@@ -482,7 +482,7 @@ AtticDB runs locally and keeps explicit fact revisions. Its ranked search uses w
 | [Walrus Memory](https://docs.wal.app/walrus-memory/sdk/overview) | Embedding-based recall | Relayer-backed, even with client-side embeddings |
 | [MemPalace](https://github.com/MemPalace/mempalace) | Verbatim conversation text with semantic search, scoped by project and topic | Local Python package, ChromaDB by default |
 
-These are documented differences, not measured rankings. We have not benchmarked Mem0, Walrus Memory or MemPalace.
+These are documented differences, not measured rankings. We have not benchmarked Walrus Memory or MemPalace. Mem0 OSS is only in the retry and delete tests below, not a recall ranking.
 
 MemPalace mines past chats and finds what was said. AtticDB keeps what was decided: agents save rules and decisions as keyed facts with history, and the next agent gets them at chat start, in any connected app.
 
@@ -511,6 +511,49 @@ See the [correction eval](research/locomo_retrieval/README.md#correction-handoff
 ![Correction handoff: AtticDB refused 9 of 9 stale writes, the MCP reference memory server 0 of 9. Both readers got the corrected value 9 of 9.](docs/charts/corrections.svg)
 
 The chart counts the same 9 runs as the table. It doesn't cover a caller that adds its own locking.
+
+**Measured retry after a lost answer:** An agent writes, the write commits, and the agent never sees the reply. It retries the same write. The harness drops the reply on purpose, after the system answered. Each row ran 9 times, each with a fresh store.
+
+| Retried write | 1 copy after retry | Retry reply said duplicate | History shows 1 revision |
+|---|---:|---:|---:|
+| AtticDB `memory_append` with `op_id` | 9/9 | 9/9 | No revision tool |
+| AtticDB `memory_append` without `op_id` | 0/9 | 0/9 | No revision tool |
+| AtticDB `fact_set` with `op_id` | 9/9 | 9/9 | 9/9 |
+| AtticDB `fact_set` without `op_id` | 0/9 | 0/9 | 0/9 |
+| MCP reference memory server 2.0.0 `add_observations` | 9/9 | 9/9 | No revision tool |
+| MCP reference memory server 2.0.0 `create_entities` | 9/9 | 9/9 | No revision tool |
+| SQLite `INSERT` | 0/9 | 0/9 | No revision tool |
+| SQLite `INSERT` with a `UNIQUE` op_id column | 9/9 | 9/9 | No revision tool |
+| Mem0 OSS 2.2.1 `add`, `infer=False` | 0/9 | 0/9 | 0/9 |
+
+AtticDB saves once only when the caller passes [`op_id`](crates/atticdb/README.md#retry-a-timed-out-write-with-op_id). Without it, a retry saves a 2nd copy, like a plain SQLite `INSERT`.
+The reference server skips text it already holds. It has no operation id, so 2 deliberate writes of the same text also keep 1 copy. It kept both 0/9 times. AtticDB with a new `op_id` per write, SQLite and Mem0 kept both 9/9.
+Mem0 has no operation id either. It kept 2 memories, each with its own `ADD` in its history.
+This drops the reply after a commit. It doesn't crash a server mid-write, retry from a new adapter process, or retry after AtticDB's dedup window.
+
+**Measured delete residue:** Each system saved 3 records with unique marker strings. We deleted them through the system's own API, stopped it, and scanned every file in its folder for the markers.
+
+| System and step | Read API shows a marker | Marker bytes in its files |
+|---|---:|---:|
+| AtticDB `atticdb forget` | 0/9 | 9/9 |
+| AtticDB `atticdb forget`, then `atticdb purge` | 0/9 | 0/9 |
+| MCP reference memory server 2.0.0 `delete_observations` and `delete_entities` | 0/9 | 0/9 |
+| SQLite `DELETE` | 0/9 | 9/9 |
+| SQLite `DELETE`, then `VACUUM` | 0/9 | 0/9 |
+| Mem0 OSS 2.2.1 `delete` | 0/9 | 9/9 |
+
+AtticDB's forget leaves the bytes, as documented. Erasing them takes a 2nd command, purge, with the server stopped. The reference server rewrites its JSONL file on each delete, so 1 call was enough.
+2 markers sit in short records. The 3rd is in a 663-byte record. AtticDB stores turns of 256 bytes or more as raw deflate, so a plain byte scan can't see them.
+The harness also inflates from every byte offset. That scan found the long marker after forget 9/9, and after purge 0/9.
+Mem0 left the text in `history.db` and in local Qdrant's `storage.sqlite`, and its `history` call still returned it. SQLite ran with its default `secure_delete=0`.
+This scans files, not the disk. Freed blocks, SSD remapping, snapshots and backups are out of scope. Purge keeps names, keys, LSNs and sizes.
+
+The MCP reference memory server is a reference implementation, not a product. SQLite is a database, not a memory server.
+See the [results](research/results/2026-12-03-retry-residue.md) for versions, commands and every column.
+
+![Retry and delete residue over 9 runs each: AtticDB with op_id kept 1 copy 9 of 9, without op_id 0 of 9. AtticDB forget left marker bytes 9 of 9, forget then purge 0 of 9.](docs/charts/retry_residue.svg)
+
+The chart plots the same 2 tables. A 0/9 in "1 copy" means 2 copies, every run.
 
 **Measured agent handoff:** Agent A makes a decision and gives the reason. A fresh agent B, in another app, answers a question that needs it. Without AtticDB, B has only the repo. The writer app's own memory doesn't reach another app. Replies were hand-audited.
 
