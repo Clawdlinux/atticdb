@@ -143,16 +143,18 @@ def timed(fn):
     return value, round((time.perf_counter() - start) * 1000, 3)
 
 
+def atticdb_ingest(store, docs):
+    turns = [{"role": "user", "content": text, "meta": {"chunk": key}} for key, text in docs.items()]
+    for start in range(0, len(turns), 400):
+        batch = turns[start:start + 400]
+        reply = store.client.append("eval", "history", batch)
+        if len(reply["seqs"]) != len(batch):
+            raise ValueError("incomplete AtticDB ingest")
+
+
 def atticdb_rank(binary, docs, query, *, limit=TOP, max_bytes=None):
     with Store(binary) as store:
-        turns = [{"role": "user", "content": text, "meta": {"chunk": key}} for key, text in docs.items()]
-        def ingest():
-            for start in range(0, len(turns), 400):
-                batch = turns[start:start + 400]
-                reply = store.client.append("eval", "history", batch)
-                if len(reply["seqs"]) != len(batch):
-                    raise ValueError("incomplete AtticDB ingest")
-        _, ingest_ms = timed(ingest)
+        _, ingest_ms = timed(lambda: atticdb_ingest(store, docs))
         hits, search_ms = timed(lambda: store.client.search(
             query, limit=limit, max_bytes=max_bytes, order="relevance",
         )["hits"])

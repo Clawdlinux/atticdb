@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from research.longmemeval import run
+from research.longmemeval import retrieval
 from research.longmemeval.retrieval import evidence_recall, rerank
 from research.longmemeval.run import context_prefix, judge_label, recall, select, select_ids
 
@@ -49,6 +50,53 @@ def test_rerank_promotes_exact_terms_and_preserves_input_order_for_ties():
     assert rerank(["substring", "tie", "exact"], docs, "Where is the cat?") == [
         "tie", "exact", "substring",
     ]
+
+
+@pytest.mark.parametrize("model", [None, "potion"])
+def test_settled_and_hybrid_arms_run_only_on_aligned_chunks_with_a_model(monkeypatch, model):
+    record = {"question": "Which cat?", "haystack_dates": ["2024-01-01"], "haystack_session_ids": ["s"],
+              "haystack_sessions": [[{"role": "user", "content": "x" * 1400},
+                                     {"role": "user", "content": "my cat", "has_answer": True}]]}
+    calls = []
+
+    def fake_pools(binary, docs, query, semantic_model):
+        calls.append(semantic_model)
+        return {"relevance": list(docs), "hybrid": list(reversed(docs))}
+
+    monkeypatch.setattr(run, "atticdb_rank", lambda binary, docs, query, **_: (list(docs), 0, 0))
+    monkeypatch.setattr(run, "fts_rank", lambda docs, query: (list(docs), 0, 0))
+    monkeypatch.setattr(retrieval, "settled_pools", fake_pools)
+    scores = retrieval.study([record], "bin", len, model)
+    aligned = {"AtticDB", "FTS5", "AtticDB rerank"}
+    if model:
+        aligned |= {f"AtticDB {name}{suffix}" for name in ("settled", "hybrid") for suffix in ("", " rerank")}
+        assert scores["aligned", "AtticDB hybrid"][0][:2] == (1, 1)
+    assert {arm for strategy, arm in scores if strategy == "aligned"} == aligned
+    assert {arm for strategy, arm in scores if strategy == "fixed"} == {"AtticDB", "FTS5"}
+    assert calls == [model] * bool(model)
+
+
+def test_wait_indexes_returns_once_both_indexes_reach_the_durable_lsn(monkeypatch):
+    replies = iter([
+        {"durable_lsn": "9", "search_index_lsn": "9", "vector_index_lsn": "4", "vector_index_stopped": "null"},
+        {"durable_lsn": "9", "search_index_lsn": "7", "vector_index_lsn": "9"},
+        {"durable_lsn": "9", "search_index_lsn": "9", "vector_index_lsn": "9"},
+    ])
+    monkeypatch.setattr(retrieval, "stats", lambda store: next(replies))
+    monkeypatch.setattr(retrieval.time, "sleep", lambda _: None)
+    retrieval.wait_indexes(None)
+    assert next(replies, None) is None
+
+
+@pytest.mark.parametrize(("reply", "message"), [
+    ({"durable_lsn": "9", "search_index_lsn": "9"}, "no vector_index_lsn"),
+    ({"durable_lsn": "9", "search_index_lsn": "2", "vector_index_lsn": "9",
+      "search_index_stopped": "too big"}, "search_index stopped: too big"),
+])
+def test_wait_indexes_fails_without_a_usable_index(monkeypatch, reply, message):
+    monkeypatch.setattr(retrieval, "stats", lambda store: reply)
+    with pytest.raises(RuntimeError, match=message):
+        retrieval.wait_indexes(None)
 
 
 def test_pilot_selection_is_paired_and_marks_abstention_separately():
