@@ -12,7 +12,7 @@ Thanks for helping. This file says how to propose a change and get it merged.
 ## Your first change
 
 1. Pick an issue labeled [`good first issue`](https://github.com/Clawdlinux/atticdb/labels/good%20first%20issue). Each one says where to start and when it's done. Comment that you're taking it.
-2. Questions go to [Discussions](https://github.com/Clawdlinux/atticdb/discussions), or to the issue itself.
+2. Questions go to [Discord](https://discord.gg/nhDEvApTxq), [Discussions](https://github.com/Clawdlinux/atticdb/discussions), or the issue itself.
 3. Build, then test only the crate you touch. A change to 1 crate usually needs 1 command:
 
 ```sh
