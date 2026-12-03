@@ -59,9 +59,9 @@ The labels never enter the index or the reranker.
 
 | Arm | Development recall | Confirmation recall |
 |---|---:|---:|
-| AtticDB, fixed chunks | 60.1% | 68.7% |
-| AtticDB, turn-aligned chunks | 63.3% | 67.4% |
-| AtticDB, turn-aligned chunks + rerank | 73.0% | 77.0% |
+| AtticDB, fixed chunks | 64.8% | 68.2% |
+| AtticDB, turn-aligned chunks | 65.0% | 72.7% |
+| AtticDB, turn-aligned chunks + rerank | 72.5% | 77.4% |
 | AtticDB, turn-aligned chunks, settled index | 65.0% | 72.7% |
 | AtticDB, turn-aligned chunks, settled index + rerank | 72.5% | 77.4% |
 | AtticDB, turn-aligned chunks, hybrid | 76.3% | 78.0% |
@@ -69,15 +69,15 @@ The labels never enter the index or the reranker.
 | SQLite FTS5, turn-aligned chunks | 75.4% | 79.2% |
 
 These are packed evidence scores, not answer accuracy. The rerank runs only in the research harness.
-All rows come from 1 run of 1 build. See the [2026-12-03 results](results/2026-12-03-hybrid.md).
+All rows come from 2 identical runs of 1 build. See the [2026-12-04 results](results/2026-12-04-index-wait.md) and the [2026-12-03 results](results/2026-12-03-hybrid.md).
 
 Hybrid search (opt-in, `--features semantic`) about ties SQLite. It is 0.9 points above on development and 1.2 below on confirmation.
 SQLite still has the best confirmation score. Before packing, hybrid's top 20 holds the most evidence of any arm.
 The BM25 rerank doesn't help hybrid.
 
-AtticDB's word index builds in the background. The plain AtticDB rows search right after ingest, so they move between runs.
-Over 4 runs, turn-aligned confirmation read 67.4% to 69.1%. The earlier table said 71.6%, from an older binary.
-The settled-index rows wait for the index first, as hybrid must. They don't move.
+AtticDB's word index builds in the background. Before #297, a search right after ingest ranked on a partial index.
+Those rows moved between runs. Ranked search now waits, up to 1 s by default, for the index to catch up.
+The plain rows now equal the settled-index rows, and 2 runs gave the same numbers.
 
 To reproduce, use the dataset and tokenizer from the QA run.
 Build with `cargo build --release --locked -p atticdb --features semantic` and run `atticdb model fetch` once.
