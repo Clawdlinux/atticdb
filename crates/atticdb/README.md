@@ -109,6 +109,7 @@ The vector index is derived state, like the word index:
 - A forget resets the index and deletes `VECTORS`. The rebuild skips the hidden records. A server without a model deletes `VECTORS` at start and on a forget. A start with a model refuses a `VECTORS` older than a forget. So no vector of forgotten text stays.
 - Records the index hasn't reached yet rank by words only. Watch `vector_index_lsn` against `durable_lsn` in `/v1/stats`.
 - Deleting `VECTORS` is always safe. The tape format, the acks and recovery don't change.
+- Search scans every vector exactly, in 2 passes (D132). `/v1/stats` counts `vector_searches` and `vector_rows_rescored`, the rows of the exact second pass. `vector_dot_kernel` is `avx2` on x86_64 CPUs that have it, else `portable`.
 
 On LoCoMo at a 2,048-byte budget, hybrid recall is 63.6%, against 60.6% for relevance order. See the [results](../../research/locomo_retrieval/results/2026-11-30-hybrid.md).
 

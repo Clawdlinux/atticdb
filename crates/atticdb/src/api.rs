@@ -400,6 +400,9 @@ pub fn stats_fields(engine: &Engine) -> Option<Value> {
         fields["vector_index_bytes"] = json!(m.vector_index_bytes);
         fields["vector_index_stopped"] = json!(m.vector_index_stopped);
         fields["vector_index_rebuilt"] = json!(m.vector_index_rebuilt);
+        fields["vector_searches"] = json!(m.vector_searches);
+        fields["vector_rows_rescored"] = json!(m.vector_rows_rescored);
+        fields["vector_dot_kernel"] = json!(m.vector_dot_kernel);
     }
     Some(fields)
 }

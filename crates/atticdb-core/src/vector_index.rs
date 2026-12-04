@@ -33,7 +33,7 @@ use atticdb_tape::{DurableReads, Io, Kind};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -87,6 +87,10 @@ pub(crate) struct Vectors {
     unsaved: u64,
     /// A stopped index has read every record header up to here for forgets.
     scanned: u64,
+    /// Searches that scanned rows, since this index was built, loaded or reset.
+    pub(crate) searches: AtomicU64,
+    /// Rows those searches scored exactly in their second pass.
+    pub(crate) rescored: AtomicU64,
 }
 
 impl Vectors {
@@ -105,6 +109,8 @@ impl Vectors {
             forget_floor: 0,
             unsaved: 0,
             scanned: 0,
+            searches: AtomicU64::new(0),
+            rescored: AtomicU64::new(0),
         }
     }
 
@@ -193,7 +199,8 @@ impl Vectors {
         let codes = rows.codes.chunks_exact(self.dim);
         let scanned = rows.lsns[..end].iter().zip(&rows.scales).zip(codes).enumerate();
         for (row, ((&lsn, &scale), codes)) in scanned {
-            let score = f64::from(dot(&coarse, codes)) * f64::from(scale) * query_scale;
+            let score =
+                f64::from(atticdb_sys::dot_i8(&coarse, codes)) * f64::from(scale) * query_scale;
             if score < floor(&best) || !keep(lsn) {
                 continue;
             }
@@ -209,8 +216,11 @@ impl Vectors {
             }
         }
         let floor = floor(&best);
+        near.retain(|&(score, _)| score >= floor);
+        self.searches.fetch_add(1, Ordering::Relaxed);
+        self.rescored.fetch_add(near.len() as u64, Ordering::Relaxed);
         let mut best = BinaryHeap::with_capacity(k + 1);
-        for (_, row) in near.into_iter().filter(|&(score, _)| score >= floor) {
+        for (_, row) in near {
             let codes = &rows.codes[row * self.dim..(row + 1) * self.dim];
             let dot: f32 = exact.iter().zip(codes).map(|(q, &code)| q * f32::from(code)).sum();
             let lsn = rows.lsns[row];
@@ -293,7 +303,7 @@ impl Vectors {
                 let scale = f32::from_le_bytes(*read.array::<4>()?);
                 let codes = read.take(dim)?;
                 let ascending = rows.lsns.last().is_none_or(|&last| last < lsn);
-                if !ascending || lsn > vectors.lsn || !scale.is_finite() {
+                if !ascending || lsn > vectors.lsn || !quantized(scale, codes) {
                     return Err(corrupt());
                 }
                 rows.lsns.push(lsn);
@@ -355,15 +365,32 @@ fn quantize(vector: &[f32]) -> Option<(f32, Vec<i8>)> {
     Some((scale, vector.iter().map(|x| (x / scale).round() as i8).collect()))
 }
 
+/// The most a stored row's norm can be: a unit vector with each value moved at most
+/// `scale / 2`, where `scale` is at most 1/127.
+fn row_norm(dim: usize) -> f64 {
+    1.0 + (dim as f64).sqrt() / 254.0
+}
+
+/// Whether a loaded row could come from [`quantize`]. [`error`] relies on it. The scale is
+/// in (0, 1/127], with float slack. No code is -128. The norm is within [`row_norm`].
+fn quantized(scale: f32, codes: &[u8]) -> bool {
+    let scale_ok = scale > 0.0 && f64::from(scale) <= (1.0 + 1e-5) / 127.0;
+    let codes_ok = codes.iter().all(|&code| code != 0x80);
+    let norm = || {
+        let sum: f64 = codes.iter().map(|&code| f64::from(code as i8).powi(2)).sum();
+        sum.sqrt() * f64::from(scale)
+    };
+    scale_ok && codes_ok && norm() <= row_norm(codes.len()) * 1.001
+}
+
 /// The most a row's coarse score can differ from its exact score, for this query.
 ///
-/// The coarse score is the exact one plus the residual `coarse * query_scale - exact` times
-/// the row's codes times its scale. By Cauchy-Schwarz that is at most the residual's norm
-/// times the row's norm. A row is a unit vector, each value moved at most `scale / 2`. Its
-/// scale is at most 1/127, so its norm is at most `1 + sqrt(dim) / 254`. The exact score's
-/// f32 sum adds rounding. Each term times the scale is at most `|q_i|`, so their sum is at
-/// most `sqrt(dim)`. So that rounding stays under `(dim + 2) * f32::EPSILON * sqrt(dim)`,
-/// about 5e-4 at 256 dims. The total is padded by 1%.
+/// Call `coarse * query_scale - exact` the residual. The coarse score is the exact one plus
+/// the residual times the row. By Cauchy-Schwarz that gap is at most the residual's norm
+/// times [`row_norm`]. The exact score's f32 sum also rounds. Each of its terms, times the
+/// scale, is at most `|q_i|`. So their sum is at most `sqrt(dim)`, and the rounding stays
+/// under `(dim + 2) * f32::EPSILON * sqrt(dim)`. That is about 5e-4 at 256 dims. The total
+/// is padded by 1%.
 fn error(exact: &[f32], coarse: &[i8], query_scale: f64) -> f64 {
     let dim = exact.len() as f64;
     let residual = exact
@@ -372,15 +399,8 @@ fn error(exact: &[f32], coarse: &[i8], query_scale: f64) -> f64 {
         .map(|(&q, &code)| (f64::from(code) * query_scale - f64::from(q)).powi(2))
         .sum::<f64>()
         .sqrt();
-    let row = 1.0 + dim.sqrt() / 254.0;
     let rounding = (dim + 2.0) * f64::from(f32::EPSILON) * dim.sqrt();
-    (residual * row + rounding) * 1.01
-}
-
-/// The dot product of 2 code rows. Each product widens to i32, so the sum can't overflow
-/// below 133,000 dimensions. Integer sums are associative, so the compiler can vectorize it.
-fn dot(a: &[i8], b: &[i8]) -> i32 {
-    a.iter().zip(b).map(|(&a, &b)| i32::from(a) * i32::from(b)).sum::<i32>()
+    (residual * row_norm(exact.len()) + rounding) * 1.01
 }
 
 /// The text a record is embedded from: turn content, or fact key and content.
@@ -949,7 +969,7 @@ mod tests {
                 let (query_scale, coarse) = quantize(&query).unwrap();
                 let bound = error(&exact, &coarse, f64::from(query_scale));
                 for (row, codes) in rows.codes.chunks_exact(dim).enumerate() {
-                    let approx = f64::from(dot(&coarse, codes))
+                    let approx = f64::from(atticdb_sys::dot_i8(&coarse, codes))
                         * f64::from(rows.scales[row])
                         * f64::from(query_scale);
                     let exact = f64::from(score_reference(&vectors, &query, rows.lsns[row]));
@@ -993,10 +1013,66 @@ mod tests {
             lsn.is_multiple_of(2)
         };
         let got = vectors.top(1, &query, u64::MAX, 10, counted);
-        assert!(calls.get() < 10_000, "keep was called {} times", calls.get());
-        assert_eq!(got, vectors.top(1, &query, u64::MAX, 10, |lsn| lsn.is_multiple_of(2)));
+        // Random rows in random order enter a top 10 about 10 * ln(1,000) = 69 times.
+        assert!(calls.get() < 1_000, "keep was called {} times", calls.get());
+        let want = top_reference(&vectors, 1, &query, u64::MAX, 10, |lsn| lsn.is_multiple_of(2));
+        assert_eq!(got, want);
         assert_eq!(got.len(), 10);
-        assert!(got.iter().all(|lsn| lsn.is_multiple_of(2)), "{got:?}");
+    }
+
+    #[test]
+    fn many_survivors_take_the_prune_path_and_keep_the_float_order() {
+        // 3,000 rows a hair apart, so all of them sit within the slack of the 100th best.
+        let dim = 64;
+        let mut next = floats(17);
+        let base: Vec<f32> = (0..dim).map(|_| next()).collect();
+        let mut vectors = Vectors::new("m", dim, usize::MAX);
+        for lsn in 1..=3000u64 {
+            let vector: Vec<f32> = base.iter().map(|x| x + 0.001 * next()).collect();
+            assert!(vectors.add(1, lsn, mark(lsn), Some(&vector)));
+        }
+        let query: Vec<f32> = base.iter().map(|x| x + 0.2 * next()).collect();
+        for k in [1, 100] {
+            let (searches, rescored) = (&vectors.searches, &vectors.rescored);
+            let before = (searches.load(Ordering::Relaxed), rescored.load(Ordering::Relaxed));
+            let got = vectors.top(1, &query, u64::MAX, k, |_| true);
+            assert_eq!(got, top_reference(&vectors, 1, &query, u64::MAX, k, |_| true), "k {k}");
+            let rescored = rescored.load(Ordering::Relaxed) - before.1;
+            assert_eq!(searches.load(Ordering::Relaxed), before.0 + 1);
+            // Over 1,024 survivors means the scan pruned its candidates at least once.
+            assert!(rescored > 1024, "k {k}: {rescored} rescored");
+        }
+        let kept = |lsn: u64| lsn % 7 != 3;
+        let got = vectors.top(1, &query, 2500, 100, kept);
+        assert_eq!(got, top_reference(&vectors, 1, &query, 2500, 100, kept));
+    }
+
+    #[test]
+    fn decode_refuses_rows_quantize_cannot_make() {
+        let mut vectors = Vectors::new("m", 4, usize::MAX);
+        assert!(vectors.add(1, 1, mark(1), Some(&[0.5, -0.5, 0.5, -0.5])));
+        assert!(vectors.add(1, 2, mark(2), Some(&[1.0, 0.0, 0.0, 0.0])));
+        assert!(Vectors::decode(&encoded(&vectors), "m", 4, usize::MAX).is_ok());
+        let max = 1.0 / 127.0;
+        let cases: [(&str, f32, [i8; 4]); 7] = [
+            ("zero scale", 0.0, [127, 0, 0, 0]),
+            ("negative scale", -max, [127, 0, 0, 0]),
+            ("NaN scale", f32::NAN, [127, 0, 0, 0]),
+            ("infinite scale", f32::INFINITY, [127, 0, 0, 0]),
+            ("scale over 1/127", 1.0 / 100.0, [100, 0, 0, 0]),
+            ("code -128", max, [-128, 0, 0, 0]),
+            ("norm over a unit vector's", max, [127, 127, 127, 127]),
+        ];
+        for (case, scale, codes) in cases {
+            let mut damaged = Vectors::new("m", 4, usize::MAX);
+            assert!(damaged.add(1, 1, mark(1), Some(&[0.5, -0.5, 0.5, -0.5])));
+            assert!(damaged.add(1, 2, mark(2), Some(&[1.0, 0.0, 0.0, 0.0])));
+            let rows = damaged.tenants.get_mut(&1).unwrap();
+            rows.scales[1] = scale;
+            rows.codes[4..].copy_from_slice(&codes);
+            let got = Vectors::decode(&encoded(&damaged), "m", 4, usize::MAX).map(|_| ());
+            assert_eq!(got, Err("corrupt index file".to_owned()), "{case}");
+        }
     }
 
     #[test]

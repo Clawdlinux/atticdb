@@ -1,12 +1,16 @@
-//! Safe wrappers over the few Win32 calls AtticDB needs.
+//! Safe wrappers over the few Win32 calls AtticDB needs, and the vector scan's AVX2 kernel.
 //!
 //! This is the only workspace crate that may use `unsafe`. Every other crate forbids it.
-//! On targets other than Windows the crate is empty.
+//! On targets other than Windows only the dot product is here.
 
-// Win32 calls are foreign functions, so they need unsafe. Each block states why it is sound.
+// Win32 calls are foreign functions, and the AVX2 kernel needs a CPU check, so they need
+// unsafe. Each block states why it is sound.
 #![allow(unsafe_code)]
 #![deny(missing_docs)]
 #![warn(clippy::undocumented_unsafe_blocks)]
+
+mod dot;
+pub use dot::{dot_i8, dot_i8_kernel};
 
 #[cfg(windows)]
 mod win;

@@ -10,11 +10,13 @@ repository.workspace = true
 
 [features]
 sim = ["atticdb-tape/sim"]
-# Hybrid word and vector search (D121). Off by default. Adds no dependency.
-semantic = []
+# Hybrid word and vector search (D121). Off by default. Adds no third-party dependency.
+semantic = ["dep:atticdb-sys"]
 
 [dependencies]
 atticdb-tape = { path = "../atticdb-tape" }
+# The vector scan's AVX2 dot product. Its `unsafe` stays in that crate (D92, D132).
+atticdb-sys = { path = "../atticdb-sys", optional = true }
 blake3 = "=1.8.8"
 # Safe Rust (`forbid(unsafe_code)`), the version std pins. Raw deflate for turn content (D95).
 miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }

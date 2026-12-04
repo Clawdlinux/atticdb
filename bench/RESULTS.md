@@ -106,24 +106,33 @@ The contention runs and 1 targeted `cargo test` ran during the warm-up, not the 
 # Hybrid search at scale (D132)
 
 Measured on Apple M4, macOS 27.2.1, with `cargo build --release --locked -p atticdb --features semantic`.
-The model is potion-base-8M. The old build is the parent commit. The new one is the 2 pass vector scan.
+The model is potion-base-8M. The old build is `b58b97a`, before D132. The new one is the 2 pass vector scan.
 
 Run `TMPDIR=/tmp PYTHONPATH=. python3 bench/hybrid_scale.py <bin> <potion dir> 1000 10000 100000 1000000`.
 Each size gets a fresh store of random notes, 12 to 24 words each. It times 60 searches per order, 10 hits each.
+Words come from `/usr/share/dict/words`. On the M4 that is the macOS list. On `ubuntu-latest` it is `wamerican`.
+So the 2 corpora differ. Vector scan cost depends on the row count, not the words.
 
-| Notes | Old ranked p50 / p95, ms | Old hybrid p50 / p95, ms | New ranked p50 / p95, ms | New hybrid p50 / p95, ms |
+Medians of 3 runs per build at 1K to 100K. 1M ran once per build. p50 / p95 in ms:
+
+| Notes | Old ranked | Old hybrid | New ranked | New hybrid |
 |---:|---:|---:|---:|---:|
-| 1,000 | 0.11 / 0.15 | 0.25 / 0.27 | 0.17 / 0.22 | 0.21 / 0.25 |
-| 10,000 | 0.12 / 0.14 | 1.12 / 1.18 | 0.14 / 0.18 | 0.27 / 0.33 |
-| 100,000 | 0.17 / 0.22 | 9.64 / 9.83 | 0.18 / 0.22 | 0.76 / 1.12 |
-| 1,000,000 | 0.58 / 1.18 | 92.38 / 93.81 | 0.99 / 6.28 | 5.68 / 9.64 |
+| 1,000 | 0.15 / 0.20 | 0.27 / 0.32 | 0.13 / 0.15 | 0.18 / 0.20 |
+| 10,000 | 0.14 / 0.18 | 1.10 / 1.20 | 0.14 / 0.18 | 0.26 / 0.30 |
+| 100,000 | 0.16 / 0.20 | 9.15 / 9.72 | 0.18 / 0.22 | 0.74 / 1.06 |
+| 1,000,000 | 0.58 / 1.18 | 92.38 / 93.81 | 0.61 / 1.10 | 5.73 / 8.04 |
 
 Ranked search doesn't read vectors. Its spread is run to run noise.
+New hybrid p95 at 100K ranged from 0.88 to 1.17 ms over the 3 runs.
 At 1M notes the default 256 MiB budget stops the vector index at 986,896 vectors, in both builds.
-3 earlier runs scored by integers alone, with no exact pass. Their 100K hybrid p95 ranged from 0.87 to 1.78 ms.
-Their 1M p95 was 7.47 and 17.57 ms over 2 runs. So the exact pass adds little, and 1M p95 is noisy.
-The goals were 3 ms at 100K and 30 ms at 1M. `bench-hybrid.yml` checks 100K on `ubuntu-latest`.
+The exact pass rescored 251 rows per search at 100K, and 288 at 1M. So the integer pass is the cost.
+The goals are 3 ms at 100K and 30 ms at 1M, on the M4 and on `ubuntu-latest`.
 LoCoMo hybrid hit lists matched the old build on all 1,536 questions.
+
+On `ubuntu-latest` the first new build gave 5.46 / 6.67 ms at 100K, over the goal.
+Portable x86_64 builds target SSE2, and there the integer loop widens bytes slowly.
+So `atticdb-sys` now runs an AVX2 copy of the loop when the CPU has it.
+`bench-hybrid.yml` checks 100K there. The bench prints the kernel and the rows rescored per search.
 
 # Ranked search on 100K turns
 

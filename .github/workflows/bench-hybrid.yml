@@ -1,13 +1,19 @@
 # Hybrid search latency at 100K notes (D132). The vector scan is exact, so its cost grows with the
 # store. It fails when the hybrid p95 passes 3 ms.
-# On demand, and on pull requests that touch the scan or this bench.
+# On demand, and on pull requests that touch the scan, its callers, this bench or the toolchain.
 name: bench-hybrid
 on:
   workflow_dispatch:
   pull_request:
     paths:
       - crates/atticdb-core/src/vector_index.rs
+      - crates/atticdb-core/src/engine.rs
+      - crates/atticdb-core/src/search_index.rs
+      - crates/atticdb-sys/src/dot.rs
+      - research/locomo_retrieval/run.py
       - bench/hybrid_scale.py
+      - Cargo.lock
+      - rust-toolchain.toml
       - .github/workflows/bench-hybrid.yml
 permissions:
   contents: read

@@ -8,6 +8,9 @@ Each size gets a fresh store. It ingests the notes, waits for the vector index, 
 60 searches per order. It prints 1 table row per size. At 1M notes the default 256 MiB vector
 budget stops the index near 987K vectors. A note under the row says so.
 
+Under each row it prints the vector kernel and the rows rescored per hybrid search, from
+`atticdb stats`. Older builds don't report them.
+
 --max-hybrid-p95 MS exits 1 when the largest size's hybrid p95 is over MS.
 --hold SECONDS keeps running hybrid searches on the largest store that long, so a profiler can
 attach. It prints the server's pid first.
@@ -15,6 +18,7 @@ attach. It prints the server's pid first.
 
 import argparse
 import os
+import platform
 import random
 import statistics
 import subprocess
@@ -33,6 +37,28 @@ def words():
         return [w.strip().lower() for w in f if 4 <= len(w.strip()) <= 9 and w.strip().isalpha()]
 
 
+def cpu():
+    """The CPU's model name, best effort."""
+    try:
+        if platform.system() == "Darwin":
+            return subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True,
+                                  text=True, timeout=5, check=False).stdout.strip()
+        with open("/proc/cpuinfo") as f:
+            return next(line.split(":", 1)[1].strip() for line in f if line.startswith("model name"))
+    except (OSError, StopIteration, subprocess.SubprocessError):
+        return platform.processor() or "unknown"
+
+
+def stats(store):
+    """The server's `atticdb stats` as a dict of strings."""
+    r = subprocess.run([store.atticdb, "stats", "--url", f"unix://{store.sock}"], cwd=store.root,
+                       env=lr.child_env(os.path.join(store.root, "zh")), stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=lr.CHILD_TIMEOUT, check=False)
+    if r.returncode != 0:
+        raise lr.RunError(f"atticdb stats failed: {store.status()}")
+    return dict(line.split("=", 1) for line in r.stdout.decode().splitlines() if "=" in line)
+
+
 def wait_vectors(store):
     """Waits for the vector index to cover every note, or to stop at its memory budget.
 
@@ -41,20 +67,17 @@ def wait_vectors(store):
     """
     deadline = time.monotonic() + lr.VECTOR_TIMEOUT
     while True:
-        r = subprocess.run([store.atticdb, "stats", "--url", f"unix://{store.sock}"], cwd=store.root,
-                           env=lr.child_env(os.path.join(store.root, "zh")), stdin=subprocess.DEVNULL,
-                           capture_output=True, timeout=lr.CHILD_TIMEOUT, check=False)
-        stats = dict(line.split("=", 1) for line in r.stdout.decode().splitlines() if "=" in line)
-        if r.returncode != 0 or "vector_index_lsn" not in stats:
+        now = stats(store)
+        if "vector_index_lsn" not in now:
             raise lr.RunError(f"atticdb stats has no vector index. Is it built with --features semantic? "
                               f"{store.status()}")
-        if stats["vector_index_lsn"] == stats.get("durable_lsn"):
+        if now["vector_index_lsn"] == now.get("durable_lsn"):
             return None
-        stopped = stats.get("vector_index_stopped", "null")
+        stopped = now.get("vector_index_stopped", "null")
         if stopped not in ("", "null", "None"):
             if "budget" not in stopped:
                 raise lr.RunError(f"the vector index stopped: {stopped}")
-            return int(stats["vector_index_records"])
+            return int(now["vector_index_records"])
         if time.monotonic() > deadline:
             raise lr.RunError(f"the vector index did not catch up in {lr.VECTOR_TIMEOUT:.0f} s")
         time.sleep(0.05)
@@ -71,14 +94,25 @@ def timed(client, queries, order):
     return statistics.median(lat), lat[int(len(lat) * .95)]
 
 
+def scan(before, after):
+    """The vector kernel and rows rescored per hybrid search between 2 stats reads."""
+    if "vector_searches" not in after:
+        return "this build doesn't report its vector scan"
+    searches = int(after["vector_searches"]) - int(before["vector_searches"])
+    rescored = int(after["vector_rows_rescored"]) - int(before["vector_rows_rescored"])
+    per = f"{rescored / searches:,.0f}" if searches > 0 else "n/a"
+    return f"vector kernel {after['vector_dot_kernel']}, {per} rows rescored per hybrid search"
+
+
 def main(atticdb, model, sizes, hold=0.0):
-    """Prints the table and returns the hybrid p95 of the last size, in ms."""
+    """Prints the table and returns each size's hybrid p95, in ms."""
     rng = random.Random(3)
     vocab = rng.sample(words(), 5000)
     queries = [" ".join(rng.sample(vocab, 3)) for _ in range(QUERIES)]
+    print(f"cpu: {cpu()}, {platform.system()} {platform.machine()}", flush=True)
     print("notes | ingest notes/s | vector catch-up s | ranked p50/p95 ms | hybrid p50/p95 ms")
-    hybrid_p95 = 0.0
-    for i, n in enumerate(sizes):
+    hybrid_p95 = {}
+    for n in sizes:
         with lr.Store(atticdb, Path(model)) as store:
             c = store.client
             t0 = time.perf_counter()
@@ -91,15 +125,18 @@ def main(atticdb, model, sizes, hold=0.0):
             held = wait_vectors(store)
             catch = time.perf_counter() - t1
             row = [f"{n}", f"{n / ingest:,.0f}", f"{catch:.2f}"]
-            for order in ("relevance", "hybrid"):
-                p50, p95 = timed(c, queries, order)
-                row.append(f"{p50:.2f} / {p95:.2f}")
-            hybrid_p95 = p95
+            p50, p95 = timed(c, queries, "relevance")
+            row.append(f"{p50:.2f} / {p95:.2f}")
+            before = stats(store)
+            p50, p95 = timed(c, queries, "hybrid")
+            row.append(f"{p50:.2f} / {p95:.2f}")
+            hybrid_p95[n] = p95
             print(" | ".join(row), flush=True)
+            print(f"  ({scan(before, stats(store))})", flush=True)
             if held is not None:
                 print(f"  ({n} notes: the vector index stopped at its memory budget with {held:,} vectors)",
                       flush=True)
-            if hold > 0 and i == len(sizes) - 1:
+            if hold > 0 and n == max(sizes):
                 print(f"holding: server pid {store.process.pid} for {hold:.0f} s", flush=True)
                 end = time.monotonic() + hold
                 while time.monotonic() < end:
@@ -113,11 +150,13 @@ if __name__ == "__main__":
     parser.add_argument("atticdb")
     parser.add_argument("model")
     parser.add_argument("sizes", nargs="+", type=int)
-    parser.add_argument("--max-hybrid-p95", type=float, help="fail when the last size's hybrid p95 is over this, in ms")
+    parser.add_argument("--max-hybrid-p95", type=float,
+                        help="fail when the largest size's hybrid p95 is over this, in ms")
     parser.add_argument("--hold", type=float, default=0.0, help="seconds of hybrid searches after the last size")
     args = parser.parse_args()
     p95 = main(args.atticdb, args.model, args.sizes, args.hold)
-    if args.max_hybrid_p95 is not None and p95 > args.max_hybrid_p95:
-        print(f"FAIL: hybrid p95 {p95:.2f} ms at {args.sizes[-1]} notes is over {args.max_hybrid_p95} ms",
+    largest = max(args.sizes)
+    if args.max_hybrid_p95 is not None and p95[largest] > args.max_hybrid_p95:
+        print(f"FAIL: hybrid p95 {p95[largest]:.2f} ms at {largest} notes is over {args.max_hybrid_p95} ms",
               file=sys.stderr)
         sys.exit(1)

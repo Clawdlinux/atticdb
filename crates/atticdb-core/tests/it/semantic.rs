@@ -97,6 +97,11 @@ fn hybrid_search_finds_notes_by_meaning_and_keeps_exact_lookups() {
     assert_eq!(first_turn("FIN-88"), "fixed FIN-88 in the parser");
     assert_eq!(search(&engine, "FIN-88", SearchOrder::Relevance)[0], "fixed FIN-88 in the parser");
     assert_eq!(search(&engine, "runner", SearchOrder::Hybrid)[0], "build.runner=make test");
+    // 3 hybrid searches from `first_turn` and 1 more. With fewer than 100 vectors every row
+    // survives the integer pass, so each search rescores all 6.
+    let m = engine.metrics().unwrap();
+    assert_eq!((m.vector_searches, m.vector_rows_rescored), (4, 4 * 6));
+    assert!(["avx2", "portable"].contains(&m.vector_dot_kernel));
 
     // A forget resets the index. The rebuild leaves the hidden turn out.
     let s1 = Selector::Session { agent: "agent".into(), session: "s1".into() };

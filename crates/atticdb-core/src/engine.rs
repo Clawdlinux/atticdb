@@ -599,6 +599,16 @@ pub struct Metrics {
     /// such as `no index file` or `corrupt index file`. None after a clean load.
     #[cfg(feature = "semantic")]
     pub vector_index_rebuilt: Option<String>,
+    /// Hybrid searches that scanned the vector index, since it was built, loaded or reset.
+    #[cfg(feature = "semantic")]
+    pub vector_searches: u64,
+    /// Rows those searches scored exactly after the integer pass (D132). Divided by
+    /// `vector_searches` it is the survivors per search.
+    #[cfg(feature = "semantic")]
+    pub vector_rows_rescored: u64,
+    /// The integer dot product this CPU runs: `avx2` or `portable`.
+    #[cfg(feature = "semantic")]
+    pub vector_dot_kernel: &'static str,
 }
 
 /// Writer availability. Reads retain the last durable view.
@@ -2809,10 +2819,13 @@ impl Engine {
             Some(vectors) => vectors
                 .with(|index| {
                     let (lsn, records, bytes) = (index.lsn, index.records, index.bytes);
-                    (lsn, records, bytes, index.stopped.clone(), index.rebuilt.clone())
+                    let searches = index.searches.load(Ordering::Relaxed);
+                    let rescored = index.rescored.load(Ordering::Relaxed);
+                    let why = (index.stopped.clone(), index.rebuilt.clone());
+                    (lsn, records, bytes, why.0, why.1, searches, rescored)
                 })
                 .ok_or_else(|| EngineError::rejected(ErrorKind::Poisoned))?,
-            None => (0, 0, 0, Some("off".to_owned()), None),
+            None => (0, 0, 0, Some("off".to_owned()), None, 0, 0),
         };
         let state = lock(&self.state)?;
         Ok(Metrics {
@@ -2865,6 +2878,12 @@ impl Engine {
             vector_index_stopped: vectors.3,
             #[cfg(feature = "semantic")]
             vector_index_rebuilt: vectors.4,
+            #[cfg(feature = "semantic")]
+            vector_searches: vectors.5,
+            #[cfg(feature = "semantic")]
+            vector_rows_rescored: vectors.6,
+            #[cfg(feature = "semantic")]
+            vector_dot_kernel: atticdb_sys::dot_i8_kernel(),
         })
     }
 }
