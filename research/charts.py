@@ -17,6 +17,7 @@ SOURCES = {
     "pilot": "research/handoff_eval/results/2026-11-04-pilot.md",
     "codex": "research/handoff_eval/results/2026-11-29-codex.md",
     "longmemeval": "research/longmemeval/results/2026-12-03-hybrid.md",
+    "truth": "research/truth_eval/results/2026-12-04-facts-first.md",
 }
 ATTIC, ATTIC_DARK, OTHER, MUTED = "#e4572e", "#a33a1a", "#5b6c8f", "#8aa1c7"
 SQLITE = "#76b041"
@@ -172,6 +173,41 @@ def longmemeval():
     return svg(680, 455, title, desc, body)
 
 
+def truth():
+    source = text("truth")
+    overall = {r[0]: r for r in table(source, "Arm")}
+    phrasing = {r[0]: r for r in table(source, "Arm, page 10")}
+    arms = [("AtticDB hybrid, before", "AtticDB hybrid", 3, "AtticDB hybrid, before", MUTED),
+            ("AtticDB hybrid, after", "AtticDB hybrid", 4, "AtticDB hybrid, now", ATTIC),
+            ("AtticDB hybrid, kind=fact", "AtticDB hybrid, kind=fact", 4, "AtticDB hybrid, kind=fact", ATTIC_DARK),
+            ("SQLite FTS5, bm25", "SQLite FTS5, bm25", 4, "SQLite FTS5 BM25", SQLITE),
+            ("Mem0 2.2.1, infer=False", "Mem0 2.2.1, infer=False", 4, "Mem0 OSS 2.2.1", OTHER)]
+
+    def cell(value):
+        return (pct(value), value.rstrip("%"))
+
+    groups = [(label, [cell(phrasing[p][c]) for p, _, _, _, _ in arms])
+              for c, label in ((1, '"what is X now"'), (2, '"which X do we use"'), (3, "Synonym phrasing"))]
+    groups.append(("All 450\nquestions", [cell(overall[o][c]) for _, o, c, _, _ in arms]))
+    body = bars(60, 95, 780, 220, "Current value first in a page of 10, in %", groups, [c for *_, c in arms])
+    body += legend(60, 370, [(label, color) for *_, label, color in arms])
+    key = phrasing["AtticDB, fact read by key"][1]
+    body += [
+        note(30, 400, "Loss: hybrid misses the 99% goal. A synonym question finds old chat, and the fact ranks "
+                      "below the page."),
+        note(30, 418, "Loss: kind=fact sees only the fused top 100 by words and by vectors (#308). "
+                      f"Reading the fact by key: {key}."),
+        note(30, 436, "Synthetic, templated data: 150 topics, 450 questions, seed 7. It shows the mechanism, "
+                      "not a field rate."),
+        note(30, 458, f"Source: {SOURCES['truth']}", 11),
+    ]
+    title = "Current value first: AtticDB vs SQLite FTS5 and Mem0"
+    desc = "Grouped bars at page size 10. " + "; ".join(
+        f"{label}: now {phrasing[p][1]}, which {phrasing[p][2]}, synonym {phrasing[p][3]}, all {overall[o][c]}"
+        for p, o, c, label, _ in arms)
+    return svg(880, 473, title, desc, body)
+
+
 def handoff():
     rows = table(text("readme"), "Writer to reader")
     groups = []
@@ -270,7 +306,8 @@ def retry_residue():
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     for name, draw in (("retrieval", retrieval), ("handoff", handoff), ("corrections", corrections),
-                       ("retry_residue", retry_residue), ("longmemeval", longmemeval)):
+                       ("retry_residue", retry_residue), ("longmemeval", longmemeval),
+                       ("truth", truth)):
         (OUT / f"{name}.svg").write_text(draw())
 
 

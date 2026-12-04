@@ -82,3 +82,4 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest -q research/truth_eval/tests
 ## Results
 
 - [2026-12-04 baseline](results/2026-12-04-baseline.md)
+- [2026-12-04 after facts first](results/2026-12-04-facts-first.md)
