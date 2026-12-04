@@ -13,9 +13,10 @@ random key, then writes it only at the LSN it read. A refused write reads again 
   `fact_set` conditional on the LSN it last read (D107). A conflict is an error result.
 
 Each write's content names its writer and the LSN it read. At the end it reads every key's
-`fact_history` and counts lost updates. It prints commits, conflicts, retries (updates that
-needed more than 1 write) and lost updates. It exits 1 on any lost update, or when no write
-conflicted, since then nothing was tested.
+`fact_history` and counts lost updates. It also checks each key holds 1 revision per commit,
+and that its oldest revision read no value. It prints commits, conflicts, retries (updates
+that needed more than 1 write) and lost updates. It exits 1 on any lost update or failed
+check. It also exits 1 when no write conflicted, since then nothing was tested.
 """
 
 from __future__ import annotations
@@ -64,6 +65,24 @@ def lost_updates(history: list[dict], commits: dict[str, int]) -> int:
             if base != lsn:
                 lost.add(tag)
     return len(lost)
+
+
+def audit(history: list[dict], keys: dict[str, str]) -> list[str]:
+    """Per key, checks history holds exactly as many revisions as commits, and that the
+    oldest read no value. `keys` maps each commit's tag to its key. Returns the problems."""
+    problems, by_key = [], {}
+    for revision in history:
+        by_key.setdefault(revision["key"], []).append(revision)
+    for key in sorted(set(by_key) | set(keys.values())):
+        revisions = sorted(by_key.get(key, []), key=lambda r: r["lsn"])
+        commits = sum(1 for k in keys.values() if k == key)
+        if len(revisions) != commits:
+            problems.append(f"{key}: {len(revisions)} revisions for {commits} commits")
+        found = AFTER.search(revisions[0]["content"]) if revisions else None
+        if revisions and (not found or found.group(1) != "0"):
+            read = found.group(1) if found else "nothing"
+            problems.append(f"{key}: the oldest revision read LSN {read}, not 0")
+    return problems
 
 
 class Http:
@@ -175,6 +194,7 @@ class Tally:
     def __init__(self):
         self.lock = threading.Lock()
         self.commits: dict[str, int] = {}
+        self.keys: dict[str, str] = {}
         self.conflicts = self.retries = 0
         self.errors: list[str] = []
 
@@ -196,6 +216,7 @@ def agent(n: int, view, guard: threading.Lock, keys: list[str], rounds: int, see
                     tally.conflicts += 1
             with tally.lock:
                 tally.commits[tag] = lsn
+                tally.keys[tag] = key
                 tally.retries += attempts > 1
     except Exception as error:  # noqa: BLE001
         with tally.lock:
@@ -255,10 +276,13 @@ def main() -> int:
     for error in tally.errors:
         print(f"error: {error}", file=sys.stderr)
     lost = lost_updates(history, tally.commits)
+    problems = audit(history, tally.keys)
+    for problem in problems:
+        print(f"audit: {problem}", file=sys.stderr)
     print(f"path={args.path} agents={args.agents} keys={args.keys} rounds={args.rounds} "
           f"commits={len(tally.commits)} conflicts={tally.conflicts} retries={tally.retries} "
           f"lost_updates={lost} revisions={len(history)} seconds={seconds:.1f}")
-    if tally.errors or lost:
+    if tally.errors or lost or problems:
         return 1
     if tally.conflicts == 0:
         print("no write conflicted, so contention was not tested", file=sys.stderr)

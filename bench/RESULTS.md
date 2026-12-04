@@ -37,7 +37,7 @@ Each saves an index, damages `VECTORS`, opens the store again and checks the out
 | File from a longer tape, ahead of `durable_lsn` | rebuilds | `index ahead of the tape` |
 | File from another tape with as many records, so the mark differs | rebuilds | `index from another tape` |
 | File for another model id | rebuilds | `another model` |
-| File cut at byte 10, byte 120, and 1 byte short | rebuilds | `corrupt index file` |
+| File cut inside the magic, inside the last row, and 1 byte short | rebuilds | `corrupt index file` |
 | File saved before the last 2 writes | loads, embeds only those 2, reaches `durable_lsn` | none |
 
 Every case then catches up a new turn. Its hybrid results on 4 queries equal a fresh build's.
@@ -48,12 +48,13 @@ All 5 pass on today's code. With the load's `stale` check disabled, the ahead an
 Run `TMPDIR=/tmp PYTHONPATH=. python bench/contention.py <bin> --path http|mcp --agents 8 --keys 4 --rounds 200`.
 Each agent commits 200 updates. An update reads a random key of 4, then writes it at the LSN it read.
 The content names the writer and that LSN. At the end the script reads every key's history.
-A lost update is a commit missing from history, or 1 the next revision of its key never read.
+A commit is lost if history doesn't hold it. It is also lost if the next revision of its key read an older LSN.
+The script also checks each key holds 1 revision per commit, and that its oldest revision read no value.
 
 | Path | Commits | Conflicts | Retries | Lost updates | Seconds |
 |---|---:|---:|---:|---:|---:|
-| HTTP, 8 threads, `fact_put(if_lsn)` | 1,600 | 4,249 | 942 | 0 | 4.0 |
-| MCP, 8 agents on 2 `atticdb mcp` children | 1,600 | 420 | 324 | 0 | 6.4 |
+| HTTP, 8 threads, `fact_put(if_lsn)` | 1,600 | 4,420 | 941 | 0 | 7.9 |
+| MCP, 8 agents on 2 `atticdb mcp` children | 1,600 | 423 | 333 | 0 | 13.5 |
 
 Retries counts updates that needed more than 1 write. Conflicts counts every refused write.
 On MCP each child is 1 chat, so an agent holds its child for a whole read and write.
@@ -62,46 +63,45 @@ A control run of the HTTP path with no `if_lsn` lost 262 of 400 updates. So the 
 
 ## Soak
 
-Run `TMPDIR=/tmp PYTHONPATH=. timeout 4200 python bench/soak.py <bin> <potion dir> --minutes 60`.
-It stores 20,000 turns first. Then it runs 5 ops per second: 70% append, 20% `fact_put` on 64 keys, 10% hybrid search.
-Text comes from a fixed sample of 2,000 words. The gate is RSS from `ps -o rss=`: under 5% growth in the last 30 minutes.
-Each end of that window is a median of 5 samples. The run also logs the macOS physical footprint.
+Run `TMPDIR=/tmp PYTHONPATH=. timeout 5400 python bench/soak.py <bin> <potion dir> --minutes 60`.
+It has 3 phases. The first stores 20,000 turns.
+The warm-up then puts facts on 64 fixed keys from 32 threads, 1,000,980 writes in 264 s.
+That fills every bounded structure a write touches. The retry keys hit their 1M cap.
+Each key holds its 17 revisions. The vector index stops at its 256 MiB budget, 986,896 vectors.
+The steady phase runs 60 minutes at 150 ops per second, with no appends.
+1 op in 3 is a `fact_put` overwrite on the same 64 keys. The rest are hybrid searches.
 
-Run 2026-12-04, 10:37 to 11:38. Exit 0: RSS grew 1.16% over the last 30 minutes. No op failed.
+Why 150 ops per second: it puts 179,906 overwrites through the full retry key table in the hour.
+That is 18% of it, and every write evicts 1 key. It also runs 360K hybrid searches over about 1M vectors.
+The gate's limit, 1% of the mean, is about 7 MiB per 30 minutes. Over 270K ops that is about 26 bytes per op.
 
-| Minute | RSS, MiB | Footprint, MiB | Vectors | Vector index, MiB | p99, ms |
-|---:|---:|---:|---:|---:|---:|
-| 0 | 80.2 | 77.8 | 20,000 | 5.2 | - |
-| 1 | 15.4 | 44.0 | 20,268 | 5.3 | 11.1 |
-| 5 | 20.2 | 44.5 | 21,346 | 5.5 | 8.4 |
-| 10 | 27.2 | 45.4 | 22,707 | 5.9 | 7.4 |
-| 15 | 26.2 | 46.3 | 24,066 | 6.2 | 9.1 |
-| 20 | 31.3 | 47.0 | 25,410 | 6.6 | 6.7 |
-| 25 | 30.0 | 48.0 | 26,762 | 6.9 | 7.3 |
-| 30 | 30.9 | 49.4 | 28,124 | 7.3 | 7.1 |
-| 35 | 33.2 | 50.5 | 29,473 | 7.6 | 7.3 |
-| 40 | 31.0 | 51.6 | 30,844 | 8.0 | 7.7 |
-| 45 | 27.5 | 52.5 | 32,177 | 8.3 | 6.6 |
-| 50 | 26.8 | 53.6 | 33,534 | 8.7 | 8.0 |
-| 55 | 36.4 | 54.9 | 34,896 | 9.1 | 6.7 |
-| 60 | 35.1 | 55.9 | 36,234 | 9.4 | 7.0 |
+The memory sample is the macOS physical footprint from `footprint -p`, once a minute.
+The gate fits a least-squares line to the 61 samples. It passes at a slope of at most 1% of the mean per 30 minutes.
 
-RSS swings by up to 10 MiB minute to minute. macOS compresses the mostly idle server, and RSS leaves compressed pages out.
-So the RSS gate is weak evidence on macOS. The footprint is smoother, and it grew 11.04% in the last 30 minutes.
-That growth is linear in writes, about 830 bytes per record. 2 `atticdb stats` reads, 40 minutes apart, account for it:
+Run 2026-12-04, steady phase 11:50 to 12:50. Exit 0.
+Slope -3,308 KiB per 30 minutes. Mean 717,056 KiB. Slope over mean -0.461%, limit 1%. No op failed.
 
-| Structure, per record written | Bytes |
-|---|---:|
-| Vector index | 272 |
-| Word index | 29 |
-| Tape index | 25 |
-| Retry keys: 1 per write, kept up to 1M per tenant by design | the rest, about 500 |
+| Minute | Footprint, MiB | Word index, MiB | Durable LSN | p99, ms |
+|---:|---:|---:|---:|---:|
+| 0 | 696.1 | 25.7 | 1,020,981 | - |
+| 5 | 710.5 | 26.0 | 1,035,876 | 8.3 |
+| 10 | 707.2 | 26.4 | 1,050,928 | 13.9 |
+| 15 | 695.3 | 26.8 | 1,065,757 | 8.9 |
+| 20 | 697.0 | 27.1 | 1,080,688 | 13.0 |
+| 25 | 708.4 | 27.5 | 1,095,694 | 10.1 |
+| 30 | 688.2 | 27.9 | 1,110,778 | 8.2 |
+| 35 | 690.9 | 28.2 | 1,125,827 | 9.6 |
+| 40 | 701.1 | 28.6 | 1,140,683 | 10.0 |
+| 45 | 709.5 | 29.0 | 1,155,737 | 10.2 |
+| 50 | 710.0 | 29.4 | 1,170,784 | 11.6 |
+| 55 | 690.7 | 29.7 | 1,185,780 | 11.1 |
+| 60 | 691.9 | 30.1 | 1,200,887 | 10.8 |
 
-The retry key share is inferred, since stats report entries, not bytes. Its cap is `dedup_per_tenant`.
-So no growth here is unexplained. A store holding steady at its retry key cap would show a leak more clearly.
-p99 stayed under 12 ms, except minute 2 at 43 ms and minute 7 at 390 ms.
-Nothing else ran at minute 7. A page-in of compressed memory is the likely cause, not measured.
-Nothing heavy ran with the soak. The only other load was those 2 `atticdb stats` reads.
+The footprint moves in steps of up to 30 MiB, up and down. That is 4% of the mean.
+So a slope this small sits inside the step noise. A slope under the limit is all this run shows.
+The word index indexes every revision, so it grew 4.4 MiB in the hour by design. Retry keys, revisions and vectors stayed flat.
+p99 per minute ran 7.9 to 28 ms, median 10.2 ms.
+The contention runs and 1 targeted `cargo test` ran during the warm-up, not the steady phase. Nothing else ran with it.
 
 # Hybrid search at scale (D132)
 

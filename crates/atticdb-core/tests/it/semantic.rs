@@ -212,8 +212,19 @@ enum Damage {
     AheadOfTape,
     /// Replaced by the file of a store with as many records, written at other times.
     OtherTape,
-    /// Cut to its first this many bytes, as a torn write leaves it. `usize::MAX` cuts 1 byte.
-    Torn(usize),
+    /// Cut short, as a torn write leaves it.
+    Torn(Cut),
+}
+
+/// Where a torn `VECTORS` file ends.
+#[derive(Clone, Copy, Debug)]
+enum Cut {
+    /// Inside the magic number.
+    Header,
+    /// Inside the last row, before the CRC.
+    Rows,
+    /// 1 byte short.
+    Crc,
 }
 
 const NOTES: [&str; 3] = [DECISION, "lunch was fine", "the kitten slept"];
@@ -274,8 +285,18 @@ fn reopen_after(damage: Damage, rebuilt: Option<&str>) {
         }
         Damage::AheadOfTape => write_file(io.as_ref(), &file, &other(0, 5)),
         Damage::OtherTape => write_file(io.as_ref(), &file, &other(1 << 40, 3)),
-        Damage::Torn(at) => {
-            let at = at.min(saved.len() - 1);
+        Damage::Torn(cut) => {
+            // Magic 8, version 4, dim 4, name length 2, the name, LSN 8, mark 22. Then rows
+            // of LSN 8, scale 4 and 16 codes, and a 4-byte CRC.
+            let (header, row) = (48 + "test-1".len(), 8 + 4 + 16);
+            let at = match cut {
+                Cut::Header => 4,
+                Cut::Rows => saved.len() - 4 - row / 2,
+                Cut::Crc => saved.len() - 1,
+            };
+            if matches!(cut, Cut::Rows) {
+                assert!(header + row < at, "{case}: the cut is past the header and a row");
+            }
             write_file(io.as_ref(), &file, &saved[..at]);
         }
     }
@@ -328,11 +349,10 @@ fn a_vectors_file_for_another_model_rebuilds() {
     reopen_after(Damage::OtherModel, Some("another model"));
 }
 
-/// Cut inside the header, inside the rows, and 1 byte short of the CRC's end.
 #[test]
 fn a_torn_vectors_file_rebuilds() {
-    for at in [10, 120, usize::MAX] {
-        reopen_after(Damage::Torn(at), Some("corrupt index file"));
+    for cut in [Cut::Header, Cut::Rows, Cut::Crc] {
+        reopen_after(Damage::Torn(cut), Some("corrupt index file"));
     }
 }
 
