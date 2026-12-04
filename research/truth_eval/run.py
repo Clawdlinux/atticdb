@@ -100,7 +100,6 @@ def run(atticdb: str, model: Path, seed: int, page: int, mem0: bool, spike: bool
     """Builds the corpus, runs every arm, and returns {"meta", "rows", "latency", "summary", "race"}."""
     corpus = data.corpus(seed, spike)
     pages = sorted({BASE_PAGE, page})
-    top = max(pages)
     from .embed import Potion  # numpy and tokenizers. Imported here so the tests need neither.
 
     rec = Rows(corpus)
@@ -152,11 +151,11 @@ def run(atticdb: str, model: Path, seed: int, page: int, mem0: bool, spike: bool
     if mem0:
         mem0_note = arms.mem0_ready()
         if mem0_note is None:
-            log(f"running Mem0 at top_k={top}. Smaller pages are its prefix")
-            got = arms.mem0_pages(seed, spike, top)
+            log(f"running Mem0, 1 search per question at each page size {pages}")
+            got = arms.mem0_pages(seed, spike, pages, len(corpus.queries), len(corpus.guard))
             for kind, score in (("truth", rec.truth), ("guard", rec.guard)):
-                for i, (hits, ms) in enumerate(got[kind]):
-                    for k in pages:
+                for k in pages:
+                    for i, (hits, ms) in enumerate(got[kind][k]):
                         score("mem0", k, i, hits, ms)
         else:
             log(f"Mem0 skipped: {mem0_note}")

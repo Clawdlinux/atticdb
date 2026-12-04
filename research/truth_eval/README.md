@@ -50,8 +50,8 @@ Notes on the arms:
 - facts-first reorders within the page. It can't change which hits are in the page.
   So its guard rate always equals hybrid's. The top-100 arm shows what pulling facts in from further down costs.
 - Mem0 uses the same config as `research/retry_residue_eval.py`. It runs in a child process with a fresh store.
-  It searches once at the largest page size. Smaller pages are its prefix.
-  Mem0 builds its pool from the top `max(4k, 60)` vectors, so pages 5 and 10 share 1 pool.
+  It writes the store once. Then it searches each question once per page size, with `top_k` set to that size.
+  No page is cut from a larger one.
 - `--mem0` skips the arm, with a printed reason, when `mem0` or Ollama's `nomic-embed-text:v1.5` is missing.
 - After the searches, 2 agents read the same revision of 50 topics and both write. The report counts refusals.
 

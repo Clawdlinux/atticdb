@@ -119,3 +119,26 @@ def test_rows_score_each_page_size_and_the_report_lists_them():
                        "race": {"pairs": 1, "refused": 1}})
     assert "Page size 5" in text and "Page size 10" in text and "Mem0 skipped: no Ollama" in text
     assert text.index("Guard answer in page") < text.index("Latency")
+
+
+def test_mem0_child_output_parses_per_page_size():
+    import json
+
+    from research.truth_eval import arms
+
+    good = {"truth": {"5": [[["a"], 1.0]], "10": [[["a", "b"], 2]]}, "guard": {"5": [], "10": []}}
+    got = arms.parse_mem0_output("log line\n" + json.dumps(good) + "\n", [5, 10], 1, 0)
+    assert got["truth"] == {5: [(["a"], 1.0)], 10: [(["a", "b"], 2.0)]}
+
+
+def test_mem0_child_output_that_cant_be_scored_is_a_search_error():
+    import json
+
+    import pytest
+
+    from research.truth_eval import arms
+
+    too_long = {"truth": {"5": [[["a"] * 6, 1.0]]}, "guard": {"5": []}}
+    for stdout in ("", "  \n", "not json", "[]", json.dumps({"truth": {}}), json.dumps(too_long)):
+        with pytest.raises(arms.SearchError):
+            arms.parse_mem0_output(stdout, [5], 1, 0)

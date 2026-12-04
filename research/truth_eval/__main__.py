@@ -23,14 +23,14 @@ def main(argv: list[str] | None = None) -> int:
     child = sub.add_parser("mem0-child")  # Internal: the Mem0 arm's child process.
     child.add_argument("root")
     child.add_argument("--seed", type=int, required=True)
-    child.add_argument("--page", type=int, required=True)
+    child.add_argument("--pages", type=int, nargs="+", required=True)
     child.add_argument("--spike", action="store_true")
     args = parser.parse_args(argv)
 
     from . import arms, run
 
     if args.cmd == "mem0-child":
-        print(json.dumps(arms.mem0_child(args.root, args.seed, args.spike, args.page)))
+        print(json.dumps(arms.mem0_child(args.root, args.seed, args.spike, args.pages)))
         return 0
     if not 1 <= args.page <= arms.SEARCH_CAP:
         parser.error(f"--page must be 1 to {arms.SEARCH_CAP}")

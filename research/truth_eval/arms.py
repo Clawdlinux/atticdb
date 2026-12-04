@@ -165,10 +165,12 @@ def mem0_ready() -> str | None:
     return None
 
 
-def mem0_child(root: str, seed: int, spike: bool, k: int) -> dict:
+def mem0_child(root: str, seed: int, spike: bool, pages: list[int]) -> dict:
     """Runs in the child. Same Memory config as retry_residue_eval.mem0_child.
 
-    Writes every text in time order with add(infer=False), then asks every question with top_k=k.
+    Writes every text in time order with add(infer=False). Then it asks every question once per
+    page size, with top_k set to that size. No page is cut from a larger one.
+    Returns {"truth": {k: [[page, ms], ...]}, "guard": {k: [[page, ms], ...]}}, with k as a string.
     """
     os.environ.update({"MEM0_DIR": root, "MEM0_TELEMETRY": "false"})
     from mem0 import Memory
@@ -187,24 +189,52 @@ def mem0_child(root: str, seed: int, spike: bool, k: int) -> dict:
         for _, text in corpus.texts():
             memory.add([{"role": "user", "content": text}], user_id=MEM0_USER, infer=False)
 
-        def ask(question: str) -> tuple[Page, float]:
+        def ask(question: str, k: int) -> tuple[Page, float]:
             start = time.perf_counter()
             hits = memory.search(question, filters={"user_id": MEM0_USER}, top_k=k)["results"]
             return [h["memory"] for h in hits], (time.perf_counter() - start) * 1000
 
-        truth = [ask(q.text) for q in corpus.queries]
-        guard = [ask(g.question) for g in corpus.guard]
-        return {"truth": truth, "guard": guard}
+        return {"truth": {str(k): [ask(q.text, k) for q in corpus.queries] for k in pages},
+                "guard": {str(k): [ask(g.question, k) for g in corpus.guard] for k in pages}}
     finally:
         memory.close()
         memory.vector_store.client.close()
 
 
-def mem0_pages(seed: int, spike: bool, k: int) -> dict:
-    """Pages of k hits per question, from a fresh Mem0 store in a child process."""
+def parse_mem0_output(stdout: str, pages: list[int], n_truth: int, n_guard: int) -> dict:
+    """The child's last stdout line as {"truth": {k: [(page, ms)]}, "guard": ...}, keyed by int k.
+
+    Anything else raises SearchError, so the run stops with a short message.
+    """
+    lines = stdout.strip().splitlines()
+    if not lines:
+        raise SearchError("the Mem0 child printed nothing")
+    try:
+        got = json.loads(lines[-1])
+    except ValueError as e:
+        raise SearchError(f"the Mem0 child's last line is not JSON: {lines[-1][:200]!r}") from e
+    out: dict[str, dict[int, list[tuple[Page, float]]]] = {}
+    for kind, n in (("truth", n_truth), ("guard", n_guard)):
+        by_k = got.get(kind) if isinstance(got, dict) else None
+        if not isinstance(by_k, dict):
+            raise SearchError(f"the Mem0 child's output has no {kind} pages")
+        out[kind] = {}
+        for k in pages:
+            rows = by_k.get(str(k))
+            ok = isinstance(rows, list) and len(rows) == n and all(
+                isinstance(r, list) and len(r) == 2 and isinstance(r[0], list) and len(r[0]) <= k
+                and all(isinstance(x, str) for x in r[0]) and isinstance(r[1], (int, float)) for r in rows)
+            if not ok:
+                raise SearchError(f"the Mem0 child's {kind} pages at size {k} are malformed")
+            out[kind][k] = [(r[0], float(r[1])) for r in rows]
+    return out
+
+
+def mem0_pages(seed: int, spike: bool, pages: list[int], n_truth: int, n_guard: int) -> dict:
+    """Pages per question at each size in `pages`, from 1 fresh Mem0 store in a child process."""
     with TemporaryDirectory(prefix="te-mem0-") as root:
         argv = [sys.executable, "-m", "research.truth_eval", "mem0-child", root, "--seed", str(seed),
-                "--page", str(k)] + (["--spike"] if spike else [])
+                "--pages", *map(str, pages)] + (["--spike"] if spike else [])
         try:
             r = subprocess.run(argv, cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True,
                                stdin=subprocess.DEVNULL, timeout=MEM0_TIMEOUT)
@@ -212,4 +242,4 @@ def mem0_pages(seed: int, spike: bool, k: int) -> dict:
             raise SearchError(f"the Mem0 child did not finish in {MEM0_TIMEOUT} s") from e
         if r.returncode != 0:
             raise SearchError(f"Mem0 child exited {r.returncode}: {r.stderr[-2000:]}")
-        return json.loads(r.stdout.strip().splitlines()[-1])
+        return parse_mem0_output(r.stdout, pages, n_truth, n_guard)
