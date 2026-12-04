@@ -22,6 +22,28 @@ All earlier sections in this file used asymmetric load: only Engine ran readers.
 Their ratios include reader contention on the engine side only.
 Set `G1_SYMMETRIC=0` to reproduce those traces. No symmetric numbers are recorded yet.
 
+# Hybrid search at scale (D132)
+
+Measured on Apple M4, macOS 27.2.1, with `cargo build --release --locked -p atticdb --features semantic`.
+The model is potion-base-8M. The old build is the parent commit. The new one is the 2 pass vector scan.
+
+Run `TMPDIR=/tmp PYTHONPATH=. python3 bench/hybrid_scale.py <bin> <potion dir> 1000 10000 100000 1000000`.
+Each size gets a fresh store of random notes, 12 to 24 words each. It times 60 searches per order, 10 hits each.
+
+| Notes | Old ranked p50 / p95, ms | Old hybrid p50 / p95, ms | New ranked p50 / p95, ms | New hybrid p50 / p95, ms |
+|---:|---:|---:|---:|---:|
+| 1,000 | 0.11 / 0.15 | 0.25 / 0.27 | 0.17 / 0.22 | 0.21 / 0.25 |
+| 10,000 | 0.12 / 0.14 | 1.12 / 1.18 | 0.14 / 0.18 | 0.27 / 0.33 |
+| 100,000 | 0.17 / 0.22 | 9.64 / 9.83 | 0.18 / 0.22 | 0.76 / 1.12 |
+| 1,000,000 | 0.58 / 1.18 | 92.38 / 93.81 | 0.99 / 6.28 | 5.68 / 9.64 |
+
+Ranked search doesn't read vectors. Its spread is run to run noise.
+At 1M notes the default 256 MiB budget stops the vector index at 986,896 vectors, in both builds.
+3 earlier runs scored by integers alone, with no exact pass. Their 100K hybrid p95 ranged from 0.87 to 1.78 ms.
+Their 1M p95 was 7.47 and 17.57 ms over 2 runs. So the exact pass adds little, and 1M p95 is noisy.
+The goals were 3 ms at 100K and 30 ms at 1M. `bench-hybrid.yml` checks 100K on `ubuntu-latest`.
+LoCoMo hybrid hit lists matched the old build on all 1,536 questions.
+
 # Ranked search on 100K turns
 
 Measured on Apple M4, macOS 27.2.1, with local release builds. The baseline is `b322cf5`.

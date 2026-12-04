@@ -1,0 +1,40 @@
+# Hybrid search latency at 100K notes (D132). The vector scan is exact, so its cost grows with the
+# store. It fails when the hybrid p95 passes 3 ms.
+# On demand, and on pull requests that touch the scan or this bench.
+name: bench-hybrid
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - crates/atticdb-core/src/vector_index.rs
+      - bench/hybrid_scale.py
+      - .github/workflows/bench-hybrid.yml
+permissions:
+  contents: read
+concurrency:
+  group: bench-hybrid-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  hybrid-100k:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      # The bench draws its words from /usr/share/dict/words.
+      - run: sudo apt-get update && sudo apt-get install -y wamerican
+      - run: cargo build --locked --release -p atticdb --features semantic
+      # Pinned files, checked by BLAKE3.
+      - run: target/release/atticdb model fetch --dir "$RUNNER_TEMP/potion-base-8M"
+      - run: >-
+          python3 bench/hybrid_scale.py "$PWD/target/release/atticdb" "$RUNNER_TEMP/potion-base-8M" 100000
+          --max-hybrid-p95 3
+        env:
+          PYTHONPATH: .
+          TMPDIR: /tmp
