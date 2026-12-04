@@ -602,14 +602,14 @@ pub struct Metrics {
     pub vector_index_rebuilt: Option<String>,
     /// Hybrid searches that scanned the vector index, since it was built, loaded or reset.
     #[cfg(feature = "semantic")]
-    pub vector_searches: u64,
+    pub vector_index_searches: u64,
     /// Rows those searches scored exactly after the integer pass (D132). Divided by
-    /// `vector_searches` it is the survivors per search.
+    /// `vector_index_searches` it is the survivors per search.
     #[cfg(feature = "semantic")]
-    pub vector_rows_rescored: u64,
+    pub vector_index_rows_rescored: u64,
     /// The integer dot product this CPU runs: `avx2` or `portable`.
     #[cfg(feature = "semantic")]
-    pub vector_dot_kernel: &'static str,
+    pub vector_index_dot_kernel: &'static str,
 }
 
 /// Writer availability. Reads retain the last durable view.
@@ -2884,11 +2884,11 @@ impl Engine {
             #[cfg(feature = "semantic")]
             vector_index_rebuilt: vectors.4,
             #[cfg(feature = "semantic")]
-            vector_searches: vectors.5,
+            vector_index_searches: vectors.5,
             #[cfg(feature = "semantic")]
-            vector_rows_rescored: vectors.6,
+            vector_index_rows_rescored: vectors.6,
             #[cfg(feature = "semantic")]
-            vector_dot_kernel: atticdb_sys::dot_i8_kernel(),
+            vector_index_dot_kernel: atticdb_sys::dot_i8_kernel(),
         })
     }
 }

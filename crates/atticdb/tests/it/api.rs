@@ -934,7 +934,13 @@ fn health_tracks_engine_state() {
         "facts gauge",
         "writer_sync_seconds_total counter",
     ];
-    for line in types.map(|t| format!("# TYPE atticdb_{t}")) {
+    #[cfg(feature = "semantic")]
+    let types = [
+        &types[..],
+        &["vector_index_searches_total counter", "vector_index_rows_rescored_total counter"],
+    ]
+    .concat();
+    for line in types.iter().map(|t| format!("# TYPE atticdb_{t}")) {
         assert!(text.lines().any(|got| got == line), "{line}: {text}");
     }
     let written: f64 = value("atticdb_writer_write_seconds_total").parse().unwrap();

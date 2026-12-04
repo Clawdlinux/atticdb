@@ -229,7 +229,7 @@ pub fn stats(engine: &Engine, instance: &str) -> Response {
 }
 
 /// `/v1/stats` counters. Its other numbers are gauges, and other `_ns` maxima become seconds.
-const COUNTERS: [&str; 22] = [
+const COUNTERS: [&str; 24] = [
     "writer_groups",
     "writer_group_requests",
     "superblock_installs",
@@ -252,6 +252,8 @@ const COUNTERS: [&str; 22] = [
     "hot_cache_hits",
     "hot_cache_misses",
     "hot_cache_dropped",
+    "vector_index_searches",
+    "vector_index_rows_rescored",
 ];
 
 /// A Prometheus histogram over fixed upper bounds, with one more bucket past the last.
@@ -400,9 +402,9 @@ pub fn stats_fields(engine: &Engine) -> Option<Value> {
         fields["vector_index_bytes"] = json!(m.vector_index_bytes);
         fields["vector_index_stopped"] = json!(m.vector_index_stopped);
         fields["vector_index_rebuilt"] = json!(m.vector_index_rebuilt);
-        fields["vector_searches"] = json!(m.vector_searches);
-        fields["vector_rows_rescored"] = json!(m.vector_rows_rescored);
-        fields["vector_dot_kernel"] = json!(m.vector_dot_kernel);
+        fields["vector_index_searches"] = json!(m.vector_index_searches);
+        fields["vector_index_rows_rescored"] = json!(m.vector_index_rows_rescored);
+        fields["vector_index_dot_kernel"] = json!(m.vector_index_dot_kernel);
     }
     Some(fields)
 }

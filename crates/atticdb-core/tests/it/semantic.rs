@@ -100,8 +100,8 @@ fn hybrid_search_finds_notes_by_meaning_and_keeps_exact_lookups() {
     // 3 hybrid searches from `first_turn` and 1 more. With fewer than 100 vectors every row
     // survives the integer pass, so each search rescores all 6.
     let m = engine.metrics().unwrap();
-    assert_eq!((m.vector_searches, m.vector_rows_rescored), (4, 4 * 6));
-    assert!(["avx2", "portable"].contains(&m.vector_dot_kernel));
+    assert_eq!((m.vector_index_searches, m.vector_index_rows_rescored), (4, 4 * 6));
+    assert!(["avx2", "portable"].contains(&m.vector_index_dot_kernel));
 
     // A forget resets the index. The rebuild leaves the hidden turn out.
     let s1 = Selector::Session { agent: "agent".into(), session: "s1".into() };

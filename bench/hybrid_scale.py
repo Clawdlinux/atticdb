@@ -96,12 +96,12 @@ def timed(client, queries, order):
 
 def scan(before, after):
     """The vector kernel and rows rescored per hybrid search between 2 stats reads."""
-    if "vector_searches" not in after:
+    if "vector_index_searches" not in after:
         return "this build doesn't report its vector scan"
-    searches = int(after["vector_searches"]) - int(before["vector_searches"])
-    rescored = int(after["vector_rows_rescored"]) - int(before["vector_rows_rescored"])
+    searches = int(after["vector_index_searches"]) - int(before["vector_index_searches"])
+    rescored = int(after["vector_index_rows_rescored"]) - int(before["vector_index_rows_rescored"])
     per = f"{rescored / searches:,.0f}" if searches > 0 else "n/a"
-    return f"vector kernel {after['vector_dot_kernel']}, {per} rows rescored per hybrid search"
+    return f"vector kernel {after['vector_index_dot_kernel']}, {per} rows rescored per hybrid search"
 
 
 def main(atticdb, model, sizes, hold=0.0):
