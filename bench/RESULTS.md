@@ -70,6 +70,8 @@ That fills every bounded structure a write touches. The retry keys hit their 1M 
 Each key holds its 17 revisions. The vector index stops at its 256 MiB budget, 986,896 vectors.
 The steady phase runs 60 minutes at 150 ops per second, with no appends.
 1 op in 3 is a `fact_put` overwrite on the same 64 keys. The rest are hybrid searches.
+The vector index stays stopped at its budget the whole time. So no new row is embedded or inserted.
+This soak covers the vector search path, not the embed and insert paths.
 
 Why 150 ops per second: it puts 179,906 overwrites through the full retry key table in the hour.
 That is 18% of it, and every write evicts 1 key. It also runs 360K hybrid searches over about 1M vectors.
@@ -133,6 +135,18 @@ On `ubuntu-latest` the first new build gave 5.46 / 6.67 ms at 100K, over the goa
 Portable x86_64 builds target SSE2, and there the integer loop widens bytes slowly.
 So `atticdb-sys` now runs an AVX2 copy of the loop when the CPU has it.
 `bench-hybrid.yml` checks 100K there. The bench prints the kernel and the rows rescored per search.
+
+`ubuntu-latest` hybrid p95 at 100K, 1 CI run each, against the 3 ms gate:
+
+| Commit | CPU | Kernel | Hybrid p95, ms |
+|---|---|---|---:|
+| `21c7ae8` | AMD EPYC 9V74 | avx2 | 2.25 |
+| `3f782ca` | AMD EPYC 7763 | avx2 | 2.89 |
+
+`ubuntu-latest` runners vary in CPU model, and the margin on the 7763 was thin.
+So `dot_i8_rows` now scores 256 rows per call. The CPU check runs once per block.
+The AVX2 row loop inlines the dot, so no row pays a call. Integer results are unchanged.
+On the M4 at `ffeb064`, 100K hybrid medians of 3 runs were 0.75 / 1.05 ms. The table above has 0.74 / 1.06.
 
 # Ranked search on 100K turns
 

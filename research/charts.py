@@ -80,7 +80,7 @@ def legend(x, y, items):
     return out
 
 
-def bars(x, y, w, h, title, groups, series, top=100.0):
+def bars(x, y, w, h, title, groups, series, top=100.0, label_size=11):
     """Grouped bars on a 0 to top axis.
 
     groups: [(label, [(value, label_on_bar) or None per series])]
@@ -108,7 +108,7 @@ def bars(x, y, w, h, title, groups, series, top=100.0):
             bx, by = gx + j * bar, y + h - bh
             out.append(f'<rect x="{bx:.1f}" y="{by:.1f}" width="{bar * 0.9:.1f}" '
                        f'height="{bh:.1f}" fill="{color}"/>')
-            out.append(f'<text x="{bx + bar * 0.45:.1f}" y="{by - 4:.1f}" font-size="11" '
+            out.append(f'<text x="{bx + bar * 0.45:.1f}" y="{by - 4:.1f}" font-size="{label_size}" '
                        f'text-anchor="middle">{escape(label)}</text>')
     return out
 
@@ -180,8 +180,10 @@ def truth():
     arms = [("AtticDB hybrid, before", "AtticDB hybrid", 3, "AtticDB hybrid, before", MUTED),
             ("AtticDB hybrid, after", "AtticDB hybrid", 4, "AtticDB hybrid, now", ATTIC),
             ("AtticDB hybrid, kind=fact", "AtticDB hybrid, kind=fact", 4, "AtticDB hybrid, kind=fact", ATTIC_DARK),
+            ("Embeddings only, cosine", "Embeddings only, cosine", 4, "Embeddings only", NOTE),
             ("SQLite FTS5, bm25", "SQLite FTS5, bm25", 4, "SQLite FTS5 BM25", SQLITE),
-            ("Mem0 2.2.1, infer=False", "Mem0 2.2.1, infer=False", 4, "Mem0 OSS 2.2.1", OTHER)]
+            ("Mem0 2.2.1, infer=False", "Mem0 2.2.1, infer=False", 4,
+             "Mem0 OSS 2.2.1, infer=False (no LLM update step)", OTHER)]
 
     def cell(value):
         return (pct(value), value.rstrip("%"))
@@ -189,23 +191,25 @@ def truth():
     groups = [(label, [cell(phrasing[p][c]) for p, _, _, _, _ in arms])
               for c, label in ((1, '"what is X now"'), (2, '"which X do we use"'), (3, "Synonym phrasing"))]
     groups.append(("All 450\nquestions", [cell(overall[o][c]) for _, o, c, _, _ in arms]))
-    body = bars(60, 95, 780, 220, "Current value first in a page of 10, in %", groups, [c for *_, c in arms])
-    body += legend(60, 370, [(label, color) for *_, label, color in arms])
+    body = bars(60, 95, 880, 220, "Current value first in a page of 10, in %", groups, [c for *_, c in arms],
+                label_size=10)
+    items = [(label, color) for *_, label, color in arms]
+    body += legend(60, 370, items[:4]) + legend(60, 390, items[4:])
     key = phrasing["AtticDB, fact read by key"][1]
     body += [
-        note(30, 400, "Loss: hybrid misses the 99% goal. A synonym question finds old chat, and the fact ranks "
+        note(30, 420, "Loss: hybrid misses the 99% goal. A synonym question finds old chat, and the fact ranks "
                       "below the page."),
-        note(30, 418, "Loss: kind=fact sees only the fused top 100 by words and by vectors (#308). "
+        note(30, 438, "Loss: kind=fact sees only the fused top 100 by words and by vectors (#308). "
                       f"Reading the fact by key: {key}."),
-        note(30, 436, "Synthetic, templated data: 150 topics, 450 questions, seed 7. It shows the mechanism, "
+        note(30, 456, "Synthetic, templated data: 150 topics, 450 questions, seed 7. It shows the mechanism, "
                       "not a field rate."),
-        note(30, 458, f"Source: {SOURCES['truth']}", 11),
+        note(30, 478, f"Source: {SOURCES['truth']}", 11),
     ]
-    title = "Current value first: AtticDB vs SQLite FTS5 and Mem0"
+    title = "Current value first: AtticDB vs embeddings, SQLite FTS5 and Mem0"
     desc = "Grouped bars at page size 10. " + "; ".join(
         f"{label}: now {phrasing[p][1]}, which {phrasing[p][2]}, synonym {phrasing[p][3]}, all {overall[o][c]}"
         for p, o, c, label, _ in arms)
-    return svg(880, 473, title, desc, body)
+    return svg(980, 493, title, desc, body)
 
 
 def handoff():

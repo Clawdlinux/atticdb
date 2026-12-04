@@ -27,7 +27,7 @@ Where the code lives, bottom up:
 
 | Crate | What it is | Start reading |
 |---|---|---|
-| `atticdb-sys` | The few Win32 calls AtticDB needs. Empty on other targets. | `src/win.rs` |
+| `atticdb-sys` | The few Win32 calls AtticDB needs, and the vector scan's AVX2 dot product. Only the dot product on other targets. | `src/win.rs`, `src/dot.rs` |
 | `atticdb-tape` | The append-only log: group commit, CRC32C frames, recovery. | [README](crates/atticdb-tape/README.md), `src/dir.rs` |
 | `atticdb-core` | Sessions, turns and keyed facts on top of the tape. | [README](crates/atticdb-core/README.md), `src/engine.rs` |
 | `atticdb` | The server, the CLI and the MCP adapter. | [README](crates/atticdb/README.md), `src/client.rs`, `src/mcp.rs` |

@@ -19,7 +19,7 @@ Design 0014 set 99%. Both direct phrasings reach 100.0%. The synonym phrasing ge
 | Embeddings, newest first | 20.0% | 20.0% | 18.2% | 18.2% | 74.7% | 100.0% | 100.0% |
 | AtticDB hybrid | 56.4% | 67.1% | 56.9% | 68.9% | 74.7% | 100.0% | 100.0% |
 | AtticDB hybrid, facts first in the page | 67.1% | 67.1% | 68.9% | 68.9% | 74.7% | 100.0% | 100.0% |
-| AtticDB hybrid, kind=fact | n/a | 93.3% | n/a | 98.0% | 0.0% | n/a | n/a |
+| AtticDB hybrid, kind=fact | n/a | 93.1% | n/a | 98.0% | 0.0% | n/a | n/a |
 | AtticDB hybrid, facts first from the top 100 | 93.1% | 93.1% | 98.0% | 98.0% | 0.0% | 20.0% | 51.0% |
 | AtticDB words only | 22.4% | 66.7% | 22.4% | 66.7% | 74.7% | 100.0% | 100.0% |
 | AtticDB, fact read by key | 100.0% | 100.0% | 100.0% | 100.0% | 0.0% | n/a | n/a |
@@ -52,7 +52,7 @@ The baseline did not record this table. These are after only.
 |---|---:|---:|---:|---:|---:|
 | Embeddings only, cosine | 36.7% | 42.7% | 2.0% | 13.7% | 66.7% |
 | AtticDB hybrid | 100.0% | 100.0% | 1.3% | 67.3% | 66.7% |
-| AtticDB hybrid, kind=fact | 100.0% | 100.0% | 80.0% | 94.0% | 91.2% |
+| AtticDB hybrid, kind=fact | 100.0% | 100.0% | 79.3% | 93.5% | 92.1% |
 | AtticDB hybrid, facts first from the top 100 | 100.0% | 100.0% | 79.3% | 93.5% | 92.1% |
 | AtticDB words only | 100.0% | 100.0% | 0.0% | 66.7% | 66.7% |
 | AtticDB, fact read by key | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% |
@@ -67,7 +67,10 @@ The baseline did not record this table. These are after only.
 - Loss: the synonym phrasing. Hybrid gets 6.7% at 10 and 1.3% at 5.
   A synonym question finds old chat. The fact ranks below the page, so facts first can't move it up.
 - Loss: a hybrid page still holds an old value for 74.7% of questions at 10. Facts first reorders. It doesn't drop.
-- Hybrid with `kind=fact` gets 98.0% at 10 and 93.3% at 5. On the synonym phrasing it gets 94.0% and 80.0%.
+- Hybrid with `kind=fact` gets 98.0% at 10 and 93.1% at 5. On the synonym phrasing it gets 94.0% and 79.3%.
+- `kind=fact` matches facts first from the top 100 on every question, at both sizes. Both read the same fused list.
+  A first run of this note had 93.3% at 5. That build's walk dropped turns before scoring, unlike the index.
+  So a ranking moved with where the walk stopped. The walk now scores both kinds, and only the read skips.
 - Loss: `kind=fact` in hybrid order sees only the fused top 100 by words and top 100 by vectors.
   A weak fact below both lists is missing. That is [#308](https://github.com/Clawdlinux/atticdb/issues/308).
 - `kind=fact` returns no turns. So it has no guard rate. An agent asks for it when it wants a decision.
@@ -79,8 +82,9 @@ The baseline did not record this table. These are after only.
 
 ## Run
 
-- AtticDB at `21c7ae8`: `atticdb --version` prints `atticdb 0.1.0+dev`. A release build with `--features semantic`.
-  Binary SHA-256 `1aef18c85ba18ebc618bc52fd63cfba6e98441352ec31ba15593ea152dc90e9d`.
+- AtticDB at `ffeb064` on the branch of PR #307: `atticdb --version` prints `atticdb 0.1.0+dev`.
+  A release build with `--features semantic`.
+  Binary SHA-256 `0ad910aaffad6bf5e7c361747eac07805b622a4394ed875dda8586dcd1762f35`.
 - potion-base-8M `model.safetensors` SHA-256 `f65d0f325faadc1e121c319e2faa41170d3fa07d8c89abd48ca5358d9a223de2`.
 - Mem0 `mem0ai` 2.2.1, `qdrant-client` 1.20.0, Ollama 0.17.0, `nomic-embed-text:v1.5` digest `0a109f422b47`.
 - Python 3.12.12, numpy 2.5.5, `tokenizers` 0.22.1, seed 7. 1 Apple M4 Mac.
@@ -88,8 +92,10 @@ The baseline did not record this table. These are after only.
   The quality tables were identical, byte for byte, within each page setting.
   The page 5 tables from the `--page 10` runs matched the `--page 5` runs.
 - Latency per question at page size 10, medians of the 3 `--page 10` runs, p50 / p95 ms.
-  Hybrid 0.15 / 0.21. Hybrid `kind=fact` 0.13 / 0.17. Key read 0.02 / 0.03.
-  SQLite FTS5 0.05 / 0.08. Mem0 29.28 / 40.05. The baseline's 1 run had hybrid at 0.24 / 0.29.
+  Hybrid 0.15 / 0.20. Hybrid `kind=fact` 0.17 / 0.22. Key read 0.02 / 0.03.
+  SQLite FTS5 0.05 / 0.08. Mem0 31.43 / 43.81. The baseline's 1 run had hybrid at 0.24 / 0.29.
+  The first run of this note, at `21c7ae8` on the same branch, had `kind=fact` at 0.13 / 0.17.
+  Its walk skipped turns unread. Now it scores them, up to 64 records per search.
 
 ```sh
 TMPDIR=/tmp PYTHONPATH=. python -m research.truth_eval run \
