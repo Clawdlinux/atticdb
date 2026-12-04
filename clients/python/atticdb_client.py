@@ -202,11 +202,12 @@ class Client:
         query = _query(prefix=prefix, after=after, limit=limit, max_bytes=max_bytes)
         return self._read(f"/v1/facts/list?{query}", (200,))
 
-    def search(self, query, limit=None, before=None, max_bytes=None, order=None):
+    def search(self, query, limit=None, before=None, max_bytes=None, order=None, kind=None):
         """Returns `{"hits", "next"}`: turns and current facts holding every word of
         `query`, newest first. Pass `next` as `before` for the next page.
-        `order="relevance"` ranks hits instead, with `next` null. Unset sends no `order`."""
-        query = _query(q=query, limit=limit, before=before, max_bytes=max_bytes, order=order)
+        `order="relevance"` ranks hits instead, with `next` null. Unset sends no `order`.
+        A ranked page puts current facts first. `kind="fact"` or `"turn"` keeps 1 kind."""
+        query = _query(q=query, limit=limit, before=before, max_bytes=max_bytes, order=order, kind=kind)
         return self._read(f"/v1/search?{query}", (200,))
 
     def health(self):

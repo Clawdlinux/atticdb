@@ -478,7 +478,8 @@ fn tool_schemas() -> Value {
                 By default it ranks by relevance: a hit holds any query word, and rarer words \
                 count more. Pass a whole question if you like. order=newest needs every word \
                 and returns newest first, with before for paging. Use it when you don't know \
-                the fact key or the session.",
+                the fact key or the session. Current facts come first. kind=fact returns only \
+                facts.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -488,6 +489,7 @@ fn tool_schemas() -> Value {
                         "enum": ["relevance", "newest"],
                         "default": "relevance",
                     },
+                    "kind": {"type": "string", "enum": ["fact", "turn"]},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
                     "before": {"type": "integer", "minimum": 1},
                     "max_bytes": {"type": "integer", "minimum": 0, "default": 65536},

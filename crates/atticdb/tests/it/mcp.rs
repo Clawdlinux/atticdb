@@ -1265,7 +1265,8 @@ fn memory_search_ranks_by_default() {
     let described = "Find past turns and facts by words, across every session and agent. By \
         default it ranks by relevance: a hit holds any query word, and rarer words count more. \
         Pass a whole question if you like. order=newest needs every word and returns newest \
-        first, with before for paging. Use it when you don't know the fact key or the session.";
+        first, with before for paging. Use it when you don't know the fact key or the session. \
+        Current facts come first. kind=fact returns only facts.";
     let described = match cfg!(feature = "semantic") {
         true => format!(
             "{described} order=hybrid also finds notes by meaning, such as a question about \
@@ -1325,6 +1326,48 @@ fn memory_search_ranks_by_default() {
     assert!(page["next"].is_u64(), "{out}");
     let (out, err) = shell(&["--query", "melanie", "--order", "oldest"], 2);
     assert!(out.is_empty() && err.contains("--order must be relevance, newest or hybrid"), "{err}");
+    assert_eq!(a.close().0.code(), Some(0), "{}", a.process.stderr());
+}
+
+/// `memory_search` takes `kind`: `fact` or `turn`. A ranked page puts current facts first.
+#[test]
+fn memory_search_takes_kind() {
+    let dir = Dir::new();
+    let (_running, _, mut a, _) = two_writers(&dir);
+    let tools = a.request("tools/list", json!({}))["result"]["tools"].clone();
+    let tool = tools.as_array().unwrap().iter().find(|t| t["name"] == "memory_search").unwrap();
+    let kind = json!({"type": "string", "enum": ["fact", "turn"]});
+    assert_eq!(tool["inputSchema"]["properties"]["kind"], kind, "{tool}");
+    let described = tool["description"].as_str().unwrap();
+    assert!(
+        described.contains(" Current facts come first. kind=fact returns only facts."),
+        "{described}"
+    );
+    let set = json!({"key": "payments/policy", "content": "the limit is 5", "op_id": "f1"});
+    committed(&a.call("fact_set", set), "fact_set");
+    let (old, new) = ("retry limit was 3", "retry limit raised to 4");
+    for content in [old, new] {
+        appended(&a.call("memory_append", json!({"content": content})), content);
+    }
+    let search = |a: &mut Mcp, args: Value| {
+        let result = a.call("memory_search", args);
+        let hits = result["structuredContent"]["hits"].as_array().cloned().unwrap_or_default();
+        let found: Vec<String> =
+            hits.iter().map(|hit| format!("{} {}", hit["kind"], hit["content"])).collect();
+        (result, found)
+    };
+    let (_, all) = search(&mut a, json!({"query": "retry limit"}));
+    let (fact, old, new) =
+        (r#""fact" "the limit is 5""#, format!(r#""turn" "{old}""#), format!(r#""turn" "{new}""#));
+    assert_eq!(all, [fact.to_owned(), new.clone(), old.clone()]);
+    let (_, facts) = search(&mut a, json!({"query": "retry limit", "kind": "fact"}));
+    assert_eq!(facts, [fact]);
+    let (_, turns) = search(&mut a, json!({"query": "limit", "order": "newest", "kind": "turn"}));
+    assert_eq!(turns, [new, old]);
+    for kind in [json!("facts"), json!(1)] {
+        let (bad, _) = search(&mut a, json!({"query": "limit", "kind": kind}));
+        assert_eq!((&bad["isError"], text(&bad)), (&json!(true), "kind must be fact or turn"));
+    }
     assert_eq!(a.close().0.code(), Some(0), "{}", a.process.stderr());
 }
 

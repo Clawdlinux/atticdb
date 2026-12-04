@@ -108,6 +108,7 @@ def test_search_pages_newest_first(server, listener):
     # The first hit always fits. The page stops before going over max_bytes.
     small = client.search("alpha", max_bytes=1)
     assert len(small["hits"]) == 1 and small["next"]
+    assert [h["kind"] for h in client.search("alpha", kind="turn")["hits"]] == ["turn", "turn"]
     with pytest.raises(Error, match="GET /v1/search failed"):
         client.search(" ")
 

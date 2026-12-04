@@ -191,6 +191,7 @@ fn compression_migrates_one_way_and_retries_match_across_modes() {
             max_bytes: 1 << 20,
             visits: 1000,
             order: SearchOrder::Newest,
+            kind: None,
         };
         let hits = engine.search("tenant", query).unwrap().hits;
         assert_eq!(hits.len(), 1, "{case}: search reads compressed content");
@@ -212,6 +213,7 @@ fn compression_migrates_one_way_and_retries_match_across_modes() {
         max_bytes: 1 << 20,
         visits: 1000,
         order: SearchOrder::Newest,
+        kind: None,
     };
     assert!(engine.search("tenant", query).unwrap().hits.is_empty(), "absent from search");
     let query = atticdb_core::RecordQuery {

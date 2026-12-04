@@ -23,8 +23,10 @@ from . import arms, data
 BASE_PAGE = 5
 RACE_TOPICS = 50
 ARMS = ("embeddings", "embeddings-newest", "atticdb-hybrid", "atticdb-hybrid-facts-first",
-        "atticdb-hybrid-facts-top100", "atticdb-words", "atticdb-key", "sqlite-fts5", "mem0")
-NO_GUARD = ("atticdb-key",)  # A guard answer is a turn. It has no key to read.
+        "atticdb-hybrid-facts-top100", "atticdb-hybrid-kind-fact", "atticdb-words", "atticdb-key",
+        "sqlite-fts5", "mem0")
+# A guard answer is a turn. These arms can't return 1: no key to read, or facts only.
+NO_GUARD = ("atticdb-key", "atticdb-hybrid-kind-fact")
 
 
 def _stderr(msg: str) -> None:
@@ -138,6 +140,9 @@ def run(atticdb: str, model: Path, seed: int, page: int, mem0: bool, spike: bool
                         score(arm, k, i, arms.texts(hits), ms)
                         if order == "hybrid":
                             score("atticdb-hybrid-facts-first", k, i, arms.texts(arms.facts_first(hits)), ms)
+                    if asked is questions:
+                        hits, ms = arms.search(c, q, k, "hybrid", kind="fact")
+                        score("atticdb-hybrid-kind-fact", k, i, arms.texts(hits), ms)
                 hits, ms = arms.search(c, q, arms.SEARCH_CAP, "hybrid")
                 for k in pages:
                     score("atticdb-hybrid-facts-top100", k, i, arms.texts(arms.facts_first(hits)), ms)

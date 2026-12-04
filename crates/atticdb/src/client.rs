@@ -1244,9 +1244,9 @@ fn note(reasons: &mut Vec<String>, reason: String) -> String {
     reasons.join("; ")
 }
 
-/// The `/v1/search` target for `memory_search`'s `args`, and whether it sends `order`.
-/// Ranked unless `order` is "newest". Newest sends no `order`, as before ranked search, so an
-/// older server still answers it.
+/// The `/v1/search` target for `memory_search`'s `args`, and whether it sends a parameter an
+/// older server may not know: `order` or `kind`. Ranked unless `order` is "newest". Newest
+/// sends no `order`, as before ranked search, so an older server still answers it.
 fn search_target(args: &Value) -> Result<(String, bool), String> {
     let query = string(args, "query")?.ok_or("query is required")?;
     let (limit, max_bytes) =
@@ -1257,14 +1257,20 @@ fn search_target(args: &Value) -> Result<(String, bool), String> {
         (_, Some("newest")) => "",
         _ => return Err("order must be relevance, hybrid or newest".to_owned()),
     };
+    let kind = match (&args["kind"], args["kind"].as_str()) {
+        (Value::Null, _) => "",
+        (_, Some("fact")) => "&kind=fact",
+        (_, Some("turn")) => "&kind=turn",
+        _ => return Err("kind must be fact or turn".to_owned()),
+    };
     let newest = order.is_empty();
     let mut target =
-        format!("/v1/search?q={}{order}&limit={limit}&max_bytes={max_bytes}", encode(&query));
+        format!("/v1/search?q={}{order}{kind}&limit={limit}&max_bytes={max_bytes}", encode(&query));
     if !args["before"].is_null() {
         target += &format!("&before={}", number(args, "before", 0)?);
     }
     // A q over 1024 bytes gets the same 400 from any server, so it says nothing of the version.
-    Ok((target, !newest && query.len() <= 1024))
+    Ok((target, (!newest || !kind.is_empty()) && query.len() <= 1024))
 }
 
 /// Whether `reply` is the 400 a server sends for a query parameter it doesn't know.
@@ -1638,6 +1644,16 @@ mod tests {
         assert_eq!(target(json!({"query": "a b", "order": "hybrid"})), Ok((hybrid, true)));
         let long = target(json!({"query": "x".repeat(1025)})).unwrap();
         assert!(long.0.contains("&order=relevance") && !long.1, "a long q is 400 anywhere");
+        let facts = "/v1/search?q=a%20b&order=relevance&kind=fact&limit=10&max_bytes=65536";
+        assert_eq!(target(json!({"query": "a b", "kind": "fact"})), Ok((facts.to_owned(), true)));
+        // An older server doesn't know kind, even in newest order.
+        let turns = "/v1/search?q=a%20b&kind=turn&limit=10&max_bytes=65536".to_owned();
+        let newest = json!({"query": "a b", "order": "newest", "kind": "turn"});
+        assert_eq!(target(newest), Ok((turns, true)));
+        for kind in [json!("facts"), json!(1), json!("")] {
+            let bad = target(json!({"query": "a", "kind": kind}));
+            assert_eq!(bad, Err("kind must be fact or turn".to_owned()), "{kind}");
+        }
         for order in [json!("oldest"), json!(1), json!("")] {
             let bad = target(json!({"query": "a", "order": order}));
             assert_eq!(bad, Err("order must be relevance, hybrid or newest".to_owned()), "{order}");

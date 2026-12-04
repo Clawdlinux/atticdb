@@ -220,6 +220,25 @@ pub enum SearchOrder {
     #[cfg(feature = "semantic")]
     Hybrid,
 }
+/// Which records `search` returns (D131).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SearchKind {
+    /// Current facts only.
+    Fact,
+    /// Turns only.
+    Turn,
+}
+
+impl SearchKind {
+    /// Whether a search for `kind` reads a record of tape kind `record`. None reads both.
+    fn reads(kind: Option<Self>, record: Kind) -> bool {
+        match kind {
+            None => matches!(record, Kind::Turn | Kind::Fact),
+            Some(Self::Fact) => record == Kind::Fact,
+            Some(Self::Turn) => record == Kind::Turn,
+        }
+    }
+}
 /// What a reader may see. A record outside it is skipped as if it weren't there: it fills no
 /// page and costs no byte budget, and no cursor names it. Calls run under the state lock, so
 /// they must be quick.
@@ -233,6 +252,14 @@ pub trait View {
     fn all(&self) -> bool {
         false
     }
+}
+
+/// A ranked page with its current facts moved above its turns (D131). The sort is stable, so
+/// each kind keeps its ranked order. It only reorders the page. A fact outside it isn't pulled
+/// in, so the page holds the same hits and bytes.
+fn facts_first(mut hits: Vec<Hit>) -> Vec<Hit> {
+    hits.sort_by_key(|hit| !matches!(hit, Hit::Fact(_)));
+    hits
 }
 
 /// A [`View`] of every record.
@@ -276,6 +303,9 @@ pub struct SearchQuery {
     pub visits: usize,
     /// How hits are matched and ordered.
     pub order: SearchOrder,
+    /// Only this kind of record, or both when None. The other kind is skipped as it is read:
+    /// it fills no page, but it still costs its visit. Newest order keeps its order and cursor.
+    pub kind: Option<SearchKind>,
 }
 /// One search result.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1788,7 +1818,8 @@ impl Engine {
     /// Visits at most `query.visits` records; `next` resumes below them.
     ///
     /// In relevance order, a hit needs only 1 query word. Hits are ranked by summed IDF in 1
-    /// page of at most `query.limit`, with no `next`. It first waits up to
+    /// page of at most `query.limit`, with no `next`. Current facts in that page come first
+    /// (D131). It first waits up to
     /// [`EngineOptions::search_index_wait`] for the word index to cover the snapshot.
     pub fn search(&self, tenant: &str, query: SearchQuery) -> Result<SearchPage> {
         self.search_in(tenant, query, &Everything)
@@ -1839,9 +1870,8 @@ impl Engine {
         // Every visited record is checked by `pick`, so the result is the same either way.
         let watermark = self.indexer.current(|index| index.lsn).unwrap_or(0);
         let indexed = watermark.min(top.saturating_sub(self.walk_first));
-        let mine = |header: &Header| {
-            header.tenant_id == id && matches!(header.kind, Kind::Turn | Kind::Fact)
-        };
+        let mine =
+            |header: &Header| header.tenant_id == id && SearchKind::reads(query.kind, header.kind);
         let (mut hits, mut bytes, mut visited, mut reader) =
             (Vec::new(), 0usize, 0usize, self.tape.reader());
         // The last LSN visited. Out of visits, `next` resumes below it: in the walk that's
@@ -1898,7 +1928,8 @@ impl Engine {
     /// Turns and current facts holding at least 1 query word, best first. A record scores the
     /// summed IDF of the words it holds. Ties go newest first. Returns at most `query.limit`
     /// hits in 1 page, with no `next`. Hits come from the walked records, plus as many indexed
-    /// ones as the rest of `visits` allows, in score order.
+    /// ones as the rest of `visits` allows, in score order. The full page is then ordered
+    /// facts first, as [`facts_first`] says.
     ///
     /// `visits` bounds record reads. The index work grows with the query words' postings.
     ///
@@ -1976,9 +2007,8 @@ impl Engine {
             let held = scored.iter().filter(|(word, stem, _)| has(word) || stem.is_some_and(has));
             held.map(|&(_, _, weight)| weight).reduce(|sum, weight| sum + weight)
         };
-        let mine = |header: &Header| {
-            header.tenant_id == id && matches!(header.kind, Kind::Turn | Kind::Fact)
-        };
+        let mine =
+            |header: &Header| header.tenant_id == id && SearchKind::reads(query.kind, header.kind);
         let (mut visited, mut reader) = (0usize, self.tape.reader());
         // The lowest LSN the walk read. Hybrid search reads records at or above it for free.
         #[cfg(feature = "semantic")]
@@ -2053,7 +2083,7 @@ impl Engine {
                     break;
                 }
             }
-            return Ok(SearchPage { hits, next: None });
+            return Ok(SearchPage { hits: facts_first(hits), next: None });
         }
         // Heapify once. Only order the candidates we need to read.
         let mut ranked = BinaryHeap::from(ranked);
@@ -2079,7 +2109,7 @@ impl Engine {
                 break;
             }
         }
-        Ok(SearchPage { hits, next: None })
+        Ok(SearchPage { hits: facts_first(hits), next: None })
     }
 
     /// The word ranking fused with the vector ranking for `text`, best first. Each list gives

@@ -366,6 +366,38 @@ fn reads_show_only_the_scope() {
     }
 }
 
+/// `kind=fact` shows a scoped token only the facts it reads, in every order. The other keys
+/// fill no page, so a sandbox can't tell they exist.
+#[test]
+fn kind_fact_hides_keys_a_scoped_token_cannot_read() {
+    let store = Store::start();
+    for order in ["", "&order=relevance"] {
+        for limit in [1, 100] {
+            let target = format!("/v1/search?q=zebra&kind=fact&limit={limit}{order}");
+            let (status, page) = store.get(SANDBOX, &target);
+            assert_eq!(status, 200, "{target}: {page}");
+            let text = page.to_string();
+            for word in OUTSIDE {
+                assert!(!text.contains(word), "{target} shows {word}: {text}");
+            }
+            let hits = page["hits"].as_array().unwrap();
+            let keys: Vec<&str> = hits.iter().map(|hit| hit["key"].as_str().unwrap()).collect();
+            assert_eq!(keys, ["sandbox/run-42/task"], "{target}");
+            // A full newest page names its own hit. The rest of the walk finds nothing.
+            let next = &page["next"];
+            assert!(next.is_null() || *next == hits[0]["lsn"], "{target}: {page}");
+            if let Some(next) = next.as_u64() {
+                let (_, rest) = store.get(SANDBOX, &format!("{target}&before={next}"));
+                assert_eq!(rest, json!({"hits": [], "next": null}), "{target}");
+            }
+            // The owner sees all 7 keys, so the filter only hid what the scope hides.
+            let (_, all) =
+                store.get(TOKEN_A, &format!("/v1/search?q=zebra&kind=fact&limit=100{order}"));
+            assert_eq!(all["hits"].as_array().unwrap().len(), 7, "{all}");
+        }
+    }
+}
+
 /// A purge erases forgotten records from disk, and their placeholders say `purged`. They go
 /// through the same scope checks: a token sees a purged placeholder only where it reads.
 #[test]
@@ -435,8 +467,9 @@ fn relevance_order_says_nothing_about_hidden_records() {
         let body = append("copilot", "hidden-s", "acquisition", &format!("deal {i}"));
         assert_eq!(store.post(TOKEN_A, "/v1/append", &body).0, 200);
     }
-    let fact = put("sandbox/run-42/ref", "quokka", "ref");
-    assert_eq!(store.post(SANDBOX, "/v1/facts/put", &fact).0, 200);
+    // 2 turns, not a fact and a turn: a ranked page puts facts first (D131), whatever the words.
+    let older = append("", "run-42", "quokka", "ref");
+    assert_eq!(store.post(SANDBOX, "/v1/append", &older).0, 200);
     let turn = append("", "run-42", "acquisition merger", "cand");
     assert_eq!(store.post(SANDBOX, "/v1/append", &turn).0, 200);
     // Words weigh by the word index, built in the background.

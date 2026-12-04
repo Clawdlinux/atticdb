@@ -6,6 +6,7 @@ Arms are fixed before any run, and never tuned on answers.
   atticdb-hybrid             facts by fact_put with if_lsn, turns by append, search order=hybrid
   atticdb-hybrid-facts-first the same page, facts moved above turns
   atticdb-hybrid-facts-top100 the top 100 hybrid hits, facts moved above turns, cut to k
+  atticdb-hybrid-kind-fact   search order=hybrid with kind=fact: current facts only
   atticdb-words              search order=relevance, words only
   atticdb-key                the agent reads the fact by key with fact_get, as the chat-start block does
   sqlite-fts5                every statement and turn in 1 FTS5 table, content words OR'd, bm25 order
@@ -100,10 +101,11 @@ def ingest(client, corpus: data.Corpus) -> None:
             client.append("claude-code", "s1", [{"role": "assistant", "content": text}])
 
 
-def search(client, question: str, k: int, order: str) -> tuple[list[dict], float]:
+def search(client, question: str, k: int, order: str, kind: str | None = None) -> tuple[list[dict], float]:
+    """1 page of hits. `kind` is sent only when set."""
     start = time.perf_counter()
     try:
-        reply = client.search(question, limit=k, order=order)
+        reply = client.search(question, limit=k, order=order, **({"kind": kind} if kind else {}))
     except atticdb_client.Error as e:
         raise SearchError(str(e)) from e
     ms = (time.perf_counter() - start) * 1000

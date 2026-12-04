@@ -359,8 +359,15 @@ fn put_supersede_delete_condition_and_reopen() {
         indexed(&engine);
         for (words, hits) in [("needle", 0), ("stays", 1)] {
             let (query, order) = (words.into(), SearchOrder::Newest);
-            let query =
-                SearchQuery { query, before: None, limit: 9, max_bytes: 99, visits: 99, order };
+            let query = SearchQuery {
+                query,
+                before: None,
+                limit: 9,
+                max_bytes: 99,
+                visits: 99,
+                order,
+                kind: None,
+            };
             let found = engine.search("f", query).unwrap().hits.len();
             assert_eq!(found, hits, "{case}: {words}");
         }

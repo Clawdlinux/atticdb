@@ -1,8 +1,8 @@
 use crate::support::{indexed, open, options, scope, turn, Only};
 use atticdb_core::{
     forget::Selector, Engine, EngineOptions, ErrorKind, Everything, Hit, NewFact, NewTurn, Outcome,
-    Record, RecordKind, RecordQuery, Role, Scope, SearchOrder, SearchQuery, SessionQuery, View,
-    WindowQuery,
+    Record, RecordKind, RecordQuery, Role, Scope, SearchKind, SearchOrder, SearchQuery,
+    SessionQuery, View, WindowQuery,
 };
 use atticdb_tape::{HookIo, Op, SimDisk};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +27,7 @@ fn q(words: &str) -> SearchQuery {
         max_bytes: 1 << 20,
         visits: 1 << 20,
         order: SearchOrder::Newest,
+        kind: None,
     }
 }
 
@@ -884,7 +885,8 @@ fn ranked_search_never_shows_hidden_records() {
         let query = r("zebra quilt kayak");
         let visible = ["pets=a quilt", "s2:kayak trip"];
         let first = ranked(&engine, "tenant", query.clone());
-        assert_eq!(first, ["s1:zebra quilt kayak", visible[0], visible[1]], "walk {walk}");
+        // The fact comes first in a ranked page (D131), then the turns by score.
+        assert_eq!(first, [visible[0], "s1:zebra quilt kayak", visible[1]], "walk {walk}");
         // The index keeps a forgotten turn's tokens until restart. It still never shows.
         let s1 = Selector::Session { agent: "agent".into(), session: "s1".into() };
         engine.forget("tenant", s1, None, None).unwrap();
@@ -1000,7 +1002,9 @@ fn search_waits_for_the_index_at_most_search_index_wait() {
     let all = ranked(&engine, "tenant", SearchQuery { limit: 100, ..r("zqmark deploy staging") });
     assert!(started.elapsed() >= Duration::from_millis(50), "it waited");
     assert_eq!(all.len(), 32, "every hit, from the walk");
-    assert_eq!(all[30..], rare, "with no record indexed, 2 common words beat 1 rare word");
+    // The fact comes first in a ranked page (D131). The turns follow by score.
+    assert_eq!(all[0], rare[0], "the fact first");
+    assert_eq!(all[31], rare[1], "with no record indexed, 2 common words beat 1 rare word");
     assert_eq!(engine.metrics().unwrap().search_index_lsn, 0, "still held");
 
     // Each of these would wait a minute if it waited at all.
@@ -1055,8 +1059,10 @@ fn ranked_search_weighs_words_by_what_the_view_sees() {
         // The hidden records score highest, but cost no visit: 2 visits read both hits.
         let two = SearchQuery { visits: 2, ..r("zebra acquisition") };
         assert_eq!(ranked_in(&engine, "tenant", two, &view), want, "walk {walk}");
-        // The owner sees the hidden records, and the word they share weighs less.
-        let owner = ranked(&engine, "tenant", r("zebra acquisition"));
+        // The owner sees the hidden records, and the word they share weighs less. Turns only,
+        // as a ranked page puts the `deal` fact first (D131). `kind` doesn't change weights.
+        let turns = SearchQuery { kind: Some(SearchKind::Turn), ..r("zebra acquisition") };
+        let owner = ranked(&engine, "tenant", turns);
         assert_eq!(owner[..3], ["secret:zebra acquisition"; 3], "walk {walk}");
         assert_eq!(owner[3], "mine:zebra", "walk {walk}");
     }

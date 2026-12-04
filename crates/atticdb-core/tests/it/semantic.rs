@@ -33,6 +33,7 @@ fn search_in(engine: &Engine, words: &str, order: SearchOrder, view: &dyn View) 
         max_bytes: 1 << 20,
         visits: 1 << 20,
         order,
+        kind: None,
     };
     let page = engine.search_in("tenant", query, view).unwrap();
     assert_eq!(page.next, None, "{words}: ranked results have no next page");
@@ -85,13 +86,15 @@ fn hybrid_search_finds_notes_by_meaning_and_keeps_exact_lookups() {
     // No rare word is shared: "we" is under 3 chars, so words alone find nothing.
     let question = "what did we decide about the database";
     assert!(!search(&engine, question, SearchOrder::Relevance).contains(&DECISION.to_owned()));
-    assert_eq!(search(&engine, question, SearchOrder::Hybrid)[0], DECISION);
-    assert_eq!(
-        search(&engine, "when do we deploy", SearchOrder::Hybrid)[0],
-        "we ship the release on friday"
-    );
+    // The best turn. A ranked page puts the fact first (D131), and hybrid can find it by vector.
+    let first_turn = |words: &str| {
+        let hits = search(&engine, words, SearchOrder::Hybrid);
+        hits.into_iter().find(|hit| !hit.starts_with("build.runner=")).unwrap()
+    };
+    assert_eq!(first_turn(question), DECISION);
+    assert_eq!(first_turn("when do we deploy"), "we ship the release on friday");
     // A ticket id ranks first in both lists. Word-only order still exists for exact lookups.
-    assert_eq!(search(&engine, "FIN-88", SearchOrder::Hybrid)[0], "fixed FIN-88 in the parser");
+    assert_eq!(first_turn("FIN-88"), "fixed FIN-88 in the parser");
     assert_eq!(search(&engine, "FIN-88", SearchOrder::Relevance)[0], "fixed FIN-88 in the parser");
     assert_eq!(search(&engine, "runner", SearchOrder::Hybrid)[0], "build.runner=make test");
 
@@ -113,6 +116,7 @@ fn hybrid_search_finds_notes_by_meaning_and_keeps_exact_lookups() {
         max_bytes: 1 << 20,
         visits: 1 << 20,
         order: SearchOrder::Hybrid,
+        kind: None,
     };
     let error = plain.search("tenant", query).unwrap_err();
     assert!(matches!(error.kind, ErrorKind::InvalidInput), "{error:?}");

@@ -15,7 +15,8 @@ use crate::scope::Access;
 use atticdb_core::{
     forget::Selector, Appended, Engine, EngineError, ErrorKind, FactPage, FactQuery, FactWritten,
     Forgotten, Health, Hit, NewFact, NewTurn, Record, RecordKind, RecordQuery, Revision, Role,
-    Scope, SearchOrder, SearchQuery, SessionPage, SessionQuery, StoredFact, Turn, WindowQuery,
+    Scope, SearchKind, SearchOrder, SearchQuery, SessionPage, SessionQuery, StoredFact, Turn,
+    WindowQuery,
 };
 use atticdb_tape::{Error, Outcome};
 use serde_json::{json, Map, Value};
@@ -878,10 +879,11 @@ fn list_narrowed(
     Ok(FactPage { facts, next: bound })
 }
 
-/// `GET /v1/search?q=&before=&limit=&max_bytes=&order=`. By default hits are newest first.
-/// Pass `next` as `before` for the next page. `order=relevance` ranks them, with no `next`.
-/// `order=hybrid` fuses that ranking with vector similarity, when a model is loaded. The engine
-/// skips hits a scoped token can't read, so they fill no page and no cursor.
+/// `GET /v1/search?q=&before=&limit=&max_bytes=&order=&kind=`. By default hits are newest
+/// first. Pass `next` as `before` for the next page. `order=relevance` ranks them, with no
+/// `next`. `order=hybrid` fuses that ranking with vector similarity, when a model is loaded.
+/// A ranked page puts current facts first (D131). `kind=fact` or `kind=turn` keeps 1 kind. The
+/// engine skips hits a scoped token can't read, so they fill no page and no cursor.
 pub fn search(engine: &Engine, access: &Access, target: &str) -> Response {
     let tenant = access.tenant.as_str();
     let query = (|| {
@@ -894,6 +896,12 @@ pub fn search(engine: &Engine, access: &Access, target: &str) -> Response {
             Some("hybrid") => hybrid(engine)?,
             Some(_) => return Err("order must be newest, relevance or hybrid".to_owned()),
         };
+        let kind = match params.remove("kind").as_deref() {
+            None => None,
+            Some("fact") => Some(SearchKind::Fact),
+            Some("turn") => Some(SearchKind::Turn),
+            Some(_) => return Err("kind must be fact or turn".to_owned()),
+        };
         let before = number(params.remove("before"), "before")?;
         let limit = number(params.remove("limit"), "limit")?.map_or(10, |n| cap(n, 100)).max(1);
         let max_bytes = number(params.remove("max_bytes"), "max_bytes")?;
@@ -901,7 +909,7 @@ pub fn search(engine: &Engine, access: &Access, target: &str) -> Response {
         if !params.is_empty() || query.len() > 1024 {
             return Err("unknown query parameter, or q over 1024 bytes".to_owned());
         }
-        Ok(SearchQuery { query, before, limit, max_bytes, visits: SEARCH_VISITS, order })
+        Ok(SearchQuery { query, before, limit, max_bytes, visits: SEARCH_VISITS, order, kind })
     })();
     match query {
         Ok(query) => send(engine.search_in(tenant, query, access), |page| {

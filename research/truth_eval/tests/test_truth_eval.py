@@ -142,3 +142,35 @@ def test_mem0_child_output_that_cant_be_scored_is_a_search_error():
     for stdout in ("", "  \n", "not json", "[]", json.dumps({"truth": {}}), json.dumps(too_long)):
         with pytest.raises(arms.SearchError):
             arms.parse_mem0_output(stdout, [5], 1, 0)
+
+
+class FakeClient:
+    """Records the keyword arguments of each search."""
+
+    def __init__(self):
+        self.calls = []
+
+    def search(self, query, **kwargs):
+        self.calls.append(kwargs)
+        return {"hits": [{"kind": "fact", "content": "The cache TTL is 15 minutes."}], "next": None}
+
+
+def test_search_sends_kind_only_when_set():
+    from research.truth_eval import arms
+
+    client = FakeClient()
+    arms.search(client, "q", 5, "hybrid")
+    hits, _ = arms.search(client, "q", 5, "hybrid", kind="fact")
+    assert client.calls == [{"limit": 5, "order": "hybrid"}, {"limit": 5, "order": "hybrid", "kind": "fact"}]
+    assert arms.texts(hits) == ["The cache TTL is 15 minutes."]
+
+
+def test_the_kind_fact_arm_is_reported_with_no_guard_rate():
+    from research.truth_eval import run
+
+    assert "atticdb-hybrid-kind-fact" in run.ARMS and "atticdb-hybrid-kind-fact" in run.NO_GUARD
+    c = data.corpus(7, spike=False)
+    rows = run.Rows(c)
+    rows.truth("atticdb-hybrid-kind-fact", 5, 0, [c.topics[c.queries[0].topic].revs[-1].text], 1.0)
+    (s,) = run.summarize(rows.rows, rows.ms, [5])
+    assert (s["arm"], s["current_first"], s["guard_in_page"]) == ("atticdb-hybrid-kind-fact", 100.0, None)

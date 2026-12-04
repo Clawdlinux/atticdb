@@ -40,6 +40,7 @@ Every arm is scored at page size 5 and at `--page`, 10 by default. 10 is the MCP
 | atticdb-hybrid | Facts by `fact_put` with `if_lsn`, turns by `append`. `search` with `order=hybrid`. |
 | atticdb-hybrid-facts-first | The same page, facts moved above turns. |
 | atticdb-hybrid-facts-top100 | The top 100 hybrid hits, facts moved above turns, then cut to k. |
+| atticdb-hybrid-kind-fact | `search` with `order=hybrid` and `kind=fact`: current facts only. Truth questions only. |
 | atticdb-words | `search` with `order=relevance`. Words only. |
 | atticdb-key | The agent reads the fact by key with `fact_get`. The chat-start block does this. |
 | sqlite-fts5 | Every statement and turn in 1 FTS5 table. Content words joined by OR, bm25 order. |
@@ -49,6 +50,8 @@ Notes on the arms:
 
 - facts-first reorders within the page. It can't change which hits are in the page.
   So its guard rate always equals hybrid's. The top-100 arm shows what pulling facts in from further down costs.
+- Since D131 the server puts facts first itself. So atticdb-hybrid and atticdb-hybrid-facts-first now match.
+- kind-fact has no guard rate. A guard answer is a turn, and that arm returns only facts.
 - Mem0 uses the same config as `research/retry_residue_eval.py`. It runs in a child process with a fresh store.
   It writes the store once. Then it searches each question once per page size, with `top_k` set to that size.
   No page is cut from a larger one.
