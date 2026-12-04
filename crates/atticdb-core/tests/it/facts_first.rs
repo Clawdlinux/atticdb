@@ -241,3 +241,30 @@ fn a_forgotten_fact_never_comes_back() {
         }
     }
 }
+
+/// Hybrid order reads only the fused candidates: the top 100 by words and the top 100 by
+/// vectors. `kind` skips turns after that. So a weak fact below both lists is missing from a
+/// `kind=fact` hybrid page. Relevance order has no such depth, and finds it. This pins the
+/// bound D131 documents. Changing it needs kind-aware candidates.
+#[cfg(feature = "semantic")]
+#[test]
+fn hybrid_kind_fact_sees_only_the_fused_candidates() {
+    let engine = store(8);
+    // It holds "database" inside "databases" but not "postgres", so it ranks last by words.
+    // Its words share no dimension with the query, so it ranks last by vectors too.
+    set(&engine, "db/notes", "databases are hard");
+    let turns: Vec<NewTurn> = (0..210)
+        .map(|_| NewTurn { role: Role::User, content: "postgres database".into(), meta: vec![] })
+        .collect();
+    engine.append(&scope("s1"), turns, None).unwrap();
+    ready(&engine);
+    let fact = "db/notes=databases are hard";
+    let words = "postgres database";
+    let relevance = page(&engine, query(words, SearchOrder::Relevance, Some(SearchKind::Fact), 10));
+    assert_eq!(relevance, [fact], "relevance order reads every match");
+    let hybrid = page(&engine, query(words, SearchOrder::Hybrid, Some(SearchKind::Fact), 10));
+    assert_eq!(hybrid, Vec::<String>::new(), "the fact is below both fused lists");
+    let all = page(&engine, query(words, SearchOrder::Hybrid, None, 10));
+    assert_eq!(all.len(), 10, "{all:?}");
+    assert!(!all.contains(&fact.to_owned()), "it isn't pulled in either: {all:?}");
+}

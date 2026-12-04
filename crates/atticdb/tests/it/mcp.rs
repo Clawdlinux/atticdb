@@ -1271,7 +1271,8 @@ fn memory_search_ranks_by_default() {
         true => format!(
             "{described} order=hybrid also finds notes by meaning, such as a question about \
              \"the database\" finding a note that says \"Postgres\". It needs the server's \
-             semantic_model set."
+             semantic_model set. With order=hybrid, kind=fact sees only the top 100 \
+             by words and by meaning. It can miss a weak fact. order=relevance reads them all."
         ),
         false => described.to_owned(),
     };
