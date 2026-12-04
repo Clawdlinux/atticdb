@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Safe wrappers over the Win32 calls AtticDB needs. Empty on other targets."
+description = "Safe wrappers over the Win32 calls AtticDB needs, and an AVX2 dot product."
 homepage.workspace = true
 repository.workspace = true
 

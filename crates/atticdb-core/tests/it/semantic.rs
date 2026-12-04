@@ -33,6 +33,7 @@ fn search_in(engine: &Engine, words: &str, order: SearchOrder, view: &dyn View) 
         max_bytes: 1 << 20,
         visits: 1 << 20,
         order,
+        kind: None,
     };
     let page = engine.search_in("tenant", query, view).unwrap();
     assert_eq!(page.next, None, "{words}: ranked results have no next page");
@@ -85,15 +86,22 @@ fn hybrid_search_finds_notes_by_meaning_and_keeps_exact_lookups() {
     // No rare word is shared: "we" is under 3 chars, so words alone find nothing.
     let question = "what did we decide about the database";
     assert!(!search(&engine, question, SearchOrder::Relevance).contains(&DECISION.to_owned()));
-    assert_eq!(search(&engine, question, SearchOrder::Hybrid)[0], DECISION);
-    assert_eq!(
-        search(&engine, "when do we deploy", SearchOrder::Hybrid)[0],
-        "we ship the release on friday"
-    );
+    // The best turn. A ranked page puts the fact first (D131), and hybrid can find it by vector.
+    let first_turn = |words: &str| {
+        let hits = search(&engine, words, SearchOrder::Hybrid);
+        hits.into_iter().find(|hit| !hit.starts_with("build.runner=")).unwrap()
+    };
+    assert_eq!(first_turn(question), DECISION);
+    assert_eq!(first_turn("when do we deploy"), "we ship the release on friday");
     // A ticket id ranks first in both lists. Word-only order still exists for exact lookups.
-    assert_eq!(search(&engine, "FIN-88", SearchOrder::Hybrid)[0], "fixed FIN-88 in the parser");
+    assert_eq!(first_turn("FIN-88"), "fixed FIN-88 in the parser");
     assert_eq!(search(&engine, "FIN-88", SearchOrder::Relevance)[0], "fixed FIN-88 in the parser");
     assert_eq!(search(&engine, "runner", SearchOrder::Hybrid)[0], "build.runner=make test");
+    // 3 hybrid searches from `first_turn` and 1 more. With fewer than 100 vectors every row
+    // survives the integer pass, so each search rescores all 6.
+    let m = engine.metrics().unwrap();
+    assert_eq!((m.vector_index_searches, m.vector_index_rows_rescored), (4, 4 * 6));
+    assert!(["avx2", "portable"].contains(&m.vector_index_dot_kernel));
 
     // A forget resets the index. The rebuild leaves the hidden turn out.
     let s1 = Selector::Session { agent: "agent".into(), session: "s1".into() };
@@ -113,6 +121,7 @@ fn hybrid_search_finds_notes_by_meaning_and_keeps_exact_lookups() {
         max_bytes: 1 << 20,
         visits: 1 << 20,
         order: SearchOrder::Hybrid,
+        kind: None,
     };
     let error = plain.search("tenant", query).unwrap_err();
     assert!(matches!(error.kind, ErrorKind::InvalidInput), "{error:?}");
@@ -208,81 +217,183 @@ enum Damage {
     AheadOfTape,
     /// Replaced by the file of a store with as many records, written at other times.
     OtherTape,
+    /// Cut short, as a torn write leaves it.
+    Torn(Cut),
+}
+
+/// Where a torn `VECTORS` file ends.
+#[derive(Clone, Copy, Debug)]
+enum Cut {
+    /// Inside the magic number.
+    Header,
+    /// Inside the last row, before the CRC.
+    Rows,
+    /// 1 byte short.
+    Crc,
+}
+
+const NOTES: [&str; 3] = [DECISION, "lunch was fine", "the kitten slept"];
+const LATER: &str = "the sqlite file grew";
+const QUERIES: [&str; 4] =
+    ["database", "what did we decide about the database", "kitten", "lunch was fine"];
+
+/// Hybrid results for [`QUERIES`] from a store built fresh with [`NOTES`] then `later`.
+fn fresh_build(io: &Arc<dyn Io>, model: &Arc<TestEmbedder>, later: &[&str]) -> Vec<Vec<String>> {
+    let clock = Arc::new(SimClock::new(7));
+    let engine = Engine::open_with(io.clone(), clock, "fresh", with_model(model)).unwrap();
+    for text in NOTES {
+        say(&engine, "s1", text);
+    }
+    for text in later {
+        say(&engine, "s2", text);
+    }
+    embedded(&engine);
+    QUERIES.iter().map(|query| search(&engine, query, SearchOrder::Hybrid)).collect()
+}
+
+/// Saves the index of a store holding [`NOTES`], damages `VECTORS` and opens the store again.
+/// `rebuilt` is why that open must rebuild, or None when the file must load. Either way the
+/// index catches up a new turn, and hybrid search then equals a fresh build's.
+fn reopen_after(damage: Damage, rebuilt: Option<&str>) {
+    let case = format!("{damage:?}");
+    let disk = Arc::new(SimDisk::new(82));
+    let io: Arc<dyn Io> = disk.clone();
+    let model = TestEmbedder::new("test-1");
+    let engine = open(io.clone(), with_model(&model));
+    for text in NOTES {
+        say(&engine, "s1", text);
+    }
+    embedded(&engine);
+    let written = engine.metrics().unwrap().durable_lsn;
+    // Drop saves the index. The tape is never touched by it.
+    drop(engine);
+    let file = Path::new("db").join("VECTORS");
+    let saved = read_file(io.as_ref(), &file);
+    let other = |clock: u64, turns: usize| {
+        let clock = Arc::new(SimClock::new(clock));
+        let engine = Engine::open_with(io.clone(), clock, "other", with_model(&model)).unwrap();
+        for turn in 0..turns {
+            say(&engine, "s1", &format!("note {turn}"));
+        }
+        embedded(&engine);
+        drop(engine);
+        read_file(io.as_ref(), &Path::new("other").join("VECTORS"))
+    };
+    match damage {
+        Damage::None | Damage::OtherModel => {}
+        Damage::Deleted => io.remove(&file).unwrap(),
+        Damage::Corrupted => {
+            let mut bytes = saved.clone();
+            let middle = bytes.len() / 2;
+            bytes[middle] ^= 0x10;
+            write_file(io.as_ref(), &file, &bytes);
+        }
+        Damage::AheadOfTape => write_file(io.as_ref(), &file, &other(0, 5)),
+        Damage::OtherTape => write_file(io.as_ref(), &file, &other(1 << 40, 3)),
+        Damage::Torn(cut) => {
+            // Magic 8, version 4, dim 4, name length 2, the name, LSN 8, mark 22. Then rows
+            // of LSN 8, scale 4 and 16 codes, and a 4-byte CRC.
+            let (header, row) = (48 + "test-1".len(), 8 + 4 + 16);
+            let at = match cut {
+                Cut::Header => 4,
+                Cut::Rows => saved.len() - 4 - row / 2,
+                Cut::Crc => saved.len() - 1,
+            };
+            if matches!(cut, Cut::Rows) {
+                assert!(header + row < at, "{case}: the cut is past the header and a row");
+            }
+            write_file(io.as_ref(), &file, &saved[..at]);
+        }
+    }
+    let model =
+        TestEmbedder::new(if matches!(damage, Damage::OtherModel) { "test-2" } else { "test-1" });
+    let engine = open(io.clone(), with_model(&model));
+    embedded(&engine);
+    let m = engine.metrics().unwrap();
+    assert_eq!(m.durable_lsn, written, "{case}: the tape is unchanged");
+    assert_eq!(m.vector_index_rebuilt.as_deref(), rebuilt, "{case}");
+    assert_eq!(m.vector_index_records, 3, "{case}");
+    let embeds = if rebuilt.is_some() { 3 } else { 0 };
+    assert_eq!(model.calls(), embeds, "{case}: a loaded index embeds nothing again");
+
+    // New writes are caught up from the index's LSN.
+    say(&engine, "s2", LATER);
+    embedded(&engine);
+    let m = engine.metrics().unwrap();
+    assert_eq!((m.vector_index_lsn, m.vector_index_records), (m.durable_lsn, 4), "{case}");
+    assert_eq!(model.calls(), embeds + 1, "{case}: only the new turn");
+    let found = search(&engine, "database", SearchOrder::Hybrid);
+    assert_eq!(found[..2], [LATER, DECISION], "{case}");
+    let got: Vec<_> =
+        QUERIES.iter().map(|query| search(&engine, query, SearchOrder::Hybrid)).collect();
+    assert_eq!(got, fresh_build(&io, &model, &[LATER]), "{case}: search equals a fresh build's");
+    drop(engine);
+    assert_ne!(read_file(io.as_ref(), &file), saved, "{case}: the new turn was saved");
+    assert!(!io.exists(&Path::new("db").join("VECTORS.next")).unwrap(), "{case}");
 }
 
 #[test]
 fn the_vector_index_reloads_or_rebuilds_and_catches_up() {
-    let cases = [
-        (Damage::None, None),
-        (Damage::Deleted, Some("no index file")),
-        (Damage::Corrupted, Some("corrupt index file")),
-        (Damage::OtherModel, Some("another model")),
-        (Damage::AheadOfTape, Some("index ahead of the tape")),
-        (Damage::OtherTape, Some("index from another tape")),
-    ];
-    for (damage, rebuilt) in cases {
-        let case = format!("{damage:?}");
-        let disk = Arc::new(SimDisk::new(82));
-        let io: Arc<dyn Io> = disk.clone();
-        let model = TestEmbedder::new("test-1");
-        let engine = open(io.clone(), with_model(&model));
-        for text in [DECISION, "lunch was fine", "the kitten slept"] {
-            say(&engine, "s1", text);
-        }
-        embedded(&engine);
-        let written = engine.metrics().unwrap().durable_lsn;
-        // Drop saves the index. The tape is never touched by it.
-        drop(engine);
-        let file = Path::new("db").join("VECTORS");
-        let saved = read_file(io.as_ref(), &file);
-        let other = |clock: u64, turns: usize| {
-            let clock = Arc::new(SimClock::new(clock));
-            let engine = Engine::open_with(io.clone(), clock, "other", with_model(&model)).unwrap();
-            for turn in 0..turns {
-                say(&engine, "s1", &format!("note {turn}"));
-            }
-            embedded(&engine);
-            drop(engine);
-            read_file(io.as_ref(), &Path::new("other").join("VECTORS"))
-        };
-        match damage {
-            Damage::None | Damage::OtherModel => {}
-            Damage::Deleted => io.remove(&file).unwrap(),
-            Damage::Corrupted => {
-                let mut bytes = saved.clone();
-                let middle = bytes.len() / 2;
-                bytes[middle] ^= 0x10;
-                write_file(io.as_ref(), &file, &bytes);
-            }
-            Damage::AheadOfTape => write_file(io.as_ref(), &file, &other(0, 5)),
-            Damage::OtherTape => write_file(io.as_ref(), &file, &other(1 << 40, 3)),
-        }
-        let model = TestEmbedder::new(if matches!(damage, Damage::OtherModel) {
-            "test-2"
-        } else {
-            "test-1"
-        });
-        let engine = open(io.clone(), with_model(&model));
-        embedded(&engine);
-        let m = engine.metrics().unwrap();
-        assert_eq!(m.durable_lsn, written, "{case}: the tape is unchanged");
-        assert_eq!(m.vector_index_rebuilt.as_deref(), rebuilt, "{case}");
-        assert_eq!(m.vector_index_records, 3, "{case}");
-        let embeds = if rebuilt.is_some() { 3 } else { 0 };
-        assert_eq!(model.calls(), embeds, "{case}: a loaded index embeds nothing again");
+    reopen_after(Damage::None, None);
+    reopen_after(Damage::Deleted, Some("no index file"));
+    reopen_after(Damage::Corrupted, Some("corrupt index file"));
+}
 
-        // New writes are caught up from the index's LSN.
-        say(&engine, "s2", "the sqlite file grew");
-        embedded(&engine);
-        let m = engine.metrics().unwrap();
-        assert_eq!((m.vector_index_lsn, m.vector_index_records), (m.durable_lsn, 4), "{case}");
-        assert_eq!(model.calls(), embeds + 1, "{case}: only the new turn");
-        let found = search(&engine, "database", SearchOrder::Hybrid);
-        assert_eq!(found[..2], ["the sqlite file grew", DECISION], "{case}");
-        drop(engine);
-        assert_ne!(read_file(io.as_ref(), &file), saved, "{case}: the new turn was saved");
-        assert!(!io.exists(&Path::new("db").join("VECTORS.next")).unwrap(), "{case}");
+#[test]
+fn a_vectors_file_ahead_of_the_tape_rebuilds() {
+    reopen_after(Damage::AheadOfTape, Some("index ahead of the tape"));
+}
+
+#[test]
+fn a_vectors_file_with_a_mismatched_mark_rebuilds() {
+    reopen_after(Damage::OtherTape, Some("index from another tape"));
+}
+
+#[test]
+fn a_vectors_file_for_another_model_rebuilds() {
+    reopen_after(Damage::OtherModel, Some("another model"));
+}
+
+#[test]
+fn a_torn_vectors_file_rebuilds() {
+    for cut in [Cut::Header, Cut::Rows, Cut::Crc] {
+        reopen_after(Damage::Torn(cut), Some("corrupt index file"));
     }
+}
+
+/// A file saved before the last writes, as a crash before the next save leaves it, loads as
+/// is. Only the records after it are embedded.
+#[test]
+fn a_vectors_file_behind_the_tape_loads_and_catches_up() {
+    let io: Arc<dyn Io> = Arc::new(SimDisk::new(84));
+    let model = TestEmbedder::new("test-1");
+    let engine = open(io.clone(), with_model(&model));
+    for text in NOTES {
+        say(&engine, "s1", text);
+    }
+    embedded(&engine);
+    drop(engine);
+    let file = Path::new("db").join("VECTORS");
+    let old = read_file(io.as_ref(), &file);
+    let engine = open(io.clone(), with_model(&model));
+    say(&engine, "s2", LATER);
+    say(&engine, "s2", "the cat sat");
+    embedded(&engine);
+    let durable = engine.metrics().unwrap().durable_lsn;
+    drop(engine);
+    write_file(io.as_ref(), &file, &old);
+
+    let model = TestEmbedder::new("test-1");
+    let engine = open(io.clone(), with_model(&model));
+    embedded(&engine);
+    let m = engine.metrics().unwrap();
+    assert_eq!(m.vector_index_rebuilt, None, "the older file loads");
+    assert_eq!((m.durable_lsn, m.vector_index_lsn, m.vector_index_records), (durable, durable, 5));
+    assert_eq!(model.calls(), 2, "only the 2 records after the file are embedded");
+    let got: Vec<_> =
+        QUERIES.iter().map(|query| search(&engine, query, SearchOrder::Hybrid)).collect();
+    let fresh = TestEmbedder::new("test-1");
+    assert_eq!(got, fresh_build(&io, &fresh, &[LATER, "the cat sat"]), "equal to a fresh build");
 }
 
 #[test]

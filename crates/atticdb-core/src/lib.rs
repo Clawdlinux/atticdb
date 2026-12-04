@@ -33,8 +33,8 @@ pub use embed::Embedder;
 pub use engine::{
     Appended, Engine, ExportEntry, ExportPage, ExportPos, ExportQuery, FactHistory, FactPage,
     FactQuery, FactWritten, Forgotten, Health, Hit, Metrics, NewFact, Record, RecordKind,
-    RecordPage, RecordQuery, Revision, Scope, SearchOrder, SearchPage, SearchQuery, SessionInfo,
-    SessionPage, SessionQuery, StoredFact, Turn, Window, WindowQuery,
+    RecordPage, RecordQuery, Revision, Scope, SearchKind, SearchOrder, SearchPage, SearchQuery,
+    SessionInfo, SessionPage, SessionQuery, StoredFact, Turn, Window, WindowQuery,
 };
 pub use engine::{Everything, View};
 #[cfg(feature = "sim")]

@@ -534,6 +534,57 @@ fn fact_history_pages_with_before() {
     running.server.shutdown();
 }
 
+/// `kind=fact` or `kind=turn` keeps 1 kind. A ranked page puts current facts first (D131).
+#[test]
+fn search_takes_kind() {
+    let dir = Dir::new();
+    let running = serve(sim_engine(&SimDisk::new(7), |_| {}), &dir, MAX_CONNECTIONS);
+    let unix = &running.vias[1];
+    let fact = fact_body("payments/policy", "the limit is 5", "f1");
+    let (status, put) = unix.a("POST", "/v1/facts/put", Some(&fact));
+    assert_eq!(status, 200, "{put}");
+    let (old, new) = ("retry limit was 3", "retry limit raised to 4");
+    for (key, content) in [("k1", old), ("k2", new)] {
+        let (status, put) = unix.a("POST", "/v1/append", Some(&append_body("s", key, content)));
+        assert_eq!(status, 200, "{put}");
+    }
+    let fact = "the limit is 5";
+    for (query, expected) in [
+        ("q=retry+limit&order=relevance", vec![("fact", fact), ("turn", new), ("turn", old)]),
+        ("q=retry+limit&order=relevance&kind=fact", vec![("fact", fact)]),
+        ("q=retry+limit&order=relevance&kind=turn", vec![("turn", new), ("turn", old)]),
+        ("q=limit", vec![("turn", new), ("turn", old), ("fact", fact)]),
+        ("q=limit&kind=fact", vec![("fact", fact)]),
+        ("q=limit&kind=turn&limit=1", vec![("turn", new)]),
+    ] {
+        let target = format!("/v1/search?{query}");
+        let (status, page) = unix.a("GET", &target, None);
+        assert_eq!(status, 200, "{target}: {page}");
+        let hits = page["hits"].as_array().unwrap();
+        let found: Vec<(&str, &str)> = hits
+            .iter()
+            .map(|hit| (hit["kind"].as_str().unwrap(), hit["content"].as_str().unwrap()))
+            .collect();
+        assert_eq!(found, expected, "{target}");
+    }
+    running.server.shutdown();
+}
+
+/// Any `kind` but `fact` or `turn` is 400.
+#[test]
+fn search_rejects_an_unknown_kind() {
+    let dir = Dir::new();
+    let running = serve(sim_engine(&SimDisk::new(8), |_| {}), &dir, MAX_CONNECTIONS);
+    let unix = &running.vias[1];
+    for kind in ["facts", "", "FACT", "both"] {
+        let target = format!("/v1/search?q=limit&order=relevance&kind={kind}");
+        let (status, rejected) = unix.a("GET", &target, None);
+        let expected = json!({"error": "invalid_input", "message": "kind must be fact or turn"});
+        assert_eq!((status, rejected), (400, expected), "{target}");
+    }
+    running.server.shutdown();
+}
+
 /// `order=relevance` ranks hits by their rarer words, with no `next`. No `order` keeps newest
 /// first, where every word must appear. Any other `order` is 400.
 #[test]
@@ -883,7 +934,13 @@ fn health_tracks_engine_state() {
         "facts gauge",
         "writer_sync_seconds_total counter",
     ];
-    for line in types.map(|t| format!("# TYPE atticdb_{t}")) {
+    #[cfg(feature = "semantic")]
+    let types = [
+        &types[..],
+        &["vector_index_searches_total counter", "vector_index_rows_rescored_total counter"],
+    ]
+    .concat();
+    for line in types.iter().map(|t| format!("# TYPE atticdb_{t}")) {
         assert!(text.lines().any(|got| got == line), "{line}: {text}");
     }
     let written: f64 = value("atticdb_writer_write_seconds_total").parse().unwrap();

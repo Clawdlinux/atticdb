@@ -482,7 +482,7 @@ AtticDB runs locally and keeps explicit fact revisions. Its ranked search uses w
 | [Walrus Memory](https://docs.wal.app/walrus-memory/sdk/overview) | Embedding-based recall | Relayer-backed, even with client-side embeddings |
 | [MemPalace](https://github.com/MemPalace/mempalace) | Verbatim conversation text with semantic search, scoped by project and topic | Local Python package, ChromaDB by default |
 
-These are documented differences, not measured rankings. We have not benchmarked Walrus Memory or MemPalace. Mem0 OSS is only in the retry and delete tests below, not a recall ranking.
+These are documented differences, not measured rankings. We have not benchmarked Walrus Memory or MemPalace. Mem0 OSS is in the current truth, retry and delete tests below, not a general recall ranking.
 
 MemPalace mines past chats and finds what was said. AtticDB keeps what was decided: agents save rules and decisions as keyed facts with history, and the next agent gets them at chat start, in any connected app.
 
@@ -494,6 +494,31 @@ AtticDB covers what a committed file doesn't:
 - 2 agents editing 1 rule get a conflict, not a silent overwrite.
 - Your own rules under `user/` follow you across every repo, and stay out of the team's repo.
 - Each fact keeps its revisions, so you can see when a rule changed and who changed it.
+
+**Current truth:** A decision has 1 to 4 revisions, and chat repeats the old values. We checked whether search puts the current value first.
+450 questions on synthetic data, page size 10. "Before" is hybrid search before facts first ([D131](docs/design/0002-decision-log.md)).
+
+| Current value first | Hybrid, before | Hybrid, now | Hybrid, `kind=fact` | Embeddings only | SQLite FTS5 BM25 | Mem0 OSS 2.2.1, infer=False (no LLM update step) |
+|---|---:|---:|---:|---:|---:|---:|
+| All 450 questions | 56.9% | 68.9% | 98.0% | 27.8% | 24.0% | 34.9% |
+| "what is X now" | 81.3% | 100.0% | 100.0% | 36.7% | 36.0% | 52.7% |
+| "which X do we use" | 88.0% | 100.0% | 100.0% | 43.3% | 36.0% | 40.7% |
+| Synonym phrasing | 1.3% | 6.7% | 94.0% | 3.3% | 0.0% | 11.3% |
+| Guard answer in page | 100.0% | 100.0% | n/a | 100.0% | 100.0% | 100.0% |
+
+"Embeddings only" is cosine top 10 over every statement and turn, with potion-base-8M.
+112 of 150 topics were revised, so 74.7% of questions ask about one.
+In every column but `kind=fact`, each of those pages also holds an old value.
+
+Hybrid misses our 99% goal. A synonym question finds old chat, and the fact ranks below the page.
+`kind=fact` returns only current facts. In hybrid order it sees only the top 100 by words and top 100 by vectors ([#308](https://github.com/Clawdlinux/atticdb/issues/308)).
+Reading the fact by key got 100.0%. AtticDB refused 50 of 50 stale writes.
+The data is templated. It shows the mechanism, not a field rate.
+See the [results](research/truth_eval/results/2026-12-04-facts-first.md) for page size 5, every arm and the run.
+
+![Current value first at page size 10. AtticDB hybrid rose from 56.9% to 68.9%. Hybrid kind=fact got 98.0%, embeddings only 27.8%, SQLite FTS5 24.0% and Mem0 34.9%. On the synonym phrasing hybrid gets 6.7%.](docs/charts/truth.svg)
+
+The chart plots the same rows as the table, except the guard row.
 
 **Measured correction handoff:** We tried 3 explicit decision changes with fresh stores, repeated 3 times.
 

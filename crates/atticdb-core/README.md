@@ -312,7 +312,7 @@ It also keeps each record's owner, its session or fact key, at 12 bytes per reco
 ## Vector index
 
 With the `semantic` feature and `EngineOptions::embedder` set, `SearchOrder::Hybrid` fuses relevance order with vector similarity (D121).
-The feature adds no dependency. Without it, none of this code is built.
+The feature adds 1 workspace crate, `atticdb-sys`, for the dot product. On Windows that crate brings `windows-sys`, which the server links there already. Without the feature, none of this code is built.
 
 - **Model:** any `Embedder`: an id, a dimension and `embed(text)`. The id names the weights. A new id rebuilds the index. Tests use a small offline model.
 - **Build:** a background thread reads durable records in LSN order, like the word index. It embeds turn content, or fact key and content. No lock is held while it embeds. It never runs on the writer.

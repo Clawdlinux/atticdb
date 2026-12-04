@@ -15,7 +15,8 @@ use crate::scope::Access;
 use atticdb_core::{
     forget::Selector, Appended, Engine, EngineError, ErrorKind, FactPage, FactQuery, FactWritten,
     Forgotten, Health, Hit, NewFact, NewTurn, Record, RecordKind, RecordQuery, Revision, Role,
-    Scope, SearchOrder, SearchQuery, SessionPage, SessionQuery, StoredFact, Turn, WindowQuery,
+    Scope, SearchKind, SearchOrder, SearchQuery, SessionPage, SessionQuery, StoredFact, Turn,
+    WindowQuery,
 };
 use atticdb_tape::{Error, Outcome};
 use serde_json::{json, Map, Value};
@@ -228,7 +229,7 @@ pub fn stats(engine: &Engine, instance: &str) -> Response {
 }
 
 /// `/v1/stats` counters. Its other numbers are gauges, and other `_ns` maxima become seconds.
-const COUNTERS: [&str; 22] = [
+const COUNTERS: [&str; 24] = [
     "writer_groups",
     "writer_group_requests",
     "superblock_installs",
@@ -251,6 +252,8 @@ const COUNTERS: [&str; 22] = [
     "hot_cache_hits",
     "hot_cache_misses",
     "hot_cache_dropped",
+    "vector_index_searches",
+    "vector_index_rows_rescored",
 ];
 
 /// A Prometheus histogram over fixed upper bounds, with one more bucket past the last.
@@ -399,6 +402,9 @@ pub fn stats_fields(engine: &Engine) -> Option<Value> {
         fields["vector_index_bytes"] = json!(m.vector_index_bytes);
         fields["vector_index_stopped"] = json!(m.vector_index_stopped);
         fields["vector_index_rebuilt"] = json!(m.vector_index_rebuilt);
+        fields["vector_index_searches"] = json!(m.vector_index_searches);
+        fields["vector_index_rows_rescored"] = json!(m.vector_index_rows_rescored);
+        fields["vector_index_dot_kernel"] = json!(m.vector_index_dot_kernel);
     }
     Some(fields)
 }
@@ -878,10 +884,11 @@ fn list_narrowed(
     Ok(FactPage { facts, next: bound })
 }
 
-/// `GET /v1/search?q=&before=&limit=&max_bytes=&order=`. By default hits are newest first.
-/// Pass `next` as `before` for the next page. `order=relevance` ranks them, with no `next`.
-/// `order=hybrid` fuses that ranking with vector similarity, when a model is loaded. The engine
-/// skips hits a scoped token can't read, so they fill no page and no cursor.
+/// `GET /v1/search?q=&before=&limit=&max_bytes=&order=&kind=`. By default hits are newest
+/// first. Pass `next` as `before` for the next page. `order=relevance` ranks them, with no
+/// `next`. `order=hybrid` fuses that ranking with vector similarity, when a model is loaded.
+/// A ranked page puts current facts first (D131). `kind=fact` or `kind=turn` keeps 1 kind. The
+/// engine skips hits a scoped token can't read, so they fill no page and no cursor.
 pub fn search(engine: &Engine, access: &Access, target: &str) -> Response {
     let tenant = access.tenant.as_str();
     let query = (|| {
@@ -894,6 +901,12 @@ pub fn search(engine: &Engine, access: &Access, target: &str) -> Response {
             Some("hybrid") => hybrid(engine)?,
             Some(_) => return Err("order must be newest, relevance or hybrid".to_owned()),
         };
+        let kind = match params.remove("kind").as_deref() {
+            None => None,
+            Some("fact") => Some(SearchKind::Fact),
+            Some("turn") => Some(SearchKind::Turn),
+            Some(_) => return Err("kind must be fact or turn".to_owned()),
+        };
         let before = number(params.remove("before"), "before")?;
         let limit = number(params.remove("limit"), "limit")?.map_or(10, |n| cap(n, 100)).max(1);
         let max_bytes = number(params.remove("max_bytes"), "max_bytes")?;
@@ -901,7 +914,7 @@ pub fn search(engine: &Engine, access: &Access, target: &str) -> Response {
         if !params.is_empty() || query.len() > 1024 {
             return Err("unknown query parameter, or q over 1024 bytes".to_owned());
         }
-        Ok(SearchQuery { query, before, limit, max_bytes, visits: SEARCH_VISITS, order })
+        Ok(SearchQuery { query, before, limit, max_bytes, visits: SEARCH_VISITS, order, kind })
     })();
     match query {
         Ok(query) => send(engine.search_in(tenant, query, access), |page| {

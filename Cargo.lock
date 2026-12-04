@@ -62,6 +62,7 @@ dependencies = [
 name = "atticdb-core"
 version = "0.1.0"
 dependencies = [
+ "atticdb-sys",
  "atticdb-tape",
  "blake3",
  "miniz_oxide",

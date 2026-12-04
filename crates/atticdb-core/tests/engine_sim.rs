@@ -646,6 +646,7 @@ impl Oracle {
                     max_bytes: usize::MAX,
                     visits: usize::MAX,
                     order: SearchOrder::Newest,
+                    kind: None,
                 };
                 let page = engine.search(tenant, query).unwrap();
                 got.extend(page.hits.into_iter().map(|hit| match hit {

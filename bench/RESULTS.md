@@ -22,6 +22,132 @@ All earlier sections in this file used asymmetric load: only Engine ran readers.
 Their ratios include reader contention on the engine side only.
 Set `G1_SYMMETRIC=0` to reproduce those traces. No symmetric numbers are recorded yet.
 
+# Reliability: vector file damage, write contention, soak (0014 item 4)
+
+Measured on Apple M4, 16 GiB, macOS 27.2.1, Rust 1.99.1, at `1dde433` plus the test commit.
+The bin is `cargo build --release --locked -p atticdb --features semantic`. The model is potion-base-8M.
+
+## Damaged `VECTORS` files
+
+`cargo test -p atticdb-core --locked --features semantic -- vectors_file` runs 5 engine tests in `tests/it/semantic.rs`.
+Each saves an index, damages `VECTORS`, opens the store again and checks the outcome.
+
+| Damage | Outcome | Rebuild reason |
+|---|---|---|
+| File from a longer tape, ahead of `durable_lsn` | rebuilds | `index ahead of the tape` |
+| File from another tape with as many records, so the mark differs | rebuilds | `index from another tape` |
+| File for another model id | rebuilds | `another model` |
+| File cut inside the magic, inside the last row, and 1 byte short | rebuilds | `corrupt index file` |
+| File saved before the last 2 writes | loads, embeds only those 2, reaches `durable_lsn` | none |
+
+Every case then catches up a new turn. Its hybrid results on 4 queries equal a fresh build's.
+All 5 pass on today's code. With the load's `stale` check disabled, the ahead and mark cases fail.
+
+## Write contention
+
+Run `TMPDIR=/tmp PYTHONPATH=. python bench/contention.py <bin> --path http|mcp --agents 8 --keys 4 --rounds 200`.
+Each agent commits 200 updates. An update reads a random key of 4, then writes it at the LSN it read.
+The content names the writer and that LSN. At the end the script reads every key's history.
+A commit is lost if history doesn't hold it. It is also lost if the next revision of its key read an older LSN.
+The script also checks each key holds 1 revision per commit, and that its oldest revision read no value.
+
+| Path | Commits | Conflicts | Retries | Lost updates | Seconds |
+|---|---:|---:|---:|---:|---:|
+| HTTP, 8 threads, `fact_put(if_lsn)` | 1,600 | 4,420 | 941 | 0 | 7.9 |
+| MCP, 8 agents on 2 `atticdb mcp` children | 1,600 | 423 | 333 | 0 | 13.5 |
+
+Retries counts updates that needed more than 1 write. Conflicts counts every refused write.
+On MCP each child is 1 chat, so an agent holds its child for a whole read and write.
+Conflicts there come from the other child. The child adds `if_lsn` from its last read (D107).
+A control run of the HTTP path with no `if_lsn` lost 262 of 400 updates. So the check sees blind overwrites.
+
+## Soak
+
+Run `TMPDIR=/tmp PYTHONPATH=. timeout 5400 python bench/soak.py <bin> <potion dir> --minutes 60`.
+It has 3 phases. The first stores 20,000 turns.
+The warm-up then puts facts on 64 fixed keys from 32 threads, 1,000,980 writes in 264 s.
+That fills every bounded structure a write touches. The retry keys hit their 1M cap.
+Each key holds its 17 revisions. The vector index stops at its 256 MiB budget, 986,896 vectors.
+The steady phase runs 60 minutes at 150 ops per second, with no appends.
+1 op in 3 is a `fact_put` overwrite on the same 64 keys. The rest are hybrid searches.
+The vector index stays stopped at its budget the whole time. So no new row is embedded or inserted.
+This soak covers the vector search path, not the embed and insert paths.
+
+Why 150 ops per second: it puts 179,906 overwrites through the full retry key table in the hour.
+That is 18% of it, and every write evicts 1 key. It also runs 360K hybrid searches over about 1M vectors.
+The gate's limit, 1% of the mean, is about 7 MiB per 30 minutes. Over 270K ops that is about 26 bytes per op.
+
+The memory sample is the macOS physical footprint from `footprint -p`, once a minute.
+The gate fits a least-squares line to the 61 samples. It passes at a slope of at most 1% of the mean per 30 minutes.
+
+Run 2026-12-04, steady phase 11:50 to 12:50. Exit 0.
+Slope -3,308 KiB per 30 minutes. Mean 717,056 KiB. Slope over mean -0.461%, limit 1%. No op failed.
+
+| Minute | Footprint, MiB | Word index, MiB | Durable LSN | p99, ms |
+|---:|---:|---:|---:|---:|
+| 0 | 696.1 | 25.7 | 1,020,981 | - |
+| 5 | 710.5 | 26.0 | 1,035,876 | 8.3 |
+| 10 | 707.2 | 26.4 | 1,050,928 | 13.9 |
+| 15 | 695.3 | 26.8 | 1,065,757 | 8.9 |
+| 20 | 697.0 | 27.1 | 1,080,688 | 13.0 |
+| 25 | 708.4 | 27.5 | 1,095,694 | 10.1 |
+| 30 | 688.2 | 27.9 | 1,110,778 | 8.2 |
+| 35 | 690.9 | 28.2 | 1,125,827 | 9.6 |
+| 40 | 701.1 | 28.6 | 1,140,683 | 10.0 |
+| 45 | 709.5 | 29.0 | 1,155,737 | 10.2 |
+| 50 | 710.0 | 29.4 | 1,170,784 | 11.6 |
+| 55 | 690.7 | 29.7 | 1,185,780 | 11.1 |
+| 60 | 691.9 | 30.1 | 1,200,887 | 10.8 |
+
+The footprint moves in steps of up to 30 MiB, up and down. That is 4% of the mean.
+So a slope this small sits inside the step noise. A slope under the limit is all this run shows.
+The word index indexes every revision, so it grew 4.4 MiB in the hour by design. Retry keys, revisions and vectors stayed flat.
+p99 per minute ran 7.9 to 28 ms, median 10.2 ms.
+The contention runs and 1 targeted `cargo test` ran during the warm-up, not the steady phase. Nothing else ran with it.
+
+# Hybrid search at scale (D132)
+
+Measured on Apple M4, macOS 27.2.1, with `cargo build --release --locked -p atticdb --features semantic`.
+The model is potion-base-8M. The old build is `b58b97a`, before D132. The new one is the 2 pass vector scan.
+
+Run `TMPDIR=/tmp PYTHONPATH=. python3 bench/hybrid_scale.py <bin> <potion dir> 1000 10000 100000 1000000`.
+Each size gets a fresh store of random notes, 12 to 24 words each. It times 60 searches per order, 10 hits each.
+Words come from `/usr/share/dict/words`. On the M4 that is the macOS list. On `ubuntu-latest` it is `wamerican`.
+So the 2 corpora differ. Vector scan cost depends on the row count, not the words.
+
+Medians of 3 runs per build at 1K to 100K. 1M ran once per build. p50 / p95 in ms:
+
+| Notes | Old ranked | Old hybrid | New ranked | New hybrid |
+|---:|---:|---:|---:|---:|
+| 1,000 | 0.15 / 0.20 | 0.27 / 0.32 | 0.13 / 0.15 | 0.18 / 0.20 |
+| 10,000 | 0.14 / 0.18 | 1.10 / 1.20 | 0.14 / 0.18 | 0.26 / 0.30 |
+| 100,000 | 0.16 / 0.20 | 9.15 / 9.72 | 0.18 / 0.22 | 0.74 / 1.06 |
+| 1,000,000 | 0.58 / 1.18 | 92.38 / 93.81 | 0.61 / 1.10 | 5.73 / 8.04 |
+
+Ranked search doesn't read vectors. Its spread is run to run noise.
+New hybrid p95 at 100K ranged from 0.88 to 1.17 ms over the 3 runs.
+At 1M notes the default 256 MiB budget stops the vector index at 986,896 vectors, in both builds.
+The exact pass rescored 251 rows per search at 100K, and 288 at 1M. So the integer pass is the cost.
+The goals are 3 ms at 100K and 30 ms at 1M, on the M4 and on `ubuntu-latest`.
+LoCoMo hybrid hit lists matched the old build on all 1,536 questions.
+
+On `ubuntu-latest` the first new build gave 5.46 / 6.67 ms at 100K, over the goal.
+Portable x86_64 builds target SSE2, and there the integer loop widens bytes slowly.
+So `atticdb-sys` now runs an AVX2 copy of the loop when the CPU has it.
+`bench-hybrid.yml` checks 100K there. The bench prints the kernel and the rows rescored per search.
+
+`ubuntu-latest` hybrid p95 at 100K, 1 CI run each, against the 3 ms gate:
+
+| Commit | CPU | Kernel | Hybrid p95, ms |
+|---|---|---|---:|
+| `21c7ae8` | AMD EPYC 9V74 | avx2 | 2.25 |
+| `3f782ca` | AMD EPYC 7763 | avx2 | 2.89 |
+
+`ubuntu-latest` runners vary in CPU model, and the margin on the 7763 was thin.
+So `dot_i8_rows` now scores 256 rows per call. The CPU check runs once per block.
+The AVX2 row loop inlines the dot, so no row pays a call. Integer results are unchanged.
+On the M4 at `ffeb064`, 100K hybrid medians of 3 runs were 0.75 / 1.05 ms. The table above has 0.74 / 1.06.
+
 # Ranked search on 100K turns
 
 Measured on Apple M4, macOS 27.2.1, with local release builds. The baseline is `b322cf5`.

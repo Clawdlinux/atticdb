@@ -220,6 +220,25 @@ pub enum SearchOrder {
     #[cfg(feature = "semantic")]
     Hybrid,
 }
+/// Which records `search` returns (D131).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SearchKind {
+    /// Current facts only.
+    Fact,
+    /// Turns only.
+    Turn,
+}
+
+impl SearchKind {
+    /// Whether a search for `kind` reads a record of tape kind `record`. None reads both.
+    fn reads(kind: Option<Self>, record: Kind) -> bool {
+        match kind {
+            None => matches!(record, Kind::Turn | Kind::Fact),
+            Some(Self::Fact) => record == Kind::Fact,
+            Some(Self::Turn) => record == Kind::Turn,
+        }
+    }
+}
 /// What a reader may see. A record outside it is skipped as if it weren't there: it fills no
 /// page and costs no byte budget, and no cursor names it. Calls run under the state lock, so
 /// they must be quick.
@@ -233,6 +252,14 @@ pub trait View {
     fn all(&self) -> bool {
         false
     }
+}
+
+/// A ranked page with its current facts moved above its turns (D131). The sort is stable, so
+/// each kind keeps its ranked order. It only reorders the page. A fact outside it isn't pulled
+/// in, so the page holds the same hits and bytes.
+fn facts_first(mut hits: Vec<Hit>) -> Vec<Hit> {
+    hits.sort_by_key(|hit| !matches!(hit, Hit::Fact(_)));
+    hits
 }
 
 /// A [`View`] of every record.
@@ -276,6 +303,10 @@ pub struct SearchQuery {
     pub visits: usize,
     /// How hits are matched and ordered.
     pub order: SearchOrder,
+    /// Only this kind of record, or both when None. The other kind is skipped as it is read:
+    /// it fills no page, but it still costs its visit. Newest order keeps its order and cursor.
+    /// Ranked orders score both kinds, then skip. So the kept kind's order is as with None.
+    pub kind: Option<SearchKind>,
 }
 /// One search result.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -569,6 +600,16 @@ pub struct Metrics {
     /// such as `no index file` or `corrupt index file`. None after a clean load.
     #[cfg(feature = "semantic")]
     pub vector_index_rebuilt: Option<String>,
+    /// Hybrid searches that scanned the vector index, since it was built, loaded or reset.
+    #[cfg(feature = "semantic")]
+    pub vector_index_searches: u64,
+    /// Rows those searches scored exactly after the integer pass (D132). Divided by
+    /// `vector_index_searches` it is the survivors per search.
+    #[cfg(feature = "semantic")]
+    pub vector_index_rows_rescored: u64,
+    /// The integer dot product this CPU runs: `avx2` or `portable`.
+    #[cfg(feature = "semantic")]
+    pub vector_index_dot_kernel: &'static str,
 }
 
 /// Writer availability. Reads retain the last durable view.
@@ -1788,7 +1829,8 @@ impl Engine {
     /// Visits at most `query.visits` records; `next` resumes below them.
     ///
     /// In relevance order, a hit needs only 1 query word. Hits are ranked by summed IDF in 1
-    /// page of at most `query.limit`, with no `next`. It first waits up to
+    /// page of at most `query.limit`, with no `next`. Current facts in that page come first
+    /// (D131). It first waits up to
     /// [`EngineOptions::search_index_wait`] for the word index to cover the snapshot.
     pub fn search(&self, tenant: &str, query: SearchQuery) -> Result<SearchPage> {
         self.search_in(tenant, query, &Everything)
@@ -1839,9 +1881,8 @@ impl Engine {
         // Every visited record is checked by `pick`, so the result is the same either way.
         let watermark = self.indexer.current(|index| index.lsn).unwrap_or(0);
         let indexed = watermark.min(top.saturating_sub(self.walk_first));
-        let mine = |header: &Header| {
-            header.tenant_id == id && matches!(header.kind, Kind::Turn | Kind::Fact)
-        };
+        let mine =
+            |header: &Header| header.tenant_id == id && SearchKind::reads(query.kind, header.kind);
         let (mut hits, mut bytes, mut visited, mut reader) =
             (Vec::new(), 0usize, 0usize, self.tape.reader());
         // The last LSN visited. Out of visits, `next` resumes below it: in the walk that's
@@ -1898,7 +1939,8 @@ impl Engine {
     /// Turns and current facts holding at least 1 query word, best first. A record scores the
     /// summed IDF of the words it holds. Ties go newest first. Returns at most `query.limit`
     /// hits in 1 page, with no `next`. Hits come from the walked records, plus as many indexed
-    /// ones as the rest of `visits` allows, in score order.
+    /// ones as the rest of `visits` allows, in score order. The full page is then ordered
+    /// facts first, as [`facts_first`] says.
     ///
     /// `visits` bounds record reads. The index work grows with the query words' postings.
     ///
@@ -1976,9 +2018,12 @@ impl Engine {
             let held = scored.iter().filter(|(word, stem, _)| has(word) || stem.is_some_and(has));
             held.map(|&(_, _, weight)| weight).reduce(|sum, weight| sum + weight)
         };
-        let mine = |header: &Header| {
-            header.tenant_id == id && matches!(header.kind, Kind::Turn | Kind::Fact)
-        };
+        let mine =
+            |header: &Header| header.tenant_id == id && SearchKind::reads(query.kind, header.kind);
+        // The index scores both kinds. So the walk scores both too, and `kind` applies only
+        // when hits are read. Else a ranking would change with where the walk stops.
+        let walkable =
+            |header: &Header| header.tenant_id == id && SearchKind::reads(None, header.kind);
         let (mut visited, mut reader) = (0usize, self.tape.reader());
         // The lowest LSN the walk read. Hybrid search reads records at or above it for free.
         #[cfg(feature = "semantic")]
@@ -2001,7 +2046,7 @@ impl Engine {
             {
                 walked_floor = lsn;
             }
-            let Some(frame) = reader.read_if(lsn, mine)? else { continue };
+            let Some(frame) = reader.read_if(lsn, walkable)? else { continue };
             // `search_pick` calls `found` only for a record `view` sees.
             let (got, reached) = (std::cell::Cell::new(None), std::cell::Cell::new(false));
             let found = |fields: &[&[u8]]| {
@@ -2053,7 +2098,7 @@ impl Engine {
                     break;
                 }
             }
-            return Ok(SearchPage { hits, next: None });
+            return Ok(SearchPage { hits: facts_first(hits), next: None });
         }
         // Heapify once. Only order the candidates we need to read.
         let mut ranked = BinaryHeap::from(ranked);
@@ -2079,7 +2124,7 @@ impl Engine {
                 break;
             }
         }
-        Ok(SearchPage { hits, next: None })
+        Ok(SearchPage { hits: facts_first(hits), next: None })
     }
 
     /// The word ranking fused with the vector ranking for `text`, best first. Each list gives
@@ -2779,10 +2824,13 @@ impl Engine {
             Some(vectors) => vectors
                 .with(|index| {
                     let (lsn, records, bytes) = (index.lsn, index.records, index.bytes);
-                    (lsn, records, bytes, index.stopped.clone(), index.rebuilt.clone())
+                    let searches = index.searches.load(Ordering::Relaxed);
+                    let rescored = index.rescored.load(Ordering::Relaxed);
+                    let why = (index.stopped.clone(), index.rebuilt.clone());
+                    (lsn, records, bytes, why.0, why.1, searches, rescored)
                 })
                 .ok_or_else(|| EngineError::rejected(ErrorKind::Poisoned))?,
-            None => (0, 0, 0, Some("off".to_owned()), None),
+            None => (0, 0, 0, Some("off".to_owned()), None, 0, 0),
         };
         let state = lock(&self.state)?;
         Ok(Metrics {
@@ -2835,6 +2883,12 @@ impl Engine {
             vector_index_stopped: vectors.3,
             #[cfg(feature = "semantic")]
             vector_index_rebuilt: vectors.4,
+            #[cfg(feature = "semantic")]
+            vector_index_searches: vectors.5,
+            #[cfg(feature = "semantic")]
+            vector_index_rows_rescored: vectors.6,
+            #[cfg(feature = "semantic")]
+            vector_index_dot_kernel: atticdb_sys::dot_i8_kernel(),
         })
     }
 }
