@@ -305,6 +305,7 @@ pub struct SearchQuery {
     pub order: SearchOrder,
     /// Only this kind of record, or both when None. The other kind is skipped as it is read:
     /// it fills no page, but it still costs its visit. Newest order keeps its order and cursor.
+    /// Ranked orders score both kinds, then skip. So the kept kind's order is as with None.
     pub kind: Option<SearchKind>,
 }
 /// One search result.
@@ -2019,6 +2020,10 @@ impl Engine {
         };
         let mine =
             |header: &Header| header.tenant_id == id && SearchKind::reads(query.kind, header.kind);
+        // The index scores both kinds. So the walk scores both too, and `kind` applies only
+        // when hits are read. Else a ranking would change with where the walk stops.
+        let walkable =
+            |header: &Header| header.tenant_id == id && SearchKind::reads(None, header.kind);
         let (mut visited, mut reader) = (0usize, self.tape.reader());
         // The lowest LSN the walk read. Hybrid search reads records at or above it for free.
         #[cfg(feature = "semantic")]
@@ -2041,7 +2046,7 @@ impl Engine {
             {
                 walked_floor = lsn;
             }
-            let Some(frame) = reader.read_if(lsn, mine)? else { continue };
+            let Some(frame) = reader.read_if(lsn, walkable)? else { continue };
             // `search_pick` calls `found` only for a record `view` sees.
             let (got, reached) = (std::cell::Cell::new(None), std::cell::Cell::new(false));
             let found = |fields: &[&[u8]]| {

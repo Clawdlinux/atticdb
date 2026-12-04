@@ -121,8 +121,9 @@ fn relevance_and_hybrid_pages_put_current_facts_first() {
         let (all, facts, turns) =
             (hybrid(None), hybrid(Some(SearchKind::Fact)), hybrid(Some(SearchKind::Turn)));
         assert_eq!(facts, [FACT]);
-        assert_eq!(turns.len(), 3, "{turns:?}");
-        // A kind skip doesn't change the fused order, so `turns` is the old relative order.
+        // The fused order of the test model. Words tie, so the vectors decide.
+        assert_eq!(turns, [TURNS[1], TURNS[2], TURNS[0]]);
+        // The full page is the facts, then the turns in the same order.
         assert_eq!(all, [facts, turns].concat());
     }
 }
@@ -267,4 +268,37 @@ fn hybrid_kind_fact_sees_only_the_fused_candidates() {
     let all = page(&engine, query(words, SearchOrder::Hybrid, None, 10));
     assert_eq!(all.len(), 10, "{all:?}");
     assert!(!all.contains(&fact.to_owned()), "it isn't pulled in either: {all:?}");
+}
+
+/// A `kind=fact` hybrid page is the same whether the search walks the newest records or
+/// reads them from the index. Both word lists hold the turn, so the facts keep the
+/// `kind=None` order.
+#[cfg(feature = "semantic")]
+#[test]
+fn hybrid_kind_fact_order_does_not_depend_on_the_walk() {
+    let open_with = |walk_first| {
+        let opts = atticdb_core::EngineOptions {
+            embedder: Some(crate::support::TestEmbedder::new("test-1")),
+            search_walk_first: walk_first,
+            ..options()
+        };
+        let engine = open(Arc::new(SimDisk::new(9)), opts);
+        // By words: f1, then the turn, then f2. f1 and the turn tie, and f1 is newer.
+        // By vectors: f2, then f1, then the turn, as each holds more noise words.
+        say(&engine, "postgres deploy alpha bravo charlie delta echo");
+        set(&engine, "db/f1", "postgres deploy alpha bravo charlie");
+        set(&engine, "db/f2", "postgres release");
+        ready(&engine);
+        engine
+    };
+    let words = "postgres deploy";
+    let expected = ["db/f1=postgres deploy alpha bravo charlie", "db/f2=postgres release"];
+    // 1 << 20 walks every record. 0 reads every record from the index.
+    for walk_first in [1 << 20, 0] {
+        let engine = open_with(walk_first);
+        let all = page(&engine, query(words, SearchOrder::Hybrid, None, 10));
+        assert_eq!(all[..2], expected, "walk_first {walk_first}: {all:?}");
+        let facts = page(&engine, query(words, SearchOrder::Hybrid, Some(SearchKind::Fact), 10));
+        assert_eq!(facts, expected, "walk_first {walk_first}");
+    }
 }

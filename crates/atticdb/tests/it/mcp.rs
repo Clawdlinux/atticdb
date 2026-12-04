@@ -1266,7 +1266,7 @@ fn memory_search_ranks_by_default() {
         default it ranks by relevance: a hit holds any query word, and rarer words count more. \
         Pass a whole question if you like. order=newest needs every word and returns newest \
         first, with before for paging. Use it when you don't know the fact key or the session. \
-        Current facts come first. kind=fact returns only facts.";
+        In a ranked page, current facts come first. kind=fact returns only facts.";
     let described = match cfg!(feature = "semantic") {
         true => format!(
             "{described} order=hybrid also finds notes by meaning, such as a question about \
@@ -1341,7 +1341,8 @@ fn memory_search_takes_kind() {
     assert_eq!(tool["inputSchema"]["properties"]["kind"], kind, "{tool}");
     let described = tool["description"].as_str().unwrap();
     assert!(
-        described.contains(" Current facts come first. kind=fact returns only facts."),
+        described
+            .contains(" In a ranked page, current facts come first. kind=fact returns only facts."),
         "{described}"
     );
     let set = json!({"key": "payments/policy", "content": "the limit is 5", "op_id": "f1"});
