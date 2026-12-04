@@ -22,6 +22,87 @@ All earlier sections in this file used asymmetric load: only Engine ran readers.
 Their ratios include reader contention on the engine side only.
 Set `G1_SYMMETRIC=0` to reproduce those traces. No symmetric numbers are recorded yet.
 
+# Reliability: vector file damage, write contention, soak (0014 item 4)
+
+Measured on Apple M4, 16 GiB, macOS 27.2.1, Rust 1.99.1, at `1dde433` plus the test commit.
+The bin is `cargo build --release --locked -p atticdb --features semantic`. The model is potion-base-8M.
+
+## Damaged `VECTORS` files
+
+`cargo test -p atticdb-core --locked --features semantic -- vectors_file` runs 5 engine tests in `tests/it/semantic.rs`.
+Each saves an index, damages `VECTORS`, opens the store again and checks the outcome.
+
+| Damage | Outcome | Rebuild reason |
+|---|---|---|
+| File from a longer tape, ahead of `durable_lsn` | rebuilds | `index ahead of the tape` |
+| File from another tape with as many records, so the mark differs | rebuilds | `index from another tape` |
+| File for another model id | rebuilds | `another model` |
+| File cut at byte 10, byte 120, and 1 byte short | rebuilds | `corrupt index file` |
+| File saved before the last 2 writes | loads, embeds only those 2, reaches `durable_lsn` | none |
+
+Every case then catches up a new turn. Its hybrid results on 4 queries equal a fresh build's.
+All 5 pass on today's code. With the load's `stale` check disabled, the ahead and mark cases fail.
+
+## Write contention
+
+Run `TMPDIR=/tmp PYTHONPATH=. python bench/contention.py <bin> --path http|mcp --agents 8 --keys 4 --rounds 200`.
+Each agent commits 200 updates. An update reads a random key of 4, then writes it at the LSN it read.
+The content names the writer and that LSN. At the end the script reads every key's history.
+A lost update is a commit missing from history, or 1 the next revision of its key never read.
+
+| Path | Commits | Conflicts | Retries | Lost updates | Seconds |
+|---|---:|---:|---:|---:|---:|
+| HTTP, 8 threads, `fact_put(if_lsn)` | 1,600 | 4,249 | 942 | 0 | 4.0 |
+| MCP, 8 agents on 2 `atticdb mcp` children | 1,600 | 420 | 324 | 0 | 6.4 |
+
+Retries counts updates that needed more than 1 write. Conflicts counts every refused write.
+On MCP each child is 1 chat, so an agent holds its child for a whole read and write.
+Conflicts there come from the other child. The child adds `if_lsn` from its last read (D107).
+A control run of the HTTP path with no `if_lsn` lost 262 of 400 updates. So the check sees blind overwrites.
+
+## Soak
+
+Run `TMPDIR=/tmp PYTHONPATH=. timeout 4200 python bench/soak.py <bin> <potion dir> --minutes 60`.
+It stores 20,000 turns first. Then it runs 5 ops per second: 70% append, 20% `fact_put` on 64 keys, 10% hybrid search.
+Text comes from a fixed sample of 2,000 words. The gate is RSS from `ps -o rss=`: under 5% growth in the last 30 minutes.
+Each end of that window is a median of 5 samples. The run also logs the macOS physical footprint.
+
+Run 2026-12-04, 10:37 to 11:38. Exit 0: RSS grew 1.16% over the last 30 minutes. No op failed.
+
+| Minute | RSS, MiB | Footprint, MiB | Vectors | Vector index, MiB | p99, ms |
+|---:|---:|---:|---:|---:|---:|
+| 0 | 80.2 | 77.8 | 20,000 | 5.2 | - |
+| 1 | 15.4 | 44.0 | 20,268 | 5.3 | 11.1 |
+| 5 | 20.2 | 44.5 | 21,346 | 5.5 | 8.4 |
+| 10 | 27.2 | 45.4 | 22,707 | 5.9 | 7.4 |
+| 15 | 26.2 | 46.3 | 24,066 | 6.2 | 9.1 |
+| 20 | 31.3 | 47.0 | 25,410 | 6.6 | 6.7 |
+| 25 | 30.0 | 48.0 | 26,762 | 6.9 | 7.3 |
+| 30 | 30.9 | 49.4 | 28,124 | 7.3 | 7.1 |
+| 35 | 33.2 | 50.5 | 29,473 | 7.6 | 7.3 |
+| 40 | 31.0 | 51.6 | 30,844 | 8.0 | 7.7 |
+| 45 | 27.5 | 52.5 | 32,177 | 8.3 | 6.6 |
+| 50 | 26.8 | 53.6 | 33,534 | 8.7 | 8.0 |
+| 55 | 36.4 | 54.9 | 34,896 | 9.1 | 6.7 |
+| 60 | 35.1 | 55.9 | 36,234 | 9.4 | 7.0 |
+
+RSS swings by up to 10 MiB minute to minute. macOS compresses the mostly idle server, and RSS leaves compressed pages out.
+So the RSS gate is weak evidence on macOS. The footprint is smoother, and it grew 11.04% in the last 30 minutes.
+That growth is linear in writes, about 830 bytes per record. 2 `atticdb stats` reads, 40 minutes apart, account for it:
+
+| Structure, per record written | Bytes |
+|---|---:|
+| Vector index | 272 |
+| Word index | 29 |
+| Tape index | 25 |
+| Retry keys: 1 per write, kept up to 1M per tenant by design | the rest, about 500 |
+
+The retry key share is inferred, since stats report entries, not bytes. Its cap is `dedup_per_tenant`.
+So no growth here is unexplained. A store holding steady at its retry key cap would show a leak more clearly.
+p99 stayed under 12 ms, except minute 2 at 43 ms and minute 7 at 390 ms.
+Nothing else ran at minute 7. A page-in of compressed memory is the likely cause, not measured.
+Nothing heavy ran with the soak. The only other load was those 2 `atticdb stats` reads.
+
 # Hybrid search at scale (D132)
 
 Measured on Apple M4, macOS 27.2.1, with `cargo build --release --locked -p atticdb --features semantic`.
