@@ -35,8 +35,10 @@ def main(argv: list[str] | None = None) -> int:
     if not 1 <= args.page <= arms.SEARCH_CAP:
         parser.error(f"--page must be 1 to {arms.SEARCH_CAP}")
     try:
-        result = run.run(str(Path(args.atticdb).resolve(strict=True)), args.semantic_model, args.seed,
-                         args.page, args.mem0, spike=args.spike)
+        # The server runs from a temp dir, so both paths must be absolute.
+        atticdb = str(Path(args.atticdb).resolve(strict=True))
+        model = args.semantic_model.resolve(strict=True)
+        result = run.run(atticdb, model, args.seed, args.page, args.mem0, spike=args.spike)
     except (OSError, run.lr.RunError, arms.SearchError) as e:
         print(f"truth_eval: {e}", file=sys.stderr)
         return 1

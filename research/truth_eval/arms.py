@@ -25,8 +25,6 @@ import urllib.request
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import numpy as np
-
 from research.locomo_retrieval import words
 from research.locomo_retrieval.arms import atticdb_client
 
@@ -54,6 +52,8 @@ class Embeddings:
 
     def page(self, qv, k: int) -> tuple[list[int], float]:
         """Row indexes of the top k, and the ms the scan took. Same call as the spike."""
+        import numpy as np  # Here, so the tests of the pure helpers need no numpy.
+
         start = time.perf_counter()
         top = list(np.argsort(-(self.matrix @ qv))[:k])
         return top, (time.perf_counter() - start) * 1000
@@ -115,6 +115,17 @@ def search(client, question: str, k: int, order: str, kind: str | None = None) -
     if len(hits) > k:
         raise SearchError(f"search for {question!r} gave {len(hits)} hits for limit {k}")
     return hits, ms
+
+
+def takes_kind(client) -> bool:
+    """Whether the server filters search by `kind` (D131). Older builds answer 400 to it."""
+    try:
+        client.search("probe", limit=1, order="hybrid", kind="fact")
+    except atticdb_client.Error as e:
+        if "unknown query parameter" in str(e):
+            return False
+        raise SearchError(str(e)) from e
+    return True
 
 
 def texts(hits: list[dict]) -> Page:

@@ -232,6 +232,8 @@ def main() -> int:
     ap.add_argument("--rounds", type=int, default=200)
     ap.add_argument("--seed", type=int, default=1)
     args = ap.parse_args()
+    # The server runs from a temp dir, so a relative path would break there.
+    args.atticdb = os.path.abspath(args.atticdb)
 
     from research.locomo_retrieval import run as lr
 

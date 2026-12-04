@@ -174,3 +174,27 @@ def test_the_kind_fact_arm_is_reported_with_no_guard_rate():
     rows.truth("atticdb-hybrid-kind-fact", 5, 0, [c.topics[c.queries[0].topic].revs[-1].text], 1.0)
     (s,) = run.summarize(rows.rows, rows.ms, [5])
     assert (s["arm"], s["current_first"], s["guard_in_page"]) == ("atticdb-hybrid-kind-fact", 100.0, None)
+
+
+class RejectingClient:
+    """A server from before D131, or one that fails for another reason."""
+
+    def __init__(self, message: str):
+        self.message = message
+
+    def search(self, query, **kwargs):
+        from research.truth_eval import arms
+
+        raise arms.atticdb_client.Error(self.message)
+
+
+def test_the_kind_probe_skips_a_build_without_the_filter():
+    import pytest
+
+    from research.truth_eval import arms
+
+    assert arms.takes_kind(FakeClient())
+    old = "GET /v1/search failed (400 invalid_input: unknown query parameter, or q over 1024 bytes)"
+    assert not arms.takes_kind(RejectingClient(old))
+    with pytest.raises(arms.SearchError):
+        arms.takes_kind(RejectingClient("GET /v1/search failed (503 poisoned)"))

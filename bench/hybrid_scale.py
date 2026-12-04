@@ -106,6 +106,8 @@ def scan(before, after):
 
 def main(atticdb, model, sizes, hold=0.0):
     """Prints the table and returns each size's hybrid p95, in ms."""
+    # The server runs from a temp dir, so relative paths would break there.
+    atticdb, model = str(Path(atticdb).resolve(strict=True)), Path(model).resolve(strict=True)
     rng = random.Random(3)
     vocab = rng.sample(words(), 5000)
     queries = [" ".join(rng.sample(vocab, 3)) for _ in range(QUERIES)]

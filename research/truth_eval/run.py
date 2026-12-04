@@ -131,6 +131,9 @@ def run(atticdb: str, model: Path, seed: int, page: int, mem0: bool, spike: bool
         c = store.client
         arms.ingest(c, corpus)
         lr.wait_vectors(store)
+        kind_fact = arms.takes_kind(c)
+        if not kind_fact:
+            log("atticdb-hybrid-kind-fact skipped: this build has no search kind filter")
         log("searching AtticDB")
         for asked, score in ((questions, rec.truth), (guard_q, rec.guard)):
             for i, q in enumerate(asked):
@@ -140,7 +143,7 @@ def run(atticdb: str, model: Path, seed: int, page: int, mem0: bool, spike: bool
                         score(arm, k, i, arms.texts(hits), ms)
                         if order == "hybrid":
                             score("atticdb-hybrid-facts-first", k, i, arms.texts(arms.facts_first(hits)), ms)
-                    if asked is questions:
+                    if asked is questions and kind_fact:
                         hits, ms = arms.search(c, q, k, "hybrid", kind="fact")
                         score("atticdb-hybrid-kind-fact", k, i, arms.texts(hits), ms)
                 hits, ms = arms.search(c, q, arms.SEARCH_CAP, "hybrid")
@@ -173,6 +176,7 @@ def run(atticdb: str, model: Path, seed: int, page: int, mem0: bool, spike: bool
         "atticdb": subprocess.run([atticdb, "--version"], capture_output=True, text=True).stdout.strip(),
         "atticdb_sha256": _sha256(Path(atticdb)), "model_sha256": _sha256(Path(model) / "model.safetensors"),
         "python": platform.python_version(), "platform": platform.platform(), "mem0_skipped": mem0_note,
+        "kind_filter": kind_fact,
     }
     return {"meta": meta, "rows": rec.rows, "latency": {f"{a} @{k}": v for (a, k), v in rec.ms.items()},
             "summary": summarize(rec.rows, rec.ms, pages), "race": race}

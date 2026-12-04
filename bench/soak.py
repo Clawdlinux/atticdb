@@ -211,6 +211,9 @@ def main() -> int:
     ap.add_argument("--preload", type=int, default=20000, help="turns stored first")
     ap.add_argument("--seed", type=int, default=1)
     args = ap.parse_args()
+    # The server runs from a temp dir, so relative paths would break there.
+    args.atticdb = str(Path(args.atticdb).resolve(strict=True))
+    args.model = args.model.resolve(strict=True)
     rng = random.Random(args.seed)
     vocab = words(rng)
     with lr.Store(args.atticdb, args.model) as store:
