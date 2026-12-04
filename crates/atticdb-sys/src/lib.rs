@@ -10,7 +10,7 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 mod dot;
-pub use dot::{dot_i8, dot_i8_kernel};
+pub use dot::{dot_i8, dot_i8_kernel, dot_i8_rows};
 
 #[cfg(windows)]
 mod win;

@@ -52,6 +52,8 @@ const RETRY: Duration = Duration::from_secs(60);
 const SAVE_CHUNK: usize = 1 << 20;
 /// Heap cost charged per vector beyond its codes: LSN, scale and growth slack.
 const ROW_OVERHEAD: usize = 16;
+/// Rows whose integer dots a search takes per call into the kernel.
+const SCAN_BLOCK: usize = 256;
 
 /// 1 tenant's vectors, ascending by LSN. Each is unit length, stored as `dim` signed bytes
 /// times a scale.
@@ -144,6 +146,10 @@ impl Vectors {
                 self.stopped = Some(format!("memory budget of {} bytes reached", self.budget));
                 return false;
             }
+            debug_assert!(
+                quantized(scale, &codes.iter().map(|&code| code as u8).collect::<Vec<_>>()),
+                "error() needs every row to pass the load check"
+            );
             let rows = self.tenants.entry(tenant).or_default();
             rows.lsns.push(lsn);
             rows.scales.push(scale);
@@ -196,23 +202,29 @@ impl Vectors {
         let mut best = BinaryHeap::with_capacity(k + 1);
         let mut near: Vec<(f64, usize)> = Vec::new();
         let mut prune_at = (4 * k).max(1024);
-        let codes = rows.codes.chunks_exact(self.dim);
-        let scanned = rows.lsns[..end].iter().zip(&rows.scales).zip(codes).enumerate();
-        for (row, ((&lsn, &scale), codes)) in scanned {
-            let score =
-                f64::from(atticdb_sys::dot_i8(&coarse, codes)) * f64::from(scale) * query_scale;
-            if score < floor(&best) || !keep(lsn) {
-                continue;
-            }
-            near.push((score, row));
-            best.push(Reverse(Candidate { score, lsn }));
-            if best.len() > k {
-                best.pop();
-            }
-            if near.len() >= prune_at {
-                let floor = floor(&best);
-                near.retain(|&(score, _)| score >= floor);
-                prune_at = (2 * near.len()).max(prune_at);
+        // The integer dots come a block of rows at a time, so the CPU check runs per block.
+        let mut dots = [0i32; SCAN_BLOCK];
+        for start in (0..end).step_by(SCAN_BLOCK) {
+            let stop = (start + SCAN_BLOCK).min(end);
+            let dots = &mut dots[..stop - start];
+            let codes = &rows.codes[start * self.dim..stop * self.dim];
+            atticdb_sys::dot_i8_rows(&coarse, codes, dots);
+            for (row, &dot) in (start..stop).zip(dots.iter()) {
+                let (lsn, scale) = (rows.lsns[row], rows.scales[row]);
+                let score = f64::from(dot) * f64::from(scale) * query_scale;
+                if score < floor(&best) || !keep(lsn) {
+                    continue;
+                }
+                near.push((score, row));
+                best.push(Reverse(Candidate { score, lsn }));
+                if best.len() > k {
+                    best.pop();
+                }
+                if near.len() >= prune_at {
+                    let floor = floor(&best);
+                    near.retain(|&(score, _)| score >= floor);
+                    prune_at = (2 * near.len()).max(prune_at);
+                }
             }
         }
         let floor = floor(&best);

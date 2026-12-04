@@ -10,7 +10,8 @@ repository.workspace = true
 
 [features]
 sim = ["atticdb-tape/sim"]
-# Hybrid word and vector search (D121). Off by default. Adds no third-party dependency.
+# Hybrid word and vector search (D121). Off by default. Adds `atticdb-sys`, which brings
+# `windows-sys` on Windows only.
 semantic = ["dep:atticdb-sys"]
 
 [dependencies]
