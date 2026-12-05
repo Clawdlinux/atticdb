@@ -1,5 +1,7 @@
 """Unit tests for the team memory eval. No servers, no network."""
 
+import pytest
+
 from research import team_memory_eval as tm
 
 KEYS = ["repo/demo/deploy/region", "repo/demo/build/runner"]
@@ -21,7 +23,7 @@ def test_value_round_trips_and_rejects_garbage():
 def test_a_chain_back_to_the_seed_loses_nothing():
     writes = [write(REGION, "a0-0", "seed"), write(REGION, "a1-0", "a0-0"), write(RUNNER, "a0-1", "seed")]
     finals = {REGION: ["a1-0 after a0-0"], RUNNER: ["a0-1 after seed"]}
-    assert tm.losses(writes, finals) == {"acked": 3, "lost": 0, "silent": 0, "seen_discarded": 0}
+    assert tm.losses(writes, finals) == {"acked": 3, "lost": 0, "silent": 0, "lost_seen": 0}
 
 
 def test_a_write_built_on_a_stale_read_loses_the_one_it_replaced():
@@ -30,13 +32,13 @@ def test_a_write_built_on_a_stale_read_loses_the_one_it_replaced():
     finals = {REGION: ["a1-1 after a1-0"]}
     assert [w["tag"] for w in tm.lost_writes(writes, finals)] == ["a0-0"]
     # Nobody read a0-0, so its loss was silent.
-    assert tm.losses(writes, finals) == {"acked": 3, "lost": 1, "silent": 1, "seen_discarded": 0}
+    assert tm.losses(writes, finals) == {"acked": 3, "lost": 1, "silent": 1, "lost_seen": 0}
 
 
 def test_unacked_writes_are_not_counted():
     writes = [write(REGION, "a0-0", "seed"), write(REGION, "a1-0", "seed", acked=False)]
     assert tm.losses(writes, {REGION: ["a0-0 after seed"]}) == {
-        "acked": 1, "lost": 0, "silent": 0, "seen_discarded": 0}
+        "acked": 1, "lost": 0, "silent": 0, "lost_seen": 0}
 
 
 def test_every_value_left_in_the_store_keeps_its_chain():
@@ -50,14 +52,23 @@ def test_a_lost_write_a_writer_saw_and_discarded_is_not_silent():
     writes = [write(REGION, "a0-0", "seed"), write(REGION, "a1-0", "seed"),
               write(REGION, "a2-0", "a1-0", seen=["a0-0"])]
     assert tm.losses(writes, {REGION: ["a2-0 after a1-0"]}) == {
-        "acked": 3, "lost": 1, "silent": 0, "seen_discarded": 1}
+        "acked": 3, "lost": 1, "silent": 0, "lost_seen": 1}
+
+
+def test_a_write_outside_the_final_history_is_lost_even_if_built_on():
+    # A after seed, B after A, final C after seed. A and B are both outside C's history.
+    # B's writer read A, so only B was silently lost.
+    writes = [write(REGION, "a0-0", "seed"), write(REGION, "a1-0", "a0-0"), write(REGION, "a2-0", "seed")]
+    assert [w["tag"] for w in tm.lost_writes(writes, {REGION: ["a2-0 after seed"]})] == ["a0-0", "a1-0"]
+    assert tm.losses(writes, {REGION: ["a2-0 after seed"]}) == {
+        "acked": 3, "lost": 2, "silent": 1, "lost_seen": 1}
 
 
 def test_silent_and_seen_losses_add_up():
     writes = [write(REGION, "a0-0", "seed"), write(REGION, "a1-0", "seed"), write(REGION, "a3-0", "seed"),
               write(REGION, "a2-0", "a1-0", seen=["a0-0"])]
     result = tm.losses(writes, {REGION: ["a2-0 after a1-0"]})
-    assert (result["lost"], result["silent"], result["seen_discarded"]) == (2, 1, 1)
+    assert (result["lost"], result["silent"], result["lost_seen"]) == (2, 1, 1)
 
 
 def test_compact_write_records_recompute_the_same_losses():
@@ -187,3 +198,50 @@ def test_sqlite_upsert_overwrites_and_compare_and_set_refuses(tmp_path):
         assert b.write(REGION, "a1-0 after seed") == tm.OK
         assert a.write(REGION, "a0-0 after seed") == outcome
         assert a.read(REGION) == [final]
+
+
+class Moves(Refuses):
+    """Refuses each key's 1st write, after another writer changed the key."""
+
+    def write(self, key, text):
+        if key not in self.refused:
+            self.values[key] = "a9-0 after seed"
+        return super().write(key, text)
+
+
+def test_every_value_read_on_any_try_is_recorded():
+    [first] = tm.agent(0, Moves(), 1, (0, 0), seed=1, start_at=0)["writes"]
+    assert (first["after"], first["seen"], first["conflicts"]) == ("a9-0", ["seed"], 1)
+
+
+class FakeMcp:
+    def __init__(self, reply):
+        self.reply = reply
+
+    def call(self, tool, args):
+        return self.reply
+
+
+def reference(reply):
+    client = tm.Reference.__new__(tm.Reference)
+    client.mcp, client.values = FakeMcp(reply), [tm.SEED]
+    return client
+
+
+def test_a_reference_read_error_raises_instead_of_reading_empty():
+    with pytest.raises(RuntimeError, match="open_nodes"):
+        reference({"isError": True, "content": [{"type": "text", "text": "boom"}]}).read(REGION)
+
+
+def test_a_backend_write_error_is_counted():
+    client = reference({"isError": True, "content": [{"type": "text", "text": "boom"}]})
+    client.read = lambda key: [tm.SEED]
+    result = tm.agent(0, client, 1, (0, 0), seed=1, start_at=0)
+    assert (result["error_count"], result["writes"][0]["acked"]) == (1, False)
+
+
+def test_unknown_arms_are_rejected_before_anything_runs(capsys):
+    with pytest.raises(SystemExit) as exit:
+        tm.main(["--atticdb", "/nonexistent/atticdb", "--arms", "sqlite-cas,nope"])
+    assert exit.value.code == 2
+    assert "unknown arm: nope" in capsys.readouterr().err

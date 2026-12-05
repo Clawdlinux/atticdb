@@ -3,8 +3,8 @@
 K agents run at once, each as its own client. Each round, an agent picks 1 of 4 decision keys,
 reads it, thinks for a seeded random 10 to 30 ms, then writes `<agent>-<round> after <tag it read>`.
 At the end, each key's final value is followed back to the seed through those pointers.
-An acked write that isn't on that chain was lost. It was lost silently unless some writer read it
-and chose to discard it.
+Lost: acked, but not in the final value's history chain. Its effect is not in the final state.
+Silently lost: lost, and no writer ever read it.
 
 Backends: 1 shared MEMORY.md file, edited 2 ways, the MCP reference memory server 2.0.0, SQLite
 in WAL mode, Mem0 OSS with local Ollama and Qdrant, and AtticDB over `atticdb mcp`. A control adds
@@ -77,10 +77,11 @@ def parse_value(text: str) -> tuple[str, str | None] | None:
 
 
 def lost_writes(writes: list[dict], finals: dict[str, list[str]]) -> list[dict]:
-    """Acked writes on no chain from a value left in the store back to the seed, by tag.
+    """Acked writes outside the history chain of every value left in the store, by tag.
 
-    writes: {"key", "tag", "after", "acked", "seen"} per write. `seen` lists other values the
-    writer read but didn't build on. finals: every value each key holds at the end.
+    writes: {"key", "tag", "after", "acked", "seen"} per write. `after` is the value the write
+    built on. `seen` lists every other value the writer read, on any try. finals: every value
+    each key holds at the end.
     """
     acked = {w["tag"]: w for w in writes if w["acked"]}
     kept = set()
@@ -95,13 +96,13 @@ def lost_writes(writes: list[dict], finals: dict[str, list[str]]) -> list[dict]:
 
 
 def losses(writes: list[dict], finals: dict[str, list[str]]) -> dict:
-    """Lost writes, split in 2. Seen, then discarded: some writer read it next to the value it
-    built on, and replaced both. Silent: no writer ever read it before it was replaced."""
-    seen = {tag for w in writes for tag in w["seen"]}
+    """Lost writes, split in 2. lost_seen: some writer read it, to build on or not. silent: no
+    writer ever read it."""
+    read = {w["after"] for w in writes} | {tag for w in writes for tag in w["seen"]}
     lost = lost_writes(writes, finals)
-    discarded = sum(w["tag"] in seen for w in lost)
-    return {"acked": sum(w["acked"] for w in writes), "lost": len(lost), "silent": len(lost) - discarded,
-            "seen_discarded": discarded}
+    seen = sum(w["tag"] in read for w in lost)
+    return {"acked": sum(w["acked"] for w in writes), "lost": len(lost), "silent": len(lost) - seen,
+            "lost_seen": seen}
 
 
 def compact(writes: list[dict]) -> list[list]:
@@ -170,7 +171,7 @@ def agent(n: int, client, rounds: int, think: tuple[float, float], seed: int, st
     time.sleep(max(0.0, -lag))
     for r in range(rounds):
         key, tag = rng.choice(KEYS), f"a{n}-{r}"
-        outcome, after, seen, conflicts, tries = None, None, [], 0, 0
+        outcome, after, read, conflicts, tries = None, None, [], 0, 0
         while tries < MAX_TRIES:
             tries += 1
             try:
@@ -182,7 +183,8 @@ def agent(n: int, client, rounds: int, think: tuple[float, float], seed: int, st
                 empty_reads += 1
                 time.sleep(EMPTY_READ_PAUSE)
                 continue
-            after, seen = parsed[-1][0], [p[0] for p in parsed[:-1]]
+            after = parsed[-1][0]
+            read += [p[0] for p in parsed if p[0] not in read]
             time.sleep(think_rng.uniform(*think))
             try:
                 outcome = client.write(key, value(tag, after))
@@ -192,7 +194,8 @@ def agent(n: int, client, rounds: int, think: tuple[float, float], seed: int, st
             if outcome != CONFLICT:
                 break
             conflicts += 1
-        writes.append({"key": key, "tag": tag, "after": after, "acked": outcome == OK, "seen": seen,
+        writes.append({"key": key, "tag": tag, "after": after, "acked": outcome == OK,
+                       "seen": [t for t in read if t != after],
                        "conflicts": conflicts})
     return {"writes": writes, "empty_reads": empty_reads, "errors": errors[:5], "error_count": len(errors),
             "start_lag": max(0.0, lag)}
@@ -219,7 +222,8 @@ def in_processes(arm: str, path: Path, k: int, rounds: int, think: tuple[float, 
         return [f.result(timeout=CHILD_TIMEOUT) for f in futures]
 
 
-# Backends. read(key) returns every value the key holds. write(key, text) returns OK, CONFLICT or ERROR.
+# Backends. read(key) returns every value the key holds. write(key, text) returns OK or CONFLICT.
+# Both raise on a backend error, so the agent counts it.
 
 
 class MarkdownFile:
@@ -289,16 +293,19 @@ class Reference:
 
     def read(self, key):
         result = self.mcp.call("open_nodes", {"names": [key]})
+        if result.get("isError"):
+            raise RuntimeError(f"open_nodes: {result['content']}")
         entities = result.get("structuredContent", {}).get("entities", [])
         self.values = list(entities[0]["observations"]) if entities else []
         return self.values
 
     def write(self, key, text):
-        gone = self.mcp.call("delete_observations", {"deletions": [{"entityName": key, "observations": self.values}]})
-        if gone.get("isError"):
-            return ERROR
-        added = self.mcp.call("add_observations", {"observations": [{"entityName": key, "contents": [text]}]})
-        return ERROR if added.get("isError") else OK
+        for tool, args in (("delete_observations", {"deletions": [{"entityName": key, "observations": self.values}]}),
+                           ("add_observations", {"observations": [{"entityName": key, "contents": [text]}]})):
+            result = self.mcp.call(tool, args)
+            if result.get("isError"):
+                raise RuntimeError(f"{tool}: {result['content']}")
+        return OK
 
 
 class Atticdb:
@@ -318,7 +325,9 @@ class Atticdb:
         result = self.mcp.call("fact_set", {"key": key, "content": text})
         if not result.get("isError"):
             return OK
-        return CONFLICT if result["content"][0]["text"].startswith("conflict:") else ERROR
+        if result["content"][0]["text"].startswith("conflict:"):
+            return CONFLICT
+        raise RuntimeError(f"fact_set: {result['content']}")
 
 
 class Mem0Shared:
@@ -482,7 +491,7 @@ def run_cell(arm: str, k: int, rounds: int, think: tuple[float, float], seed: in
         "arm": arm, "agents": k, "seed": seed, "rounds": rounds, "schedule": schedule(think),
         "think_ms": [think[0] * 1000, think[1] * 1000], **lost,
         **{f"{f}_pct": round(100 * lost[f] / lost["acked"], 1) if lost["acked"] else 0.0
-           for f in ("silent", "seen_discarded", "lost")},
+           for f in ("silent", "lost_seen", "lost")},
         "attempted": len(writes), "gave_up": sum(not w["acked"] for w in writes),
         "conflicts": sum(w["conflicts"] for w in writes), "retried": sum(w["conflicts"] > 0 for w in writes),
         "empty_reads": sum(a["empty_reads"] for a in agents),
@@ -510,7 +519,7 @@ def summarize(rows: list[dict]) -> list[dict]:
 def cell(plan: str, arm: str, k: int, mine: list[dict]) -> dict:
     return {"schedule": plan, "arm": arm, "agents": k, "runs": len(mine),
             **{f: spread([r[f] for r in mine]) for f in
-               ("acked", "silent", "silent_pct", "seen_discarded", "seen_discarded_pct", "lost", "lost_pct",
+               ("acked", "silent", "silent_pct", "lost_seen", "lost_seen_pct", "lost", "lost_pct",
                 "conflicts", "retried", "gave_up")},
             "intact": f"{sum(r['intact'] for r in mine)}/{len(mine)}",
             "multi_value_runs": sum(r["multi_value_keys"] > 0 for r in mine),
@@ -532,15 +541,15 @@ def markdown(cells: list[dict]) -> str:
 
 
 def tables(plan: str, cells: list[dict]) -> str:
-    """Silent loss %, seen-then-discarded %, then the counts per cell."""
+    """Silent loss %, lost-after-read %, then the counts per cell."""
     out = pct_table(f"Silently lost, {plan}", "silent_pct", cells) + [""]
-    out += pct_table(f"Seen, then discarded by agent policy, {plan}", "seen_discarded_pct", cells) + [""]
-    out += [(f"| Backend, {plan} | Agents | Acked writes | Silently lost | Seen, then discarded | All lost "
+    out += pct_table(f"Lost after a writer read it, {plan}", "lost_seen_pct", cells) + [""]
+    out += [(f"| Backend, {plan} | Agents | Acked writes | Silently lost | Lost after a writer read it | All lost "
              "| Writes refused | Rounds retried | Rounds given up | Store intact |"),
             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for c in cells:
         out.append(f"| {LABELS[c['arm']]} | {c['agents']} | {fmt(c['acked'])} | {fmt(c['silent'])} "
-                   f"| {fmt(c['seen_discarded'])} | {fmt(c['lost'])} | {fmt(c['conflicts'])} | {fmt(c['retried'])} "
+                   f"| {fmt(c['lost_seen'])} | {fmt(c['lost'])} | {fmt(c['conflicts'])} | {fmt(c['retried'])} "
                    f"| {fmt(c['gave_up'])} | {c['intact']} |")
     return "\n".join(out) + "\n"
 
@@ -580,6 +589,10 @@ def main(argv=None):
     parser.add_argument("--out", type=Path, help="write the raw rows and summary JSON here")
     parser.add_argument("--mem0-child", nargs=5, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    arms = [a for a in args.arms.split(",") if a]
+    for arm in arms:
+        if arm not in ARMS:
+            parser.error(f"unknown arm: {arm}. Known: {', '.join(ARMS)}")
     if args.mem0_child:
         k, rounds, think, seed, root = args.mem0_child
         print(json.dumps(mem0_child(int(k), int(rounds), parse_think(think), int(seed), root)))
@@ -587,7 +600,6 @@ def main(argv=None):
     if not args.atticdb:
         parser.error("--atticdb is required")
     args.atticdb = str(Path(args.atticdb).resolve(strict=True))
-    arms = [a for a in args.arms.split(",") if a]
     if "mcp-reference" in arms and not args.reference:
         print("note: no --reference, so the MCP reference server is skipped", file=sys.stderr)
         arms.remove("mcp-reference")
