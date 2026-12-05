@@ -482,7 +482,7 @@ AtticDB runs locally and keeps explicit fact revisions. Its ranked search uses w
 | [Walrus Memory](https://docs.wal.app/walrus-memory/sdk/overview) | Embedding-based recall | Relayer-backed, even with client-side embeddings |
 | [MemPalace](https://github.com/MemPalace/mempalace) | Verbatim conversation text with semantic search, scoped by project and topic | Local Python package, ChromaDB by default |
 
-These are documented differences, not measured rankings. We have not benchmarked Walrus Memory or MemPalace. Mem0 OSS is in the current truth, retry and delete tests below, not a general recall ranking.
+These are documented differences, not measured rankings. We have not benchmarked Walrus Memory or MemPalace. Mem0 OSS is in the current truth, retry, delete and lost-update tests below, not a general recall ranking.
 
 MemPalace mines past chats and finds what was said. AtticDB keeps what was decided: agents save rules and decisions as keyed facts with history, and the next agent gets them at chat start, in any connected app.
 
@@ -579,6 +579,49 @@ See the [results](research/results/2026-12-03-retry-residue.md) for versions, co
 ![Retry and delete residue over 9 runs each: AtticDB with op_id kept 1 copy 9 of 9, without op_id 0 of 9. AtticDB forget left marker bytes 9 of 9, forget then purge 0 of 9.](docs/charts/retry_residue.svg)
 
 The chart plots the same 2 tables. A 0/9 in "1 copy" means 2 copies, every run.
+
+**Measured lost updates, many agents on 1 memory:** K agents edit 4 shared decisions at once. Each one reads a decision and thinks a random 10 to 30 ms. Then it writes a value that names the one it read.
+A write is lost when it was acked, but isn't in the final value's history chain. It is silently lost when, also, no writer ever read it.
+25 rounds per agent, 5 runs per cell.
+
+| Silently lost, jittered, median % (min to max) | 2 agents | 4 agents | 8 agents |
+|---|---:|---:|---:|
+| MEMORY.md, exact-line edit tool | 4% (2 to 8) | 7% (3 to 12) | 8% (4.5 to 14) |
+| MEMORY.md, write tool rewrites the whole file from its earlier read | 16% (10 to 26) | 32% (30 to 35) | 43% (41 to 46) |
+| MCP reference memory server 2.0.0 | 0% | 0% | 0% |
+| SQLite upsert, WAL | 20% (16 to 26) | 33% (29 to 37) | 41.5% (34 to 44.5) |
+| Mem0 OSS 2.2.1 | 22% (18 to 24) | 34% (33 to 40) | 40% (37.5 to 45.5) |
+| Control: SQLite compare-and-set | 0% | 0% | 0% |
+| AtticDB `atticdb mcp` | 0% | 0% | 0% |
+
+The edit tool reads the file again at write time and swaps the exact line it read. If that line is gone, the edit fails and the agent retries.
+It has no lock, so a write can land between its 2nd read and its write. The write tool rewrites the whole file from its earlier read.
+Compare-and-set is not new. SQLite compare-and-set also lost 0.
+AtticDB's difference is that `atticdb mcp` does the check for the agent, with no prompt or code change ([D107](docs/design/0002-decision-log.md)). It also keeps every revision.
+Every check costs retries. At 8 agents, each arm acked 200 writes. AtticDB refused a median of 304, compare-and-set 280 and the edit tool 266.
+
+Some lost writes were read by a writer first, so they are not silent. Counting every lost write at 8 agents: SQLite 63%, Mem0 63%, the write tool 87%.
+The reference server lost 0% silently. It kept a concurrent write as a 2nd observation. The next writer read both, built on 1 and deleted both:
+
+| Lost after a writer read it, jittered, median % (min to max) | 2 agents | 4 agents | 8 agents |
+|---|---:|---:|---:|
+| MEMORY.md, exact-line edit tool | 0% | 0% | 0% |
+| MEMORY.md, write tool rewrites the whole file from its earlier read | 36% (22 to 40) | 43% (40 to 43) | 44% (41 to 46.5) |
+| MCP reference memory server 2.0.0 | 24% (18 to 28) | 42% (38 to 46) | 59% (58 to 61) |
+| SQLite upsert, WAL | 4% (0 to 6) | 10% (7 to 12) | 21.5% (19.5 to 28.5) |
+| Mem0 OSS 2.2.1 | 2% (0 to 2) | 8% (6 to 9) | 22.5% (18.5 to 24) |
+| Control: SQLite compare-and-set | 0% | 0% | 0% |
+| AtticDB `atticdb mcp` | 0% | 0% | 0% |
+
+The write tool broke a line in 6 of 15 runs, the edit tool in 2. The reference server ended with 2 values on a key in 10 of 15 runs.
+A lockstep run, with every think exactly 20 ms, gave close numbers for SQLite and Mem0. The edit tool lost more there, 17.5% at 8 agents.
+These agents spend almost all their time between read and write. Real agents think for seconds and idle between edits.
+They would likely collide less, but that wasn't measured. Mem0's agents were threads sharing 1 `Memory`.
+See the [results](research/results/2026-12-05-team-memory.md) for the lockstep tables, every column, versions and the run.
+
+![Silently lost updates, median of 5 runs, jittered think time. At 8 agents: markdown edit tool 8%, markdown write tool 43%, MCP reference server 0%, SQLite 41.5%, Mem0 40%, SQLite compare-and-set 0%, AtticDB 0%.](docs/charts/team_memory.svg)
+
+The chart plots the silent-loss medians from the 1st table. The 0% bars have no height.
 
 **Measured agent handoff:** Agent A makes a decision and gives the reason. A fresh agent B, in another app, answers a question that needs it. Without AtticDB, B has only the repo. The writer app's own memory doesn't reach another app. Replies were hand-audited.
 

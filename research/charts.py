@@ -18,6 +18,7 @@ SOURCES = {
     "codex": "research/handoff_eval/results/2026-11-29-codex.md",
     "longmemeval": "research/longmemeval/results/2026-12-03-hybrid.md",
     "truth": "research/truth_eval/results/2026-12-04-facts-first.md",
+    "team": "research/results/2026-12-05-team-memory.md",
 }
 ATTIC, ATTIC_DARK, OTHER, MUTED = "#e4572e", "#a33a1a", "#5b6c8f", "#8aa1c7"
 SQLITE = "#76b041"
@@ -307,11 +308,47 @@ def retry_residue():
     return svg(800, y + 105, title, desc, body)
 
 
+def team_memory():
+    source = text("team")
+    silent = {r[0]: r[1:] for r in table(source, "Silently lost, jittered, median % (min to max)")}
+    detail = {(r[0], r[1]): r for r in table(source, "Backend, jittered")}
+    edit, cas, attic = ("MEMORY.md, exact-line edit tool", "Control: SQLite compare-and-set", "AtticDB `atticdb mcp`")
+    arms = [(edit, NOTE), ("MEMORY.md, write tool rewrites the whole file from its earlier read", "#b5b5b5"),
+            ("MCP reference memory server 2.0.0", OTHER), ("SQLite upsert, WAL", SQLITE), ("Mem0 OSS 2.2.1", MUTED),
+            (cas, "#bcdc95"), (attic, ATTIC)]
+    agents = ("2", "4", "8")
+
+    def median(cell):
+        return float(cell.split("%")[0])
+
+    groups = [(f"{k} agents", [(median(silent[a][i]), f"{median(silent[a][i]):g}") for a, _ in arms])
+              for i, k in enumerate(agents)]
+    body = bars(60, 95, 860, 220, "Silently lost: acked, not in the final history chain, never read. Median % of 5 runs",
+                groups, [c for _, c in arms], label_size=10)
+    items = [(a.replace("`", ""), c) for a, c in arms]
+    body += legend(60, 370, items[:2]) + legend(60, 390, items[2:5]) + legend(60, 410, items[5:])
+    refused = {a: detail[(a, "8")][6].split(" ")[0] for a in (edit, cas, attic)}
+    body += [
+        note(30, 440, "Lost writes that some writer read are not silent. The results note counts them apart."),
+        note(30, 458, "Compare-and-set is not new. AtticDB's adapter does the check for the agent, with no prompt "
+                      "or code change."),
+        note(30, 476, f"Loss: every check costs retries. At 8 agents, AtticDB refused a median of {refused[attic]} "
+                      f"writes, compare-and-set {refused[cas]}, the edit tool {refused[edit]}."),
+        note(30, 494, "Agents think a random 10 to 30 ms. Real agents think for seconds, and would likely collide less."),
+        note(30, 516, f"Source: {SOURCES['team']}", 11),
+    ]
+    title = "Many agents, one memory: updates lost silently"
+    desc = "Grouped bars of median silently lost updates in %, jittered think time. " + "; ".join(
+        f"{a.replace('`', '')}: " + ", ".join(f"{k} agents {silent[a][i]}" for i, k in enumerate(agents))
+        for a, _ in arms)
+    return svg(960, 531, title, desc, body)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     for name, draw in (("retrieval", retrieval), ("handoff", handoff), ("corrections", corrections),
                        ("retry_residue", retry_residue), ("longmemeval", longmemeval),
-                       ("truth", truth)):
+                       ("truth", truth), ("team_memory", team_memory)):
         (OUT / f"{name}.svg").write_text(draw())
 
 
