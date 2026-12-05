@@ -151,8 +151,10 @@ describe("static discovery routes", () => {
       "https://atticdb.com/compare",
       "https://atticdb.com/benchmarks",
       "https://atticdb.com/blog",
+      "https://atticdb.com/blog/many-agents-one-memory",
       "https://atticdb.com/blog/we-raced-sqlite-and-redis",
     ]);
+    expect(entries.at(-2)?.lastModified).toBe("2026-12-05");
     expect(entries.at(-1)?.lastModified).toBe("2026-11-03");
   });
 
