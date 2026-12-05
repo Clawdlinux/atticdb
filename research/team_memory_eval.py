@@ -27,7 +27,7 @@ import subprocess
 import sys
 import time
 import urllib.request
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -201,10 +201,20 @@ def agent(n: int, client, rounds: int, think: tuple[float, float], seed: int, st
             "start_lag": max(0.0, lag)}
 
 
-def in_threads(clients: list, rounds: int, think: tuple[float, float], seed: int) -> list[dict]:
+def in_threads(clients: list, rounds: int, think: tuple[float, float], seed: int,
+               timeout: float = CHILD_TIMEOUT) -> list[dict]:
+    """1 thread per agent. A thread can't be killed, so on timeout each agent's backend child is.
+    Its blocked calls then fail fast, the threads end, and this raises TimeoutError."""
     start_at = time.time() + 0.2
     with ThreadPoolExecutor(len(clients)) as pool:
-        return list(pool.map(lambda nc: agent(nc[0], nc[1], rounds, think, seed, start_at), enumerate(clients)))
+        futures = [pool.submit(agent, n, c, rounds, think, seed, start_at) for n, c in enumerate(clients)]
+        _, running = wait(futures, timeout)
+        if running:
+            for c in clients:
+                if hasattr(c, "mcp"):
+                    c.mcp.proc.kill()
+            raise TimeoutError(f"{len(running)} agents still ran after {timeout} s. Their backends were killed")
+        return [f.result() for f in futures]
 
 
 def process_agent(arm: str, path: str, n: int, rounds: int, think: tuple[float, float], seed: int,
@@ -214,12 +224,20 @@ def process_agent(arm: str, path: str, n: int, rounds: int, think: tuple[float, 
     return agent(n, client, rounds, think, seed, start_at)
 
 
-def in_processes(arm: str, path: Path, k: int, rounds: int, think: tuple[float, float], seed: int) -> list[dict]:
-    """1 spawned process per agent, as separate apps would be."""
+def in_processes(arm: str, path: Path, k: int, rounds: int, think: tuple[float, float], seed: int,
+                 worker=process_agent, timeout: float = CHILD_TIMEOUT) -> list[dict]:
+    """1 spawned process per agent, as separate apps would be. On timeout, kills them and raises."""
     start_at = time.time() + PROCESS_START
-    with ProcessPoolExecutor(k, mp_context=multiprocessing.get_context("spawn")) as pool:
-        futures = [pool.submit(process_agent, arm, str(path), n, rounds, think, seed, start_at) for n in range(k)]
-        return [f.result(timeout=CHILD_TIMEOUT) for f in futures]
+    pool = multiprocessing.get_context("spawn").Pool(k)
+    try:
+        jobs = pool.starmap_async(worker, [(arm, str(path), n, rounds, think, seed, start_at) for n in range(k)],
+                                  chunksize=1)
+        return jobs.get(timeout)
+    except multiprocessing.TimeoutError:
+        raise TimeoutError(f"{arm} agents still ran after {timeout} s. They were killed") from None
+    finally:
+        pool.terminate()
+        pool.join()
 
 
 # Backends. read(key) returns every value the key holds. write(key, text) returns OK or CONFLICT.
@@ -589,6 +607,9 @@ def main(argv=None):
     parser.add_argument("--out", type=Path, help="write the raw rows and summary JSON here")
     parser.add_argument("--mem0-child", nargs=5, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    thinks = [parse_think(t) for t in args.think_ms.split(",")]
+    if len(thinks) != len({schedule(t) for t in thinks}):
+        parser.error("--think-ms takes at most 1 fixed think time and 1 range. Each is its own workload")
     arms = [a for a in args.arms.split(",") if a]
     for arm in arms:
         if arm not in ARMS:
@@ -610,7 +631,6 @@ def main(argv=None):
         arms.remove("mem0")
         args.mem0_python = None
     rows = []
-    thinks = [parse_think(t) for t in args.think_ms.split(",")]
     for think, k, run in itertools.product(thinks, [int(x) for x in args.agents.split(",")], range(args.runs)):
         for arm in arms:
             rows.append(run_cell(arm, k, args.rounds, think, run + 1, args))

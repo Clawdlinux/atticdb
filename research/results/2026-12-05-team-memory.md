@@ -244,6 +244,8 @@ python3 research/charts.py
 ```
 
 The defaults are 2, 4 and 8 agents, 25 rounds, 5 runs, and think schedules `10-30,20` in ms.
+`--think-ms` takes at most 1 range and 1 fixed time, since each is its own workload.
+Each cell's agents get 600 s. After that the harness kills them and their backend children, and the run stops with an error.
 `TMPDIR` must be short, since the AtticDB socket path must fit in 104 bytes.
 Omit `--reference` or `--mem0-python` to skip that system. Mem0 is also skipped when Ollama doesn't answer.
 Mem0's config names `qwen2.5:3b` as its LLM. With `infer=False` it never calls it.

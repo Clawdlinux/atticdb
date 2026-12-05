@@ -1,5 +1,10 @@
 """Unit tests for the team memory eval. No servers, no network."""
 
+import os
+import threading
+import time
+from types import SimpleNamespace
+
 import pytest
 
 from research import team_memory_eval as tm
@@ -245,3 +250,51 @@ def test_unknown_arms_are_rejected_before_anything_runs(capsys):
         tm.main(["--atticdb", "/nonexistent/atticdb", "--arms", "sqlite-cas,nope"])
     assert exit.value.code == 2
     assert "unknown arm: nope" in capsys.readouterr().err
+
+
+def test_more_than_1_think_time_per_schedule_is_rejected(capsys):
+    for thinks in ("10,20", "10-30,5-15"):
+        with pytest.raises(SystemExit) as exit:
+            tm.main(["--atticdb", "/nonexistent/atticdb", "--think-ms", thinks])
+        assert exit.value.code == 2
+        assert "at most 1 fixed think time and 1 range" in capsys.readouterr().err
+
+
+def stall(arm, path, n, *args):
+    """A process agent that never finishes. Runs in a spawned child, so it lives at module level."""
+    with open(os.path.join(path, f"{n}.pid"), "w") as f:
+        f.write(str(os.getpid()))
+    time.sleep(600)
+
+
+def test_a_stalled_process_agent_is_killed_at_the_bound(tmp_path):
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        tm.in_processes("markdown-edit", tmp_path, 2, 1, (0, 0), 1, worker=stall, timeout=5)
+    assert time.monotonic() - started < 15
+    pids = [int(p.read_text()) for p in tmp_path.glob("*.pid")]
+    assert len(pids) == 2
+    for pid in pids:
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+
+
+class Stalls:
+    """A threaded agent's client whose reads block until its backend child is killed."""
+
+    def __init__(self):
+        self.killed = threading.Event()
+        self.mcp = SimpleNamespace(proc=SimpleNamespace(kill=self.killed.set))
+
+    def read(self, key):
+        self.killed.wait(60)
+        raise RuntimeError("the backend child exited")
+
+
+def test_a_stalled_thread_agent_has_its_backend_killed_at_the_bound():
+    clients = [Stalls(), Stalls()]
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        tm.in_threads(clients, 1, (0, 0), 1, timeout=1)
+    assert time.monotonic() - started < 10
+    assert all(c.killed.is_set() for c in clients)
