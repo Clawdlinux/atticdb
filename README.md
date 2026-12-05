@@ -482,7 +482,7 @@ AtticDB runs locally and keeps explicit fact revisions. Its ranked search uses w
 | [Walrus Memory](https://docs.wal.app/walrus-memory/sdk/overview) | Embedding-based recall | Relayer-backed, even with client-side embeddings |
 | [MemPalace](https://github.com/MemPalace/mempalace) | Verbatim conversation text with semantic search, scoped by project and topic | Local Python package, ChromaDB by default |
 
-These are documented differences, not measured rankings. We have not benchmarked Walrus Memory or MemPalace. Mem0 OSS is in the current truth, retry and delete tests below, not a general recall ranking.
+These are documented differences, not measured rankings. We have not benchmarked Walrus Memory or MemPalace. Mem0 OSS is in the current truth, retry, delete and lost-update tests below, not a general recall ranking.
 
 MemPalace mines past chats and finds what was said. AtticDB keeps what was decided: agents save rules and decisions as keyed facts with history, and the next agent gets them at chat start, in any connected app.
 
@@ -579,6 +579,29 @@ See the [results](research/results/2026-12-03-retry-residue.md) for versions, co
 ![Retry and delete residue over 9 runs each: AtticDB with op_id kept 1 copy 9 of 9, without op_id 0 of 9. AtticDB forget left marker bytes 9 of 9, forget then purge 0 of 9.](docs/charts/retry_residue.svg)
 
 The chart plots the same 2 tables. A 0/9 in "1 copy" means 2 copies, every run.
+
+**Measured lost updates, many agents on 1 memory:** K agents edit 4 shared decisions at once. Each one reads a decision, thinks 20 ms, then writes a new value that names the value it read.
+A lost update is an acked write that no later write built on. 25 rounds per agent, 5 runs per cell.
+
+| Lost updates, median % (min to max) | 2 agents | 4 agents | 8 agents |
+|---|---:|---:|---:|
+| Shared MEMORY.md file, whole-file write | 50% | 75% (74 to 75) | 87% (87 to 87.5) |
+| MCP reference memory server 2.0.0 | 20% (16 to 24) | 39% (37 to 42) | 58% (57.5 to 60.5) |
+| SQLite upsert, WAL | 24% (20 to 26) | 41% (39 to 45) | 62.5% (62 to 64) |
+| Mem0 OSS 2.2.1 | 24% (20 to 26) | 42% (41 to 45) | 64% (62.5 to 65.5) |
+| AtticDB `atticdb mcp` | 0% | 0% | 0% |
+
+Each `atticdb mcp` makes `fact_set` conditional on the value it last read ([D107](docs/design/0002-decision-log.md)). A stale write gets a conflict, and the agent reads again.
+That costs retries. At 8 agents, AtticDB refused a median of 356 stale writes for 200 acked ones.
+The markdown file also broke a line in 4 of 15 runs. The reference server kept 2 values on a key at the end in 13 of 15 runs.
+A writer saw most of its lost writes as a 2nd value, so those were less silent.
+All agents think for the same time, so their reads line up. Out-of-step agents would collide less. Timing varies between runs.
+SQLite with a compare-and-set, or an edit tool that checks the file, would refuse stale writes too. Neither was tested.
+See the [results](research/results/2026-12-05-team-memory.md) for every column, versions and the run.
+
+![Lost updates, median of 5 runs. At 8 agents: shared markdown file 87%, MCP reference server 58%, SQLite 62.5%, Mem0 64%, AtticDB 0%.](docs/charts/team_memory.svg)
+
+The chart plots the medians from the table. AtticDB's 0% bars have no height.
 
 **Measured agent handoff:** Agent A makes a decision and gives the reason. A fresh agent B, in another app, answers a question that needs it. Without AtticDB, B has only the repo. The writer app's own memory doesn't reach another app. Replies were hand-audited.
 

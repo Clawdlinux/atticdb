@@ -18,6 +18,7 @@ SOURCES = {
     "codex": "research/handoff_eval/results/2026-11-29-codex.md",
     "longmemeval": "research/longmemeval/results/2026-12-03-hybrid.md",
     "truth": "research/truth_eval/results/2026-12-04-facts-first.md",
+    "team": "research/results/2026-12-05-team-memory.md",
 }
 ATTIC, ATTIC_DARK, OTHER, MUTED = "#e4572e", "#a33a1a", "#5b6c8f", "#8aa1c7"
 SQLITE = "#76b041"
@@ -307,11 +308,43 @@ def retry_residue():
     return svg(800, y + 105, title, desc, body)
 
 
+def team_memory():
+    source = text("team")
+    lost = {r[0]: r[1:] for r in table(source, "Lost updates, median % (min to max)")}
+    detail = {(r[0], r[1]): r for r in table(source, "Backend")}
+    arms = [("Shared MEMORY.md file", NOTE), ("MCP reference memory server 2.0.0", OTHER),
+            ("SQLite upsert, WAL", SQLITE), ("Mem0 OSS 2.2.1", MUTED), ("AtticDB `atticdb mcp`", ATTIC)]
+    agents = ("2", "4", "8")
+
+    def median(cell):
+        return float(cell.split("%")[0])
+
+    groups = [(f"{k} agents", [(median(lost[a][i]), f"{median(lost[a][i]):g}") for a, _ in arms])
+              for i, k in enumerate(agents)]
+    body = bars(60, 95, 720, 220, "Acked writes that no later write built on, median % of 5 runs",
+                groups, [c for _, c in arms])
+    body += legend(60, 370, [(a.replace("`", ""), c) for a, c in arms[:3]])
+    body += legend(60, 390, [(a.replace("`", ""), c) for a, c in arms[3:]])
+    refused = detail[("AtticDB `atticdb mcp`", "8")][5].split(" ")[0]
+    body += [
+        note(30, 420, f"Loss: AtticDB pays in retries. At 8 agents it refused a median of {refused} stale writes,"
+                      " and each agent read again."),
+        note(30, 438, "Each agent reads a decision, thinks 20 ms, then writes. 4 keys, 25 rounds per agent."),
+        note(30, 456, "Timing decides who collides, so runs vary. The table has the min to max per cell."),
+        note(30, 478, f"Source: {SOURCES['team']}", 11),
+    ]
+    title = "Many agents, one memory: updates lost without a stale-write check"
+    desc = "Grouped bars of median lost updates in %. " + "; ".join(
+        f"{a.replace('`', '')}: " + ", ".join(f"{k} agents {lost[a][i]}" for i, k in enumerate(agents))
+        for a, _ in arms)
+    return svg(820, 493, title, desc, body)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     for name, draw in (("retrieval", retrieval), ("handoff", handoff), ("corrections", corrections),
                        ("retry_residue", retry_residue), ("longmemeval", longmemeval),
-                       ("truth", truth)):
+                       ("truth", truth), ("team_memory", team_memory)):
         (OUT / f"{name}.svg").write_text(draw())
 
 
