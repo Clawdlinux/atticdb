@@ -1,7 +1,8 @@
 # Many agents, one memory: lost updates, 2026-12-05
 
 Several coding agents share decisions through 1 memory. Each one reads a decision, thinks, then writes a new one.
-This test counts acked writes that were replaced before any writer read them. We call those silently lost.
+This test counts acked writes whose effect is not in the final state, and that no writer ever read.
+We call those silently lost.
 5 runs per cell, each with a fresh store and its own seed.
 Raw rows: [2026-12-05-team-memory.json](2026-12-05-team-memory.json). Harness: [team_memory_eval.py](../team_memory_eval.py).
 
@@ -38,7 +39,7 @@ The MCP reference memory server is a reference implementation, not a product. SQ
 
 The agent loop is the same for all 7 arms:
 - Read the key. If it has no value, read again after 1 ms. A file can be empty mid-write.
-- If the key holds 2 or more values, build on the last one. The others are recorded as seen.
+- Every value the agent reads, on every try, is recorded. If the key holds 2 or more values, it builds on the last one.
 - Think, then write. A write is acked when the backend reports success.
 - If the backend refuses the write, read again and retry. After 50 tries the agent gives up on that round.
 - A write error is not acked, and ends the round. A read error counts as an empty read. No run had either.
@@ -68,13 +69,14 @@ A whole-file check would add refusals for edits to other keys, and close no wind
 
 ## How a lost update is counted
 
-Per key, start at each value left in the store. Follow the `after` tags back to `seed`.
-Every acked write on such a chain was built on. Every acked write off all chains was lost.
+Per key, start at each value left in the store. Follow the `after` tags back to `seed`. That is the final value's history chain.
+Lost: acked, but not in the history chain of any value left in the store. Its effect is not in the final state.
+A write a later write built on can still be lost, when that later write is lost too.
+For example: A after seed, B after A, and the final value C after seed. A and B are both lost.
 
 Lost writes split in 2:
-- Silently lost: no writer read it before it was replaced. This is the headline.
-- Seen, then discarded by agent policy: a writer read it next to the value it built on, then deleted both.
-  Only the reference server can hold 2 values on 1 key, so only it has these.
+- Silently lost: lost, and no writer ever read it, on any try. This is the headline.
+- Lost after a writer read it: some writer read it, to build on or as a 2nd value. In the example, B's writer read A.
 
 "Writes refused" counts every refused write. "Rounds retried" counts rounds with at least 1 refusal.
 "Store intact" means every key holds exactly 1 well-formed value, and no line in the file is broken.
@@ -92,56 +94,56 @@ Concurrency is not deterministic. Which writes collide depends on timing, so the
 
 | Silently lost, jittered, median % (min to max) | 2 agents | 4 agents | 8 agents |
 |---|---:|---:|---:|
-| MEMORY.md, exact-line edit tool | 4% (0 to 10) | 6% (2 to 10) | 10.5% (9 to 15) |
-| MEMORY.md, write tool rewrites the whole file from its earlier read | 48% (46 to 50) | 73% (73 to 75) | 87% (86 to 87.5) |
-| MCP reference memory server 2.0.0 | 0% (0 to 6) | 3% (1 to 6) | 6% (5 to 8.5) |
-| SQLite upsert, WAL | 26% (16 to 30) | 42% (37 to 45) | 62.5% (61 to 64) |
-| Mem0 OSS 2.2.1 | 24% (22 to 26) | 44% (37 to 46) | 64% (62 to 64.5) |
+| MEMORY.md, exact-line edit tool | 4% (2 to 8) | 7% (3 to 12) | 8% (4.5 to 14) |
+| MEMORY.md, write tool rewrites the whole file from its earlier read | 16% (10 to 26) | 32% (30 to 35) | 43% (41 to 46) |
+| MCP reference memory server 2.0.0 | 0% | 0% | 0% |
+| SQLite upsert, WAL | 20% (16 to 26) | 33% (29 to 37) | 41.5% (34 to 44.5) |
+| Mem0 OSS 2.2.1 | 22% (18 to 24) | 34% (33 to 40) | 40% (37.5 to 45.5) |
 | Control: SQLite compare-and-set | 0% | 0% | 0% |
 | AtticDB `atticdb mcp` | 0% | 0% | 0% |
 
-| Seen, then discarded by agent policy, jittered, median % (min to max) | 2 agents | 4 agents | 8 agents |
+| Lost after a writer read it, jittered, median % (min to max) | 2 agents | 4 agents | 8 agents |
 |---|---:|---:|---:|
 | MEMORY.md, exact-line edit tool | 0% | 0% | 0% |
-| MEMORY.md, write tool rewrites the whole file from its earlier read | 0% | 0% | 0% |
-| MCP reference memory server 2.0.0 | 20% (12 to 24) | 38% (33 to 38) | 53% (51 to 54) |
-| SQLite upsert, WAL | 0% | 0% | 0% |
-| Mem0 OSS 2.2.1 | 0% | 0% | 0% |
+| MEMORY.md, write tool rewrites the whole file from its earlier read | 36% (22 to 40) | 43% (40 to 43) | 44% (41 to 46.5) |
+| MCP reference memory server 2.0.0 | 24% (18 to 28) | 42% (38 to 46) | 59% (58 to 61) |
+| SQLite upsert, WAL | 4% (0 to 6) | 10% (7 to 12) | 21.5% (19.5 to 28.5) |
+| Mem0 OSS 2.2.1 | 2% (0 to 2) | 8% (6 to 9) | 22.5% (18.5 to 24) |
 | Control: SQLite compare-and-set | 0% | 0% | 0% |
 | AtticDB `atticdb mcp` | 0% | 0% | 0% |
 
 Per cell, medians with min to max over 5 runs:
 
-| Backend, jittered | Agents | Acked writes | Silently lost | Seen, then discarded | All lost | Writes refused | Rounds retried | Rounds given up | Store intact |
+| Backend, jittered | Agents | Acked writes | Silently lost | Lost after a writer read it | All lost | Writes refused | Rounds retried | Rounds given up | Store intact |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| MEMORY.md, exact-line edit tool | 2 | 50 | 2 (0 to 5) | 0 | 2 (0 to 5) | 14 (7 to 17) | 11 (6 to 13) | 0 | 5/5 |
-| MEMORY.md, exact-line edit tool | 4 | 100 | 6 (2 to 10) | 0 | 6 (2 to 10) | 62 (50 to 78) | 34 (31 to 44) | 0 | 5/5 |
-| MEMORY.md, exact-line edit tool | 8 | 200 | 21 (18 to 30) | 0 | 21 (18 to 30) | 240 (231 to 263) | 100 (91 to 101) | 0 | 5/5 |
-| MEMORY.md, write tool rewrites the whole file from its earlier read | 2 | 50 | 24 (23 to 25) | 0 | 24 (23 to 25) | 0 | 0 | 0 | 4/5 |
-| MEMORY.md, write tool rewrites the whole file from its earlier read | 4 | 100 | 73 (73 to 75) | 0 | 73 (73 to 75) | 0 | 0 | 0 | 1/5 |
-| MEMORY.md, write tool rewrites the whole file from its earlier read | 8 | 200 | 174 (172 to 175) | 0 | 174 (172 to 175) | 0 | 0 | 0 | 1/5 |
-| MCP reference memory server 2.0.0 | 2 | 50 | 0 (0 to 3) | 10 (6 to 12) | 10 (6 to 15) | 0 | 0 | 0 | 2/5 |
-| MCP reference memory server 2.0.0 | 4 | 100 | 3 (1 to 6) | 38 (33 to 38) | 39 (39 to 42) | 0 | 0 | 0 | 0/5 |
-| MCP reference memory server 2.0.0 | 8 | 200 | 12 (10 to 17) | 106 (102 to 108) | 118 (117 to 122) | 0 | 0 | 0 | 1/5 |
-| SQLite upsert, WAL | 2 | 50 | 13 (8 to 15) | 0 | 13 (8 to 15) | 0 | 0 | 0 | 5/5 |
-| SQLite upsert, WAL | 4 | 100 | 42 (37 to 45) | 0 | 42 (37 to 45) | 0 | 0 | 0 | 5/5 |
-| SQLite upsert, WAL | 8 | 200 | 125 (122 to 128) | 0 | 125 (122 to 128) | 0 | 0 | 0 | 5/5 |
-| Mem0 OSS 2.2.1 | 2 | 50 | 12 (11 to 13) | 0 | 12 (11 to 13) | 0 | 0 | 0 | 5/5 |
-| Mem0 OSS 2.2.1 | 4 | 100 | 44 (37 to 46) | 0 | 44 (37 to 46) | 0 | 0 | 0 | 5/5 |
-| Mem0 OSS 2.2.1 | 8 | 200 | 128 (124 to 129) | 0 | 128 (124 to 129) | 0 | 0 | 0 | 5/5 |
-| Control: SQLite compare-and-set | 2 | 50 | 0 | 0 | 0 | 15 (6 to 16) | 13 (5 to 13) | 0 | 5/5 |
-| Control: SQLite compare-and-set | 4 | 100 | 0 | 0 | 0 | 69 (58 to 70) | 37 (34 to 39) | 0 | 5/5 |
-| Control: SQLite compare-and-set | 8 | 200 | 0 | 0 | 0 | 296 (267 to 304) | 108 (96 to 113) | 0 | 5/5 |
-| AtticDB `atticdb mcp` | 2 | 50 | 0 | 0 | 0 | 14 (8 to 17) | 11 (6 to 12) | 0 | 5/5 |
-| AtticDB `atticdb mcp` | 4 | 100 | 0 | 0 | 0 | 64 (52 to 72) | 36 (29 to 41) | 0 | 5/5 |
-| AtticDB `atticdb mcp` | 8 | 200 | 0 | 0 | 0 | 319 (289 to 327) | 113 (100 to 116) | 0 | 5/5 |
+| MEMORY.md, exact-line edit tool | 2 | 50 | 2 (1 to 4) | 0 | 2 (1 to 4) | 14 (8 to 15) | 9 (6 to 12) | 0 | 4/5 |
+| MEMORY.md, exact-line edit tool | 4 | 100 | 7 (3 to 12) | 0 | 7 (3 to 12) | 69 (50 to 72) | 36 (29 to 38) | 0 | 5/5 |
+| MEMORY.md, exact-line edit tool | 8 | 200 | 16 (9 to 28) | 0 | 16 (9 to 28) | 266 (226 to 298) | 100 (97 to 118) | 0 | 4/5 |
+| MEMORY.md, write tool rewrites the whole file from its earlier read | 2 | 50 | 8 (5 to 13) | 18 (11 to 20) | 25 (23 to 27) | 0 | 0 | 0 | 5/5 |
+| MEMORY.md, write tool rewrites the whole file from its earlier read | 4 | 100 | 32 (30 to 35) | 43 (40 to 43) | 74 (73 to 75) | 0 | 0 | 0 | 3/5 |
+| MEMORY.md, write tool rewrites the whole file from its earlier read | 8 | 200 | 86 (82 to 92) | 88 (82 to 93) | 174 (172 to 175) | 0 | 0 | 0 | 1/5 |
+| MCP reference memory server 2.0.0 | 2 | 50 | 0 | 12 (9 to 14) | 12 (9 to 14) | 0 | 0 | 0 | 3/5 |
+| MCP reference memory server 2.0.0 | 4 | 100 | 0 | 42 (38 to 46) | 42 (38 to 46) | 0 | 0 | 0 | 2/5 |
+| MCP reference memory server 2.0.0 | 8 | 200 | 0 | 118 (116 to 122) | 118 (116 to 122) | 0 | 0 | 0 | 0/5 |
+| SQLite upsert, WAL | 2 | 50 | 10 (8 to 13) | 2 (0 to 3) | 12 (8 to 16) | 0 | 0 | 0 | 5/5 |
+| SQLite upsert, WAL | 4 | 100 | 33 (29 to 37) | 10 (7 to 12) | 43 (38 to 45) | 0 | 0 | 0 | 5/5 |
+| SQLite upsert, WAL | 8 | 200 | 83 (68 to 89) | 43 (39 to 57) | 126 (122 to 128) | 0 | 0 | 0 | 5/5 |
+| Mem0 OSS 2.2.1 | 2 | 50 | 11 (9 to 12) | 1 (0 to 1) | 11 (10 to 12) | 0 | 0 | 0 | 5/5 |
+| Mem0 OSS 2.2.1 | 4 | 100 | 34 (33 to 40) | 8 (6 to 9) | 42 (40 to 46) | 0 | 0 | 0 | 5/5 |
+| Mem0 OSS 2.2.1 | 8 | 200 | 80 (75 to 91) | 45 (37 to 48) | 126 (123 to 128) | 0 | 0 | 0 | 5/5 |
+| Control: SQLite compare-and-set | 2 | 50 | 0 | 0 | 0 | 11 (10 to 18) | 10 (6 to 13) | 0 | 5/5 |
+| Control: SQLite compare-and-set | 4 | 100 | 0 | 0 | 0 | 66 (62 to 72) | 37 (37 to 44) | 0 | 5/5 |
+| Control: SQLite compare-and-set | 8 | 200 | 0 | 0 | 0 | 280 (265 to 312) | 104 (95 to 111) | 0 | 5/5 |
+| AtticDB `atticdb mcp` | 2 | 50 | 0 | 0 | 0 | 16 (8 to 17) | 10 (7 to 12) | 0 | 5/5 |
+| AtticDB `atticdb mcp` | 4 | 100 | 0 | 0 | 0 | 68 (62 to 79) | 36 (33 to 40) | 0 | 5/5 |
+| AtticDB `atticdb mcp` | 8 | 200 | 0 | 0 | 0 | 304 (286 to 319) | 109 (104 to 119) | 0 | 5/5 |
 
 No run had a harness or backend error. No agent process started late.
 
 Why a store was not intact, in runs out of 5 at 2, 4 and 8 agents:
-- Write tool, a broken line: 1, 4 and 4. The edit tool never left a broken line.
+- Write tool, a broken line: 0, 2 and 4. Edit tool, a broken line: 1, 0 and 1.
   2 writers truncated the file at once. The shorter write left the tail of the longer one.
-- Reference server, a key with 2 observations at the end: 3, 5 and 4. Its JSONL file was never broken.
+- Reference server, a key with 2 observations at the end: 2, 3 and 5. Its JSONL file was never broken.
   It locks the file for each call and replaces it with a rename.
 
 ## Results, lockstep think time
@@ -150,61 +152,65 @@ The same grid with every think exactly 20 ms.
 
 | Silently lost, lockstep, median % (min to max) | 2 agents | 4 agents | 8 agents |
 |---|---:|---:|---:|
-| MEMORY.md, exact-line edit tool | 4% (0 to 10) | 13% (8 to 16) | 13.5% (13.5 to 15.5) |
-| MEMORY.md, write tool rewrites the whole file from its earlier read | 50% (48 to 50) | 75% (73 to 75) | 87% (86.5 to 87.5) |
-| MCP reference memory server 2.0.0 | 0% | 5% (1 to 5) | 6% (4 to 6.5) |
-| SQLite upsert, WAL | 24% (18 to 26) | 40% (39 to 45) | 63.5% (62 to 65.5) |
-| Mem0 OSS 2.2.1 | 24% (22 to 26) | 42% (42 to 46) | 63% (62 to 64.5) |
+| MEMORY.md, exact-line edit tool | 8% (6 to 12) | 8% (7 to 10) | 17.5% (12.5 to 19) |
+| MEMORY.md, write tool rewrites the whole file from its earlier read | 24% (18 to 32) | 41% (32 to 45) | 52.5% (49.5 to 55) |
+| MCP reference memory server 2.0.0 | 0% | 0% | 0% |
+| SQLite upsert, WAL | 22% (16 to 24) | 34% (31 to 37) | 40.5% (38 to 44.5) |
+| Mem0 OSS 2.2.1 | 22% (16 to 24) | 33% (31 to 37) | 41% (37.5 to 46.5) |
 | Control: SQLite compare-and-set | 0% | 0% | 0% |
 | AtticDB `atticdb mcp` | 0% | 0% | 0% |
 
-| Seen, then discarded by agent policy, lockstep, median % (min to max) | 2 agents | 4 agents | 8 agents |
+| Lost after a writer read it, lockstep, median % (min to max) | 2 agents | 4 agents | 8 agents |
 |---|---:|---:|---:|
-| MEMORY.md, exact-line edit tool | 0% | 0% | 0% |
-| MEMORY.md, write tool rewrites the whole file from its earlier read | 0% | 0% | 0% |
-| MCP reference memory server 2.0.0 | 20% (16 to 24) | 39% (36 to 40) | 54% (52.5 to 56) |
-| SQLite upsert, WAL | 0% | 0% | 0% |
-| Mem0 OSS 2.2.1 | 0% | 0% | 0% |
+| MEMORY.md, exact-line edit tool | 0% | 0% | 0.5% (0 to 1) |
+| MEMORY.md, write tool rewrites the whole file from its earlier read | 26% (18 to 32) | 32% (30 to 42) | 35% (31.5 to 38) |
+| MCP reference memory server 2.0.0 | 20% (20 to 24) | 39% (34 to 42) | 58% (57 to 61) |
+| SQLite upsert, WAL | 2% (0 to 4) | 7% (6 to 11) | 21% (19 to 25) |
+| Mem0 OSS 2.2.1 | 2% (0 to 4) | 8% (5 to 10) | 21% (17 to 24.5) |
 | Control: SQLite compare-and-set | 0% | 0% | 0% |
 | AtticDB `atticdb mcp` | 0% | 0% | 0% |
 
-| Backend, lockstep | Agents | Acked writes | Silently lost | Seen, then discarded | All lost | Writes refused | Rounds retried | Rounds given up | Store intact |
+| Backend, lockstep | Agents | Acked writes | Silently lost | Lost after a writer read it | All lost | Writes refused | Rounds retried | Rounds given up | Store intact |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| MEMORY.md, exact-line edit tool | 2 | 50 | 2 (0 to 5) | 0 | 2 (0 to 5) | 10 (7 to 13) | 7 (4 to 10) | 0 | 5/5 |
-| MEMORY.md, exact-line edit tool | 4 | 100 | 13 (8 to 16) | 0 | 13 (8 to 16) | 53 (40 to 60) | 34 (28 to 36) | 0 | 5/5 |
-| MEMORY.md, exact-line edit tool | 8 | 200 | 27 (27 to 31) | 0 | 27 (27 to 31) | 259 (251 to 275) | 96 (92 to 106) | 0 | 5/5 |
-| MEMORY.md, write tool rewrites the whole file from its earlier read | 2 | 50 | 25 (24 to 25) | 0 | 25 (24 to 25) | 0 | 0 | 0 | 4/5 |
-| MEMORY.md, write tool rewrites the whole file from its earlier read | 4 | 100 | 75 (73 to 75) | 0 | 75 (73 to 75) | 0 | 0 | 0 | 1/5 |
-| MEMORY.md, write tool rewrites the whole file from its earlier read | 8 | 200 | 174 (173 to 175) | 0 | 174 (173 to 175) | 0 | 0 | 0 | 0/5 |
-| MCP reference memory server 2.0.0 | 2 | 50 | 0 | 10 (8 to 12) | 10 (8 to 12) | 0 | 0 | 0 | 2/5 |
-| MCP reference memory server 2.0.0 | 4 | 100 | 5 (1 to 5) | 39 (36 to 40) | 41 (40 to 45) | 0 | 0 | 0 | 2/5 |
-| MCP reference memory server 2.0.0 | 8 | 200 | 12 (8 to 13) | 108 (105 to 112) | 120 (114 to 121) | 0 | 0 | 0 | 0/5 |
-| SQLite upsert, WAL | 2 | 50 | 12 (9 to 13) | 0 | 12 (9 to 13) | 0 | 0 | 0 | 5/5 |
-| SQLite upsert, WAL | 4 | 100 | 40 (39 to 45) | 0 | 40 (39 to 45) | 0 | 0 | 0 | 5/5 |
-| SQLite upsert, WAL | 8 | 200 | 127 (124 to 131) | 0 | 127 (124 to 131) | 0 | 0 | 0 | 5/5 |
-| Mem0 OSS 2.2.1 | 2 | 50 | 12 (11 to 13) | 0 | 12 (11 to 13) | 0 | 0 | 0 | 5/5 |
-| Mem0 OSS 2.2.1 | 4 | 100 | 42 (42 to 46) | 0 | 42 (42 to 46) | 0 | 0 | 0 | 5/5 |
-| Mem0 OSS 2.2.1 | 8 | 200 | 126 (124 to 129) | 0 | 126 (124 to 129) | 0 | 0 | 0 | 5/5 |
-| Control: SQLite compare-and-set | 2 | 50 | 0 | 0 | 0 | 14 (7 to 17) | 11 (6 to 14) | 0 | 5/5 |
-| Control: SQLite compare-and-set | 4 | 100 | 0 | 0 | 0 | 64 (60 to 78) | 35 (32 to 35) | 0 | 5/5 |
-| Control: SQLite compare-and-set | 8 | 200 | 0 | 0 | 0 | 317 (305 to 324) | 99 (86 to 106) | 0 | 5/5 |
-| AtticDB `atticdb mcp` | 2 | 50 | 0 | 0 | 0 | 13 (11 to 19) | 11 (6 to 13) | 0 | 5/5 |
-| AtticDB `atticdb mcp` | 4 | 100 | 0 | 0 | 0 | 71 (56 to 81) | 36 (27 to 39) | 0 | 5/5 |
-| AtticDB `atticdb mcp` | 8 | 200 | 0 | 0 | 0 | 345 (312 to 364) | 108 (89 to 110) | 0 | 5/5 |
+| MEMORY.md, exact-line edit tool | 2 | 50 | 4 (3 to 6) | 0 | 4 (3 to 6) | 13 (9 to 18) | 8 (7 to 13) | 0 | 4/5 |
+| MEMORY.md, exact-line edit tool | 4 | 100 | 8 (7 to 10) | 0 | 8 (7 to 10) | 58 (55 to 73) | 34 (28 to 42) | 0 | 5/5 |
+| MEMORY.md, exact-line edit tool | 8 | 200 | 35 (25 to 38) | 1 (0 to 2) | 36 (27 to 38) | 249 (239 to 259) | 99 (90 to 100) | 0 | 5/5 |
+| MEMORY.md, write tool rewrites the whole file from its earlier read | 2 | 50 | 12 (9 to 16) | 13 (9 to 16) | 25 (24 to 25) | 0 | 0 | 0 | 3/5 |
+| MEMORY.md, write tool rewrites the whole file from its earlier read | 4 | 100 | 41 (32 to 45) | 32 (30 to 42) | 74 (73 to 75) | 0 | 0 | 0 | 2/5 |
+| MEMORY.md, write tool rewrites the whole file from its earlier read | 8 | 200 | 105 (99 to 110) | 70 (63 to 76) | 174 (173 to 175) | 0 | 0 | 0 | 1/5 |
+| MCP reference memory server 2.0.0 | 2 | 50 | 0 | 10 (10 to 12) | 10 (10 to 12) | 0 | 0 | 0 | 2/5 |
+| MCP reference memory server 2.0.0 | 4 | 100 | 0 | 39 (34 to 42) | 39 (34 to 42) | 0 | 0 | 0 | 0/5 |
+| MCP reference memory server 2.0.0 | 8 | 200 | 0 | 116 (114 to 122) | 116 (114 to 122) | 0 | 0 | 0 | 1/5 |
+| SQLite upsert, WAL | 2 | 50 | 11 (8 to 12) | 1 (0 to 2) | 12 (9 to 13) | 0 | 0 | 0 | 5/5 |
+| SQLite upsert, WAL | 4 | 100 | 34 (31 to 37) | 7 (6 to 11) | 40 (38 to 46) | 0 | 0 | 0 | 5/5 |
+| SQLite upsert, WAL | 8 | 200 | 81 (76 to 89) | 42 (38 to 50) | 126 (120 to 128) | 0 | 0 | 0 | 5/5 |
+| Mem0 OSS 2.2.1 | 2 | 50 | 11 (8 to 12) | 1 (0 to 2) | 12 (9 to 13) | 0 | 0 | 0 | 5/5 |
+| Mem0 OSS 2.2.1 | 4 | 100 | 33 (31 to 37) | 8 (5 to 10) | 41 (41 to 44) | 0 | 0 | 0 | 5/5 |
+| Mem0 OSS 2.2.1 | 8 | 200 | 82 (75 to 93) | 42 (34 to 49) | 124 (124 to 128) | 0 | 0 | 0 | 5/5 |
+| Control: SQLite compare-and-set | 2 | 50 | 0 | 0 | 0 | 14 (8 to 16) | 10 (6 to 12) | 0 | 5/5 |
+| Control: SQLite compare-and-set | 4 | 100 | 0 | 0 | 0 | 73 (57 to 79) | 34 (25 to 40) | 0 | 5/5 |
+| Control: SQLite compare-and-set | 8 | 200 | 0 | 0 | 0 | 310 (284 to 328) | 101 (98 to 109) | 0 | 5/5 |
+| AtticDB `atticdb mcp` | 2 | 50 | 0 | 0 | 0 | 16 (9 to 18) | 11 (7 to 13) | 0 | 5/5 |
+| AtticDB `atticdb mcp` | 4 | 100 | 0 | 0 | 0 | 70 (63 to 74) | 36 (34 to 40) | 0 | 5/5 |
+| AtticDB `atticdb mcp` | 8 | 200 | 0 | 0 | 0 | 340 (323 to 347) | 109 (99 to 116) | 0 | 5/5 |
 
-Lockstep broken lines: edit tool 0, 0 and 0, write tool 1, 4 and 5, in runs out of 5. Reference server with 2 values at the end: 3, 3 and 5.
+Lockstep broken lines, in runs out of 5: edit tool 1, 0 and 0, write tool 2, 3 and 4.
+Lockstep runs where the reference server ended with 2 values on a key: 3, 5 and 4.
 
 ## What it shows
 
-- With no check on the write, silent losses grow with the number of agents. Each backend acked every write.
-- At 8 agents with jitter, SQLite lost 62.5% silently, Mem0 64%, and the write tool 87%.
-- The edit tool lost 10.5% silently at 8 agents. Its check closes most of the gap, but not the race between its 2nd read and its write.
-- The reference server lost 6% silently at 8 agents. Another 53% were seen by a writer, then discarded.
+- With no check on the write, losses grow with the number of agents. Each backend acked every write.
+- At 8 agents with jitter, SQLite lost 41.5% silently, Mem0 40%, and the write tool 43%.
+  Counting every lost write, read or not: SQLite 63%, Mem0 63%, the write tool 87%.
+- In those 3 arms, a write that someone read can still be lost. A later write built on it, and then that write was lost too.
+- The edit tool lost 8% silently at 8 agents. Its check closes most of the gap, but not the race between its 2nd read and its write.
+- The reference server lost 0% silently, in every cell. It lost 59% at 8 agents, all after a writer read them.
   It never wrote a stale value over a newer one. It kept both as 2 observations, and the next writer deleted both.
-  So most of its losses were not silent. Nothing told the agent which of the 2 values was current.
+  In the jittered run at 8 agents, a writer read 533 of its 595 lost writes as a 2nd value. The rest were read, built on, and lost with the later write.
+  Nothing told the agent which of the 2 values was current.
 - AtticDB lost 0 writes in all 30 runs. So did SQLite compare-and-set.
-- Every check costs retries. At 8 agents with jitter, AtticDB refused a median of 319 writes, compare-and-set 296, and the edit tool 240.
-- Jitter changed little. Each agent spends almost all its time between read and write.
+- Every check costs retries. At 8 agents with jitter, AtticDB refused a median of 304 writes, compare-and-set 280, and the edit tool 266.
+- Jitter changed little for SQLite and Mem0. Each agent spends almost all its time between read and write.
   So agents overlap whether or not their reads line up. The share of time spent thinking matters, not alignment.
 - SQLite and Mem0 lost about the same share. Both are last write wins on 1 key, and saw the same key choices.
 
@@ -244,12 +250,13 @@ Mem0's config names `qwen2.5:3b` as its LLM. With `infer=False` it never calls i
 The run took about 12 minutes.
 
 The JSON keeps every write, so the counts can be checked without the harness's own totals.
-Each row's `writes` holds 1 record per round: `[key index, tag, after, acked, conflicts]`, plus `seen` when not empty.
+Each row's `writes` holds 1 record per round: `[key index, tag, after, acked, conflicts]`.
+A 6th field, `seen`, lists every other value the writer read on any try, when there is one.
 `final` holds every value each key held at the end. This recomputes a row's counts:
 
 ```python
 from research.team_memory_eval import expand, losses
-losses(expand(row["writes"]), row["final"])   # {"acked", "lost", "silent", "seen_discarded"}
+losses(expand(row["writes"]), row["final"])   # {"acked", "lost", "silent", "lost_seen"}
 ```
 
 The unit tests need no server and no network:

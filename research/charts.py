@@ -323,14 +323,13 @@ def team_memory():
 
     groups = [(f"{k} agents", [(median(silent[a][i]), f"{median(silent[a][i]):g}") for a, _ in arms])
               for i, k in enumerate(agents)]
-    body = bars(60, 95, 860, 220, "Acked writes that no writer ever read before they were replaced, median % of 5 runs",
+    body = bars(60, 95, 860, 220, "Silently lost: acked, not in the final history chain, never read. Median % of 5 runs",
                 groups, [c for _, c in arms], label_size=10)
     items = [(a.replace("`", ""), c) for a, c in arms]
     body += legend(60, 370, items[:2]) + legend(60, 390, items[2:5]) + legend(60, 410, items[5:])
     refused = {a: detail[(a, "8")][6].split(" ")[0] for a in (edit, cas, attic)}
     body += [
-        note(30, 440, "The reference server's other losses were seen by a writer, then discarded. The results "
-                      "note counts them apart."),
+        note(30, 440, "Lost writes that some writer read are not silent. The results note counts them apart."),
         note(30, 458, "Compare-and-set is not new. AtticDB's adapter does the check for the agent, with no prompt "
                       "or code change."),
         note(30, 476, f"Loss: every check costs retries. At 8 agents, AtticDB refused a median of {refused[attic]} "
