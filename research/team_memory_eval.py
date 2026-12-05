@@ -3,12 +3,13 @@
 K agents run at once, each as its own client. Each round, an agent picks 1 of 4 decision keys,
 reads it, thinks for a seeded random 10 to 30 ms, then writes `<agent>-<round> after <tag it read>`.
 At the end, each key's final value is followed back to the seed through those pointers.
-An acked write that isn't on that chain was replaced by a writer that never built on it.
+An acked write that isn't on that chain was lost. It was lost silently unless some writer read it
+and chose to discard it.
 
-Backends: 1 shared MEMORY.md file, the MCP reference memory server 2.0.0, SQLite in WAL mode,
-Mem0 OSS with local Ollama and Qdrant, and AtticDB over `atticdb mcp`. 2 controls add a
-stale-write check by hand: a markdown edit that refuses a changed file, and SQLite compare-and-set.
-Nothing calls the network, except Mem0's embedder on localhost.
+Backends: 1 shared MEMORY.md file, edited 2 ways, the MCP reference memory server 2.0.0, SQLite
+in WAL mode, Mem0 OSS with local Ollama and Qdrant, and AtticDB over `atticdb mcp`. A control adds
+a stale-write check by hand: SQLite compare-and-set. Nothing calls the network, except Mem0's
+embedder on localhost.
 """
 
 from __future__ import annotations
@@ -43,11 +44,12 @@ from research.retry_residue_eval import (
 KEYS = ("repo/demo/deploy/region", "repo/demo/build/runner", "repo/demo/api/encoding",
         "repo/demo/tests/fixture")
 SEED = "seed"
-ARMS = ("markdown-file", "mcp-reference", "sqlite-upsert", "mem0", "markdown-checked", "sqlite-cas", "atticdb-mcp")
-LABELS = {"markdown-file": "Shared MEMORY.md file", "mcp-reference": "MCP reference memory server 2.0.0",
-          "sqlite-upsert": "SQLite upsert, WAL", "mem0": "Mem0 OSS 2.2.1",
-          "markdown-checked": "Control: MEMORY.md, edit refuses a changed file",
-          "sqlite-cas": "Control: SQLite compare-and-set", "atticdb-mcp": "AtticDB `atticdb mcp`"}
+ARMS = ("markdown-edit", "markdown-rewrite", "mcp-reference", "sqlite-upsert", "mem0", "sqlite-cas", "atticdb-mcp")
+LABELS = {"markdown-edit": "MEMORY.md, exact-line edit tool",
+          "markdown-rewrite": "MEMORY.md, write tool rewrites the whole file from its earlier read",
+          "mcp-reference": "MCP reference memory server 2.0.0", "sqlite-upsert": "SQLite upsert, WAL",
+          "mem0": "Mem0 OSS 2.2.1", "sqlite-cas": "Control: SQLite compare-and-set",
+          "atticdb-mcp": "AtticDB `atticdb mcp`"}
 OK, CONFLICT, ERROR = "ok", "conflict", "error"
 MAX_TRIES = 50  # Reads and writes per round, before the agent gives up on that round.
 EMPTY_READ_PAUSE = 0.001
@@ -74,8 +76,8 @@ def parse_value(text: str) -> tuple[str, str | None] | None:
     return (SEED, None) if m[0] == SEED else (m[1], m[2])
 
 
-def losses(writes: list[dict], finals: dict[str, list[str]]) -> dict:
-    """Acked writes, and those on no chain from a value left in the store back to the seed.
+def lost_writes(writes: list[dict], finals: dict[str, list[str]]) -> list[dict]:
+    """Acked writes on no chain from a value left in the store back to the seed, by tag.
 
     writes: {"key", "tag", "after", "acked", "seen"} per write. `seen` lists other values the
     writer read but didn't build on. finals: every value each key holds at the end.
@@ -89,10 +91,28 @@ def losses(writes: list[dict], finals: dict[str, list[str]]) -> dict:
             while tag in acked and acked[tag]["key"] == key and tag not in kept:
                 kept.add(tag)
                 tag = acked[tag]["after"]
+    return [acked[tag] for tag in sorted(acked) if tag not in kept]
+
+
+def losses(writes: list[dict], finals: dict[str, list[str]]) -> dict:
+    """Lost writes, split in 2. Seen, then discarded: some writer read it next to the value it
+    built on, and replaced both. Silent: no writer ever read it before it was replaced."""
     seen = {tag for w in writes for tag in w["seen"]}
-    lost = sorted(tag for tag in acked if tag not in kept)
-    return {"acked": len(acked), "lost": len(lost), "lost_seen": sum(tag in seen for tag in lost),
-            "lost_tags": lost}
+    lost = lost_writes(writes, finals)
+    discarded = sum(w["tag"] in seen for w in lost)
+    return {"acked": sum(w["acked"] for w in writes), "lost": len(lost), "silent": len(lost) - discarded,
+            "seen_discarded": discarded}
+
+
+def compact(writes: list[dict]) -> list[list]:
+    """[key index, tag, after, acked, conflicts], plus `seen` when not empty. See expand."""
+    return [[KEYS.index(w["key"]), w["tag"], w["after"], int(w["acked"]), w["conflicts"]]
+            + ([w["seen"]] if w["seen"] else []) for w in writes]
+
+
+def expand(records: list[list]) -> list[dict]:
+    return [{"key": KEYS[r[0]], "tag": r[1], "after": r[2], "acked": bool(r[3]), "conflicts": r[4],
+             "seen": r[5] if len(r) > 5 else []} for r in records]
 
 
 def render_markdown(values: dict[str, str]) -> str:
@@ -186,7 +206,7 @@ def in_threads(clients: list, rounds: int, think: tuple[float, float], seed: int
 
 def process_agent(arm: str, path: str, n: int, rounds: int, think: tuple[float, float], seed: int,
                   start_at: float) -> dict:
-    client = {"markdown-file": lambda: MarkdownFile(path), "markdown-checked": lambda: MarkdownFile(path, checked=True),
+    client = {"markdown-rewrite": lambda: MarkdownFile(path), "markdown-edit": lambda: MarkdownFile(path, edit=True),
               "sqlite-upsert": lambda: SqliteUpsert(path), "sqlite-cas": lambda: SqliteCas(path)}[arm]()
     return agent(n, client, rounds, think, seed, start_at)
 
@@ -203,14 +223,16 @@ def in_processes(arm: str, path: Path, k: int, rounds: int, think: tuple[float, 
 
 
 class MarkdownFile:
-    """Reads the whole file, swaps its key's line, writes the whole file. No lock, as an edit tool.
+    """1 agent's MEMORY.md. A write swaps the key's line it read and writes the whole file. No lock.
 
-    checked: before writing, read the file again and refuse if it changed since the agent read it,
-    as some agent edit tools do. A write can still land between that check and this write.
+    edit=False, a write tool: the file it writes is the text it read before thinking.
+    edit=True, an exact-text edit tool: at write time it reads the file again and swaps the line
+    it read for the new one. If that line is gone, the edit fails. Another write can still land
+    between this 2nd read and the write.
     """
 
-    def __init__(self, path: str, checked: bool = False):
-        self.path, self.checked, self.text, self.line = path, checked, "", ""
+    def __init__(self, path: str, edit: bool = False):
+        self.path, self.edit, self.text, self.line = path, edit, "", ""
 
     def read(self, key):
         with open(self.path, encoding="utf-8") as f:
@@ -220,11 +242,12 @@ class MarkdownFile:
         return values
 
     def write(self, key, text):
-        if self.checked:
+        if self.edit:
             with open(self.path, encoding="utf-8") as f:
-                if f.read() != self.text:
-                    return CONFLICT
+                self.text = f.read()
         lines = self.text.split("\n")
+        if self.line not in lines:
+            return CONFLICT
         lines[lines.index(self.line)] = f"- {key}: {text}"
         with open(self.path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines))
@@ -458,13 +481,15 @@ def run_cell(arm: str, k: int, rounds: int, think: tuple[float, float], seed: in
     return {
         "arm": arm, "agents": k, "seed": seed, "rounds": rounds, "schedule": schedule(think),
         "think_ms": [think[0] * 1000, think[1] * 1000], **lost,
-        "lost_pct": round(100 * lost["lost"] / lost["acked"], 1) if lost["acked"] else 0.0,
+        **{f"{f}_pct": round(100 * lost[f] / lost["acked"], 1) if lost["acked"] else 0.0
+           for f in ("silent", "seen_discarded", "lost")},
         "attempted": len(writes), "gave_up": sum(not w["acked"] for w in writes),
         "conflicts": sum(w["conflicts"] for w in writes), "retried": sum(w["conflicts"] > 0 for w in writes),
         "empty_reads": sum(a["empty_reads"] for a in agents),
         "error_count": sum(a["error_count"] for a in agents), "errors": [e for a in agents for e in a["errors"]][:5],
         "max_start_lag": round(max(a["start_lag"] for a in agents), 3),
-        **integrity(values, bad), "final": values, "seconds": round(time.monotonic() - started, 2),
+        **integrity(values, bad), "final": values, "writes": compact(writes),
+        "seconds": round(time.monotonic() - started, 2),
     }
 
 
@@ -485,7 +510,8 @@ def summarize(rows: list[dict]) -> list[dict]:
 def cell(plan: str, arm: str, k: int, mine: list[dict]) -> dict:
     return {"schedule": plan, "arm": arm, "agents": k, "runs": len(mine),
             **{f: spread([r[f] for r in mine]) for f in
-               ("acked", "lost", "lost_pct", "lost_seen", "conflicts", "retried", "gave_up")},
+               ("acked", "silent", "silent_pct", "seen_discarded", "seen_discarded_pct", "lost", "lost_pct",
+                "conflicts", "retried", "gave_up")},
             "intact": f"{sum(r['intact'] for r in mine)}/{len(mine)}",
             "multi_value_runs": sum(r["multi_value_keys"] > 0 for r in mine),
             "bad_line_runs": sum(r["bad_lines"] > 0 for r in mine),
@@ -506,21 +532,29 @@ def markdown(cells: list[dict]) -> str:
 
 
 def tables(plan: str, cells: list[dict]) -> str:
+    """Silent loss %, seen-then-discarded %, then the counts per cell."""
+    out = pct_table(f"Silently lost, {plan}", "silent_pct", cells) + [""]
+    out += pct_table(f"Seen, then discarded by agent policy, {plan}", "seen_discarded_pct", cells) + [""]
+    out += [(f"| Backend, {plan} | Agents | Acked writes | Silently lost | Seen, then discarded | All lost "
+             "| Writes refused | Rounds retried | Rounds given up | Store intact |"),
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for c in cells:
+        out.append(f"| {LABELS[c['arm']]} | {c['agents']} | {fmt(c['acked'])} | {fmt(c['silent'])} "
+                   f"| {fmt(c['seen_discarded'])} | {fmt(c['lost'])} | {fmt(c['conflicts'])} | {fmt(c['retried'])} "
+                   f"| {fmt(c['gave_up'])} | {c['intact']} |")
+    return "\n".join(out) + "\n"
+
+
+def pct_table(title: str, field: str, cells: list[dict]) -> list[str]:
     ks = sorted({c["agents"] for c in cells})
-    out = [f"| Lost updates, {plan}, median % (min to max) | " + " | ".join(f"{k} agents" for k in ks) + " |",
+    out = [f"| {title}, median % (min to max) | " + " | ".join(f"{k} agents" for k in ks) + " |",
            "|---|" + "---:|" * len(ks)]
     for arm in ARMS:
         mine = {c["agents"]: c for c in cells if c["arm"] == arm}
         if mine:
-            out.append(f"| {LABELS[arm]} | " + " | ".join(fmt(mine[k]["lost_pct"], "%") if k in mine else "-"
+            out.append(f"| {LABELS[arm]} | " + " | ".join(fmt(mine[k][field], "%") if k in mine else "-"
                                                          for k in ks) + " |")
-    out += ["", (f"| Backend, {plan} | Agents | Acked writes | Lost writes | Lost, seen as a 2nd value | Stale writes refused "
-                 "| Rounds retried | Rounds given up | Store intact |"), "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
-    for c in cells:
-        out.append(f"| {LABELS[c['arm']]} | {c['agents']} | {fmt(c['acked'])} | {fmt(c['lost'])} "
-                   f"| {fmt(c['lost_seen'])} | {fmt(c['conflicts'])} | {fmt(c['retried'])} | {fmt(c['gave_up'])} "
-                   f"| {c['intact']} |")
-    return "\n".join(out) + "\n"
+    return out
 
 
 def ollama_up() -> bool:
@@ -575,11 +609,13 @@ def main(argv=None):
     meta = versions(argparse.Namespace(runs=args.runs, atticdb=args.atticdb, commit=args.commit,
                                        reference=args.reference, mem0_python=args.mem0_python))
     meta.update({"journal_mode": "wal", "keys": list(KEYS), "rounds": args.rounds, "think_ms": args.think_ms,
-                 "max_tries": MAX_TRIES, "arms": arms})
+                 "max_tries": MAX_TRIES, "arms": arms,
+                 "writes": "per row: [key index into keys, tag, after, acked, conflicts, seen if any]. "
+                           "losses(expand(row['writes']), row['final']) recomputes the counts"})
     cells = summarize(rows)
     if args.out:
-        args.out.write_text(json.dumps({"meta": meta, "summary": cells, "rows": rows}, indent=1) + "\n",
-                            encoding="utf-8")
+        args.out.write_text(json.dumps({"meta": meta, "summary": cells, "rows": rows}, separators=(",", ":"))
+                            + "\n", encoding="utf-8")
     print(json.dumps(meta, indent=2))
     print(markdown(cells))
 

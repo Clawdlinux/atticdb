@@ -21,20 +21,22 @@ def test_value_round_trips_and_rejects_garbage():
 def test_a_chain_back_to_the_seed_loses_nothing():
     writes = [write(REGION, "a0-0", "seed"), write(REGION, "a1-0", "a0-0"), write(RUNNER, "a0-1", "seed")]
     finals = {REGION: ["a1-0 after a0-0"], RUNNER: ["a0-1 after seed"]}
-    assert tm.losses(writes, finals) == {"acked": 3, "lost": 0, "lost_seen": 0, "lost_tags": []}
+    assert tm.losses(writes, finals) == {"acked": 3, "lost": 0, "silent": 0, "seen_discarded": 0}
 
 
 def test_a_write_built_on_a_stale_read_loses_the_one_it_replaced():
     # a0-0 and a1-0 both read the seed. a1-0 saved last, so nobody built on a0-0.
     writes = [write(REGION, "a0-0", "seed"), write(REGION, "a1-0", "seed"), write(REGION, "a1-1", "a1-0")]
     finals = {REGION: ["a1-1 after a1-0"]}
-    assert tm.losses(writes, finals)["lost_tags"] == ["a0-0"]
+    assert [w["tag"] for w in tm.lost_writes(writes, finals)] == ["a0-0"]
+    # Nobody read a0-0, so its loss was silent.
+    assert tm.losses(writes, finals) == {"acked": 3, "lost": 1, "silent": 1, "seen_discarded": 0}
 
 
 def test_unacked_writes_are_not_counted():
     writes = [write(REGION, "a0-0", "seed"), write(REGION, "a1-0", "seed", acked=False)]
     assert tm.losses(writes, {REGION: ["a0-0 after seed"]}) == {
-        "acked": 1, "lost": 0, "lost_seen": 0, "lost_tags": []}
+        "acked": 1, "lost": 0, "silent": 0, "seen_discarded": 0}
 
 
 def test_every_value_left_in_the_store_keeps_its_chain():
@@ -43,11 +45,28 @@ def test_every_value_left_in_the_store_keeps_its_chain():
     assert tm.losses(writes, {REGION: ["a0-0 after seed", "a1-0 after seed"]})["lost"] == 0
 
 
-def test_a_lost_write_a_writer_saw_as_a_2nd_value_is_counted_apart():
+def test_a_lost_write_a_writer_saw_and_discarded_is_not_silent():
+    # a2-0 read a0-0 and a1-0 as 2 values, built on a1-0 and deleted both.
     writes = [write(REGION, "a0-0", "seed"), write(REGION, "a1-0", "seed"),
               write(REGION, "a2-0", "a1-0", seen=["a0-0"])]
+    assert tm.losses(writes, {REGION: ["a2-0 after a1-0"]}) == {
+        "acked": 3, "lost": 1, "silent": 0, "seen_discarded": 1}
+
+
+def test_silent_and_seen_losses_add_up():
+    writes = [write(REGION, "a0-0", "seed"), write(REGION, "a1-0", "seed"), write(REGION, "a3-0", "seed"),
+              write(REGION, "a2-0", "a1-0", seen=["a0-0"])]
     result = tm.losses(writes, {REGION: ["a2-0 after a1-0"]})
-    assert (result["lost"], result["lost_seen"]) == (1, 1)
+    assert (result["lost"], result["silent"], result["seen_discarded"]) == (2, 1, 1)
+
+
+def test_compact_write_records_recompute_the_same_losses():
+    writes = [{**write(REGION, "a0-0", "seed"), "conflicts": 0},
+              {**write(RUNNER, "a1-0", "seed", acked=False), "conflicts": 2},
+              {**write(REGION, "a2-0", "a0-0", seen=["a1-1"]), "conflicts": 1}]
+    records = tm.compact(writes)
+    assert records == [[0, "a0-0", "seed", 1, 0], [1, "a1-0", "seed", 0, 2], [0, "a2-0", "a0-0", 1, 1, ["a1-1"]]]
+    assert tm.expand(records) == writes
 
 
 def test_a_corrupted_markdown_file_drops_a_key_and_its_chain():
@@ -58,7 +77,7 @@ def test_a_corrupted_markdown_file_drops_a_key_and_its_chain():
     assert tm.integrity(parsed["values"], parsed["bad_lines"]) == {
         "keys_ok": 1, "bad_lines": 1, "multi_value_keys": 0, "intact": False}
     writes = [write(REGION, "a1-0", "seed"), write(RUNNER, "a0-0", "seed")]
-    assert tm.losses(writes, parsed["values"])["lost_tags"] == ["a0-0"]
+    assert [w["tag"] for w in tm.lost_writes(writes, parsed["values"])] == ["a0-0"]
 
 
 def test_a_garbled_value_line_is_a_bad_line():
@@ -118,26 +137,44 @@ def test_jitter_does_not_change_which_keys_an_agent_picks():
     assert keys((0, 0)) == keys((0, 0.002))
 
 
-def test_an_unchecked_markdown_write_overwrites_a_newer_file(tmp_path):
+def fresh_memory(tmp_path):
     path = tmp_path / "MEMORY.md"
     path.write_text(tm.render_markdown({k: tm.SEED for k in tm.KEYS}))
+    return path
+
+
+def values(path):
+    return tm.parse_markdown(path.read_text(), tm.KEYS)["values"]
+
+
+def test_a_rewrite_from_an_earlier_read_undoes_another_key(tmp_path):
+    path = fresh_memory(tmp_path)
     a, b = tm.MarkdownFile(str(path)), tm.MarkdownFile(str(path))
     a.read(REGION)
     b.read(RUNNER)
     assert b.write(RUNNER, "a1-0 after seed") == tm.OK
     assert a.write(REGION, "a0-0 after seed") == tm.OK
-    assert tm.parse_markdown(path.read_text(), tm.KEYS)["values"][RUNNER] == [tm.SEED]
+    assert values(path)[RUNNER] == [tm.SEED]
 
 
-def test_a_checked_markdown_write_refuses_a_file_changed_since_read(tmp_path):
-    path = tmp_path / "MEMORY.md"
-    path.write_text(tm.render_markdown({k: tm.SEED for k in tm.KEYS}))
-    a, b = tm.MarkdownFile(str(path), checked=True), tm.MarkdownFile(str(path), checked=True)
+def test_an_edit_rereads_the_file_and_keeps_another_key(tmp_path):
+    path = fresh_memory(tmp_path)
+    a, b = tm.MarkdownFile(str(path), edit=True), tm.MarkdownFile(str(path), edit=True)
     a.read(REGION)
     b.read(RUNNER)
     assert b.write(RUNNER, "a1-0 after seed") == tm.OK
+    assert a.write(REGION, "a0-0 after seed") == tm.OK
+    assert (values(path)[REGION], values(path)[RUNNER]) == (["a0-0 after seed"], ["a1-0 after seed"])
+
+
+def test_an_edit_fails_when_the_line_it_read_is_gone(tmp_path):
+    path = fresh_memory(tmp_path)
+    a, b = tm.MarkdownFile(str(path), edit=True), tm.MarkdownFile(str(path), edit=True)
+    a.read(REGION)
+    b.read(REGION)
+    assert b.write(REGION, "a1-0 after seed") == tm.OK
     assert a.write(REGION, "a0-0 after seed") == tm.CONFLICT
-    assert tm.parse_markdown(path.read_text(), tm.KEYS)["values"][RUNNER] == ["a1-0 after seed"]
+    assert values(path)[REGION] == ["a1-0 after seed"]
 
 
 def test_sqlite_upsert_overwrites_and_compare_and_set_refuses(tmp_path):

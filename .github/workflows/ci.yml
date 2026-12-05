@@ -76,7 +76,7 @@ jobs:
       - run: ATTICDB_BIN=target/release/atticdb python3 -m pytest research/setup_eval/tests research/handoff_eval/tests
       # Retry and delete residue: SQLite and AtticDB only. The reference server and Mem0 tests skip.
       - run: ATTICDB_BIN=target/release/atticdb python3 -m pytest research/test_retry_residue_eval.py
-      # Team memory: lost-update chains, the parser and the 2 controls on temp files. No server, no network.
+      # Team memory: loss counts, the parser, both markdown models and SQLite on temp files. No server, no network.
       - run: python3 -m pytest research/test_team_memory_eval.py
       # install.sh against fake releases on 127.0.0.1. The correction demo and interactive setup on a pty run
       # the binary built above.
