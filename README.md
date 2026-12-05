@@ -580,28 +580,33 @@ See the [results](research/results/2026-12-03-retry-residue.md) for versions, co
 
 The chart plots the same 2 tables. A 0/9 in "1 copy" means 2 copies, every run.
 
-**Measured lost updates, many agents on 1 memory:** K agents edit 4 shared decisions at once. Each one reads a decision, thinks 20 ms, then writes a new value that names the value it read.
+**Measured lost updates, many agents on 1 memory:** K agents edit 4 shared decisions at once. Each one reads a decision and thinks a random 10 to 30 ms. Then it writes a value that names the one it read.
 A lost update is an acked write that no later write built on. 25 rounds per agent, 5 runs per cell.
 
-| Lost updates, median % (min to max) | 2 agents | 4 agents | 8 agents |
+| Lost updates, jittered, median % (min to max) | 2 agents | 4 agents | 8 agents |
 |---|---:|---:|---:|
-| Shared MEMORY.md file, whole-file write | 50% | 75% (74 to 75) | 87% (87 to 87.5) |
-| MCP reference memory server 2.0.0 | 20% (16 to 24) | 39% (37 to 42) | 58% (57.5 to 60.5) |
-| SQLite upsert, WAL | 24% (20 to 26) | 41% (39 to 45) | 62.5% (62 to 64) |
-| Mem0 OSS 2.2.1 | 24% (20 to 26) | 42% (41 to 45) | 64% (62.5 to 65.5) |
+| Shared MEMORY.md file | 50% (48 to 50) | 75% (74 to 75) | 87% (86 to 87.5) |
+| MCP reference memory server 2.0.0 | 22% (16 to 24) | 38% (35 to 42) | 60.5% (59 to 65) |
+| SQLite upsert, WAL | 22% (16 to 26) | 45% (39 to 47) | 62.5% (60.5 to 64) |
+| Mem0 OSS 2.2.1 | 24% (20 to 26) | 45% (41 to 46) | 64% (61.5 to 64.5) |
+| Control: MEMORY.md, edit refuses a changed file | 2% (2 to 4) | 7% (4 to 9) | 6% (4.5 to 8.5) |
+| Control: SQLite compare-and-set | 0% | 0% | 0% |
 | AtticDB `atticdb mcp` | 0% | 0% | 0% |
 
-Each `atticdb mcp` makes `fact_set` conditional on the value it last read ([D107](docs/design/0002-decision-log.md)). A stale write gets a conflict, and the agent reads again.
-That costs retries. At 8 agents, AtticDB refused a median of 356 stale writes for 200 acked ones.
-The markdown file also broke a line in 4 of 15 runs. The reference server kept 2 values on a key at the end in 13 of 15 runs.
-A writer saw most of its lost writes as a 2nd value, so those were less silent.
-All agents think for the same time, so their reads line up. Out-of-step agents would collide less. Timing varies between runs.
-SQLite with a compare-and-set, or an edit tool that checks the file, would refuse stale writes too. Neither was tested.
-See the [results](research/results/2026-12-05-team-memory.md) for every column, versions and the run.
+The 2 controls add a stale-write check by hand. The checked edit rereads the file before it writes and refuses if it changed. It has no lock.
+AtticDB's difference is not that compare-and-set exists. SQLite compare-and-set also lost 0.
+The difference is that `atticdb mcp` does the check for the agent, with no prompt or code change ([D107](docs/design/0002-decision-log.md)). It also keeps every revision.
+Every check costs retries. At 8 agents, AtticDB refused a median of 301 stale writes and compare-and-set 274, for 200 acked writes. The checked edit refused 887 and still lost 6%.
+The markdown file broke a line in 7 of 15 runs, and the checked edit in 3 of 15. The reference server ended with 2 values on a key in 11 of 15 runs.
+A writer saw most of the reference server's lost writes as a 2nd value, so those were less silent.
+A lockstep run, with every think exactly 20 ms, gave close numbers for the 4 arms with no check. The checked edit lost more there, 18.7% at 8 agents.
+Jitter changed little, since these agents spend almost all their time between read and write.
+Real agents think for seconds and idle between edits. They would likely collide less, but that wasn't measured. Mem0's agents were threads sharing 1 `Memory`.
+See the [results](research/results/2026-12-05-team-memory.md) for the lockstep table, every column, versions and the run.
 
-![Lost updates, median of 5 runs. At 8 agents: shared markdown file 87%, MCP reference server 58%, SQLite 62.5%, Mem0 64%, AtticDB 0%.](docs/charts/team_memory.svg)
+![Lost updates, median of 5 runs, jittered think time. At 8 agents: shared markdown file 87%, MCP reference server 60.5%, SQLite 62.5%, Mem0 64%, checked markdown edit 6%, SQLite compare-and-set 0%, AtticDB 0%.](docs/charts/team_memory.svg)
 
-The chart plots the medians from the table. AtticDB's 0% bars have no height.
+The chart plots the medians from the table. The 0% bars have no height.
 
 **Measured agent handoff:** Agent A makes a decision and gives the reason. A fresh agent B, in another app, answers a question that needs it. Without AtticDB, B has only the repo. The writer app's own memory doesn't reach another app. Replies were hand-audited.
 
