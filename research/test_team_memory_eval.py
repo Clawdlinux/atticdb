@@ -75,3 +75,78 @@ def test_a_clean_markdown_file_round_trips():
 
 def test_spread_is_median_and_range():
     assert tm.spread([3, 1, 2, 10, 0]) == {"median": 2, "min": 0, "max": 10}
+
+
+def test_think_takes_a_fixed_time_or_a_range_in_ms():
+    assert tm.parse_think("20") == (0.02, 0.02)
+    assert tm.parse_think("10-30") == (0.01, 0.03)
+    assert tm.schedule((0.02, 0.02)) == "lockstep"
+    assert tm.schedule((0.01, 0.03)) == "jittered"
+
+
+class Refuses:
+    """A fake backend that refuses each key's 1st write."""
+
+    def __init__(self):
+        self.values, self.refused, self.reads = {k: tm.SEED for k in tm.KEYS}, set(), 0
+
+    def read(self, key):
+        self.reads += 1
+        return [self.values[key]]
+
+    def write(self, key, text):
+        if key not in self.refused:
+            self.refused.add(key)
+            return tm.CONFLICT
+        self.values[key] = text
+        return tm.OK
+
+
+def test_a_refused_write_reads_again_and_is_counted():
+    client = Refuses()
+    result = tm.agent(0, client, 3, (0, 0), seed=1, start_at=0)
+    refusals = len(client.refused)
+    assert sum(w["conflicts"] for w in result["writes"]) == refusals
+    assert all(w["acked"] for w in result["writes"])
+    assert client.reads == 3 + refusals
+
+
+def test_jitter_does_not_change_which_keys_an_agent_picks():
+    def keys(think):
+        return [w["key"] for w in tm.agent(3, Refuses(), 8, think, seed=5, start_at=0)["writes"]]
+
+    assert keys((0, 0)) == keys((0, 0.002))
+
+
+def test_an_unchecked_markdown_write_overwrites_a_newer_file(tmp_path):
+    path = tmp_path / "MEMORY.md"
+    path.write_text(tm.render_markdown({k: tm.SEED for k in tm.KEYS}))
+    a, b = tm.MarkdownFile(str(path)), tm.MarkdownFile(str(path))
+    a.read(REGION)
+    b.read(RUNNER)
+    assert b.write(RUNNER, "a1-0 after seed") == tm.OK
+    assert a.write(REGION, "a0-0 after seed") == tm.OK
+    assert tm.parse_markdown(path.read_text(), tm.KEYS)["values"][RUNNER] == [tm.SEED]
+
+
+def test_a_checked_markdown_write_refuses_a_file_changed_since_read(tmp_path):
+    path = tmp_path / "MEMORY.md"
+    path.write_text(tm.render_markdown({k: tm.SEED for k in tm.KEYS}))
+    a, b = tm.MarkdownFile(str(path), checked=True), tm.MarkdownFile(str(path), checked=True)
+    a.read(REGION)
+    b.read(RUNNER)
+    assert b.write(RUNNER, "a1-0 after seed") == tm.OK
+    assert a.write(REGION, "a0-0 after seed") == tm.CONFLICT
+    assert tm.parse_markdown(path.read_text(), tm.KEYS)["values"][RUNNER] == ["a1-0 after seed"]
+
+
+def test_sqlite_upsert_overwrites_and_compare_and_set_refuses(tmp_path):
+    for client, outcome, final in ((tm.SqliteUpsert, tm.OK, "a0-0 after seed"),
+                                   (tm.SqliteCas, tm.CONFLICT, "a1-0 after seed")):
+        path = tmp_path / f"{client.__name__}.db"
+        tm.create_sqlite(path)
+        a, b = client(str(path)), client(str(path))
+        assert a.read(REGION) == b.read(REGION) == [tm.SEED]
+        assert b.write(REGION, "a1-0 after seed") == tm.OK
+        assert a.write(REGION, "a0-0 after seed") == outcome
+        assert a.read(REGION) == [final]

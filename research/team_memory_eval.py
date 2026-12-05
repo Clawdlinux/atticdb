@@ -1,18 +1,20 @@
 """Many agents, one memory: updates lost when several agents edit the same decisions.
 
 K agents run at once, each as its own client. Each round, an agent picks 1 of 4 decision keys,
-reads it, thinks for a fixed time, then writes `<agent>-<round> after <tag it read>`.
+reads it, thinks for a seeded random 10 to 30 ms, then writes `<agent>-<round> after <tag it read>`.
 At the end, each key's final value is followed back to the seed through those pointers.
 An acked write that isn't on that chain was replaced by a writer that never built on it.
 
 Backends: 1 shared MEMORY.md file, the MCP reference memory server 2.0.0, SQLite in WAL mode,
-Mem0 OSS with local Ollama and Qdrant, and AtticDB over `atticdb mcp`. Nothing calls the
-network, except Mem0's embedder on localhost.
+Mem0 OSS with local Ollama and Qdrant, and AtticDB over `atticdb mcp`. 2 controls add a
+stale-write check by hand: a markdown edit that refuses a changed file, and SQLite compare-and-set.
+Nothing calls the network, except Mem0's embedder on localhost.
 """
 
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import multiprocessing
 import os
@@ -41,9 +43,11 @@ from research.retry_residue_eval import (
 KEYS = ("repo/demo/deploy/region", "repo/demo/build/runner", "repo/demo/api/encoding",
         "repo/demo/tests/fixture")
 SEED = "seed"
-ARMS = ("markdown-file", "mcp-reference", "sqlite-upsert", "mem0", "atticdb-mcp")
+ARMS = ("markdown-file", "mcp-reference", "sqlite-upsert", "mem0", "markdown-checked", "sqlite-cas", "atticdb-mcp")
 LABELS = {"markdown-file": "Shared MEMORY.md file", "mcp-reference": "MCP reference memory server 2.0.0",
-          "sqlite-upsert": "SQLite upsert, WAL", "mem0": "Mem0 OSS 2.2.1", "atticdb-mcp": "AtticDB `atticdb mcp`"}
+          "sqlite-upsert": "SQLite upsert, WAL", "mem0": "Mem0 OSS 2.2.1",
+          "markdown-checked": "Control: MEMORY.md, edit refuses a changed file",
+          "sqlite-cas": "Control: SQLite compare-and-set", "atticdb-mcp": "AtticDB `atticdb mcp`"}
 OK, CONFLICT, ERROR = "ok", "conflict", "error"
 MAX_TRIES = 50  # Reads and writes per round, before the agent gives up on that round.
 EMPTY_READ_PAUSE = 0.001
@@ -118,6 +122,16 @@ def integrity(values: dict[str, list[str]], bad_lines: int) -> dict:
             "intact": keys_ok == len(values) and bad_lines == 0}
 
 
+def parse_think(ms: str) -> tuple[float, float]:
+    """'20' -> (0.02, 0.02) seconds. '10-30' -> (0.01, 0.03), drawn uniformly each round."""
+    low, _, high = ms.partition("-")
+    return float(low) / 1000, float(high or low) / 1000
+
+
+def schedule(think: tuple[float, float]) -> str:
+    return "lockstep" if think[0] == think[1] else "jittered"
+
+
 def spread(xs) -> dict:
     return {"median": statistics.median(xs), "min": min(xs), "max": max(xs)}
 
@@ -125,9 +139,12 @@ def spread(xs) -> dict:
 # 1 agent
 
 
-def agent(n: int, client, rounds: int, think: float, seed: int, start_at: float) -> dict:
-    """Read, think, write, for each round. A refused write reads again and retries."""
-    rng = random.Random(f"{seed}/{n}")
+def agent(n: int, client, rounds: int, think: tuple[float, float], seed: int, start_at: float) -> dict:
+    """Read, think, write, for each round. A refused write reads again and retries.
+
+    Think times come from their own RNG, so jitter doesn't change which keys an agent picks.
+    """
+    rng, think_rng = random.Random(f"{seed}/{n}"), random.Random(f"{seed}/{n}/think")
     writes, empty_reads, errors = [], 0, []
     lag = time.time() - start_at
     time.sleep(max(0.0, -lag))
@@ -146,7 +163,7 @@ def agent(n: int, client, rounds: int, think: float, seed: int, start_at: float)
                 time.sleep(EMPTY_READ_PAUSE)
                 continue
             after, seen = parsed[-1][0], [p[0] for p in parsed[:-1]]
-            time.sleep(think)
+            time.sleep(think_rng.uniform(*think))
             try:
                 outcome = client.write(key, value(tag, after))
             except Exception as e:  # noqa: BLE001 - not acked, and reported.
@@ -161,18 +178,20 @@ def agent(n: int, client, rounds: int, think: float, seed: int, start_at: float)
             "start_lag": max(0.0, lag)}
 
 
-def in_threads(clients: list, rounds: int, think: float, seed: int) -> list[dict]:
+def in_threads(clients: list, rounds: int, think: tuple[float, float], seed: int) -> list[dict]:
     start_at = time.time() + 0.2
     with ThreadPoolExecutor(len(clients)) as pool:
         return list(pool.map(lambda nc: agent(nc[0], nc[1], rounds, think, seed, start_at), enumerate(clients)))
 
 
-def process_agent(arm: str, path: str, n: int, rounds: int, think: float, seed: int, start_at: float) -> dict:
-    client = MarkdownFile(path) if arm == "markdown-file" else SqliteUpsert(path)
+def process_agent(arm: str, path: str, n: int, rounds: int, think: tuple[float, float], seed: int,
+                  start_at: float) -> dict:
+    client = {"markdown-file": lambda: MarkdownFile(path), "markdown-checked": lambda: MarkdownFile(path, checked=True),
+              "sqlite-upsert": lambda: SqliteUpsert(path), "sqlite-cas": lambda: SqliteCas(path)}[arm]()
     return agent(n, client, rounds, think, seed, start_at)
 
 
-def in_processes(arm: str, path: Path, k: int, rounds: int, think: float, seed: int) -> list[dict]:
+def in_processes(arm: str, path: Path, k: int, rounds: int, think: tuple[float, float], seed: int) -> list[dict]:
     """1 spawned process per agent, as separate apps would be."""
     start_at = time.time() + PROCESS_START
     with ProcessPoolExecutor(k, mp_context=multiprocessing.get_context("spawn")) as pool:
@@ -184,10 +203,14 @@ def in_processes(arm: str, path: Path, k: int, rounds: int, think: float, seed: 
 
 
 class MarkdownFile:
-    """Reads the whole file, swaps its key's line, writes the whole file. No lock, as an edit tool."""
+    """Reads the whole file, swaps its key's line, writes the whole file. No lock, as an edit tool.
 
-    def __init__(self, path: str):
-        self.path, self.text, self.line = path, "", ""
+    checked: before writing, read the file again and refuse if it changed since the agent read it,
+    as some agent edit tools do. A write can still land between that check and this write.
+    """
+
+    def __init__(self, path: str, checked: bool = False):
+        self.path, self.checked, self.text, self.line = path, checked, "", ""
 
     def read(self, key):
         with open(self.path, encoding="utf-8") as f:
@@ -197,6 +220,10 @@ class MarkdownFile:
         return values
 
     def write(self, key, text):
+        if self.checked:
+            with open(self.path, encoding="utf-8") as f:
+                if f.read() != self.text:
+                    return CONFLICT
         lines = self.text.split("\n")
         lines[lines.index(self.line)] = f"- {key}: {text}"
         with open(self.path, "w", encoding="utf-8") as f:
@@ -216,6 +243,19 @@ class SqliteUpsert:
         self.db.execute("INSERT INTO decisions (key, value) VALUES (?, ?) "
                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, text))
         return OK
+
+
+class SqliteCas(SqliteUpsert):
+    """Writes only if the row still holds the value this agent read."""
+
+    def read(self, key):
+        self.seen = super().read(key)
+        return self.seen
+
+    def write(self, key, text):
+        changed = self.db.execute("UPDATE decisions SET value = ? WHERE key = ? AND value = ?",
+                                  (text, key, self.seen[-1])).rowcount
+        return OK if changed == 1 else CONFLICT
 
 
 class Reference:
@@ -276,16 +316,15 @@ class Mem0Shared:
 # 1 cell: a fresh store, K agents, the final state
 
 
-def markdown_cell(root: Path, k, rounds, think, seed):
+def markdown_cell(arm, root: Path, k, rounds, think, seed):
     path = root / "MEMORY.md"
     path.write_text(render_markdown({key: SEED for key in KEYS}), encoding="utf-8")
-    agents = in_processes("markdown-file", path, k, rounds, think, seed)
+    agents = in_processes(arm, path, k, rounds, think, seed)
     parsed = parse_markdown(path.read_text(encoding="utf-8"), KEYS)
     return agents, parsed["values"], parsed["bad_lines"]
 
 
-def sqlite_cell(root: Path, k, rounds, think, seed):
-    path = root / "decisions.db"
+def create_sqlite(path: Path) -> None:
     db = sqlite3.connect(path, isolation_level=None)
     try:
         db.execute("PRAGMA journal_mode=WAL")
@@ -293,7 +332,12 @@ def sqlite_cell(root: Path, k, rounds, think, seed):
         db.executemany("INSERT INTO decisions VALUES (?, ?)", [(key, SEED) for key in KEYS])
     finally:
         db.close()
-    agents = in_processes("sqlite-upsert", path, k, rounds, think, seed)
+
+
+def sqlite_cell(arm, root: Path, k, rounds, think, seed):
+    path = root / "decisions.db"
+    create_sqlite(path)
+    agents = in_processes(arm, path, k, rounds, think, seed)
     db = sqlite3.connect(path)
     try:
         final = dict(db.execute("SELECT key, value FROM decisions").fetchall())
@@ -356,7 +400,7 @@ def atticdb_cell(k, rounds, think, seed, binary):
             reader.mcp.close()
 
 
-def mem0_child(k: int, rounds: int, think: float, seed: int, root: str) -> dict:
+def mem0_child(k: int, rounds: int, think: tuple[float, float], seed: int, root: str) -> dict:
     """Runs in the Mem0 interpreter. Local Qdrant allows 1 process per path, so agents are threads."""
     os.environ.update({"MEM0_DIR": root, "MEM0_TELEMETRY": "false"})
     from mem0 import Memory
@@ -385,8 +429,8 @@ def mem0_child(k: int, rounds: int, think: float, seed: int, root: str) -> dict:
 
 
 def mem0_cell(root: Path, k, rounds, think, seed, python):
-    argv = [python, "-m", "research.team_memory_eval", "--mem0-child", str(k), str(rounds), str(think), str(seed),
-            str(root)]
+    argv = [python, "-m", "research.team_memory_eval", "--mem0-child", str(k), str(rounds),
+            f"{think[0] * 1000:g}-{think[1] * 1000:g}", str(seed), str(root)]
     r = subprocess.run(argv, cwd=Path(__file__).resolve().parent.parent, capture_output=True, text=True,
                        stdin=subprocess.DEVNULL, timeout=CHILD_TIMEOUT, check=False)
     if r.returncode != 0:
@@ -395,14 +439,14 @@ def mem0_cell(root: Path, k, rounds, think, seed, python):
     return out["agents"], out["values"], 0
 
 
-def run_cell(arm: str, k: int, rounds: int, think: float, seed: int, args) -> dict:
+def run_cell(arm: str, k: int, rounds: int, think: tuple[float, float], seed: int, args) -> dict:
     started = time.monotonic()
     with TemporaryDirectory(prefix="tm-") as root:
         root = Path(root)
-        if arm == "markdown-file":
-            agents, values, bad = markdown_cell(root, k, rounds, think, seed)
-        elif arm == "sqlite-upsert":
-            agents, values, bad = sqlite_cell(root, k, rounds, think, seed)
+        if arm.startswith("markdown"):
+            agents, values, bad = markdown_cell(arm, root, k, rounds, think, seed)
+        elif arm.startswith("sqlite"):
+            agents, values, bad = sqlite_cell(arm, root, k, rounds, think, seed)
         elif arm == "mcp-reference":
             agents, values, bad = reference_cell(root, k, rounds, think, seed, args.reference)
         elif arm == "mem0":
@@ -412,7 +456,8 @@ def run_cell(arm: str, k: int, rounds: int, think: float, seed: int, args) -> di
     writes = [w for a in agents for w in a["writes"]]
     lost = losses(writes, values)
     return {
-        "arm": arm, "agents": k, "seed": seed, "rounds": rounds, **lost,
+        "arm": arm, "agents": k, "seed": seed, "rounds": rounds, "schedule": schedule(think),
+        "think_ms": [think[0] * 1000, think[1] * 1000], **lost,
         "lost_pct": round(100 * lost["lost"] / lost["acked"], 1) if lost["acked"] else 0.0,
         "attempted": len(writes), "gave_up": sum(not w["acked"] for w in writes),
         "conflicts": sum(w["conflicts"] for w in writes), "retried": sum(w["conflicts"] > 0 for w in writes),
@@ -428,20 +473,24 @@ def run_cell(arm: str, k: int, rounds: int, think: float, seed: int, args) -> di
 
 def summarize(rows: list[dict]) -> list[dict]:
     cells = []
-    for arm in ARMS:
-        for k in sorted({r["agents"] for r in rows}):
-            mine = [r for r in rows if r["arm"] == arm and r["agents"] == k]
-            if not mine:
-                continue
-            cells.append({"arm": arm, "agents": k, "runs": len(mine),
-                          **{f: spread([r[f] for r in mine]) for f in
-                             ("acked", "lost", "lost_pct", "lost_seen", "conflicts", "retried", "gave_up")},
-                          "intact": f"{sum(r['intact'] for r in mine)}/{len(mine)}",
-                          "multi_value_runs": sum(r["multi_value_keys"] > 0 for r in mine),
-                          "bad_line_runs": sum(r["bad_lines"] > 0 for r in mine),
-                          "empty_reads": sum(r["empty_reads"] for r in mine),
-                          "errors": sum(r["error_count"] for r in mine)})
+    for plan in ("jittered", "lockstep"):
+        for arm in ARMS:
+            for k in sorted({r["agents"] for r in rows}):
+                mine = [r for r in rows if r["schedule"] == plan and r["arm"] == arm and r["agents"] == k]
+                if mine:
+                    cells.append(cell(plan, arm, k, mine))
     return cells
+
+
+def cell(plan: str, arm: str, k: int, mine: list[dict]) -> dict:
+    return {"schedule": plan, "arm": arm, "agents": k, "runs": len(mine),
+            **{f: spread([r[f] for r in mine]) for f in
+               ("acked", "lost", "lost_pct", "lost_seen", "conflicts", "retried", "gave_up")},
+            "intact": f"{sum(r['intact'] for r in mine)}/{len(mine)}",
+            "multi_value_runs": sum(r["multi_value_keys"] > 0 for r in mine),
+            "bad_line_runs": sum(r["bad_lines"] > 0 for r in mine),
+            "empty_reads": sum(r["empty_reads"] for r in mine),
+            "errors": sum(r["error_count"] for r in mine)}
 
 
 def fmt(s: dict, unit: str = "") -> str:
@@ -451,15 +500,21 @@ def fmt(s: dict, unit: str = "") -> str:
 
 
 def markdown(cells: list[dict]) -> str:
+    """1 headline table and 1 detail table per think schedule."""
+    return "\n".join(tables(plan, [c for c in cells if c["schedule"] == plan])
+                     for plan in ("jittered", "lockstep") if any(c["schedule"] == plan for c in cells))
+
+
+def tables(plan: str, cells: list[dict]) -> str:
     ks = sorted({c["agents"] for c in cells})
-    out = ["| Lost updates, median % (min to max) | " + " | ".join(f"{k} agents" for k in ks) + " |",
+    out = [f"| Lost updates, {plan}, median % (min to max) | " + " | ".join(f"{k} agents" for k in ks) + " |",
            "|---|" + "---:|" * len(ks)]
     for arm in ARMS:
         mine = {c["agents"]: c for c in cells if c["arm"] == arm}
         if mine:
             out.append(f"| {LABELS[arm]} | " + " | ".join(fmt(mine[k]["lost_pct"], "%") if k in mine else "-"
                                                          for k in ks) + " |")
-    out += ["", ("| Backend | Agents | Acked writes | Lost writes | Lost, seen as a 2nd value | Stale writes refused "
+    out += ["", (f"| Backend, {plan} | Agents | Acked writes | Lost writes | Lost, seen as a 2nd value | Stale writes refused "
                  "| Rounds retried | Rounds given up | Store intact |"), "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for c in cells:
         out.append(f"| {LABELS[c['arm']]} | {c['agents']} | {fmt(c['acked'])} | {fmt(c['lost'])} "
@@ -485,14 +540,15 @@ def main(argv=None):
     parser.add_argument("--agents", default="2,4,8")
     parser.add_argument("--rounds", type=int, default=25)
     parser.add_argument("--runs", type=int, default=5)
-    parser.add_argument("--think-ms", type=float, default=20)
+    parser.add_argument("--think-ms", default="10-30,20",
+                        help="think schedules in ms, comma separated. A range is drawn per round")
     parser.add_argument("--arms", default=",".join(ARMS))
     parser.add_argument("--out", type=Path, help="write the raw rows and summary JSON here")
     parser.add_argument("--mem0-child", nargs=5, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.mem0_child:
         k, rounds, think, seed, root = args.mem0_child
-        print(json.dumps(mem0_child(int(k), int(rounds), float(think), int(seed), root)))
+        print(json.dumps(mem0_child(int(k), int(rounds), parse_think(think), int(seed), root)))
         return
     if not args.atticdb:
         parser.error("--atticdb is required")
@@ -507,15 +563,15 @@ def main(argv=None):
         print("note: no --mem0-python or no Ollama, so Mem0 is skipped", file=sys.stderr)
         arms.remove("mem0")
         args.mem0_python = None
-    think = args.think_ms / 1000
     rows = []
-    for k in [int(x) for x in args.agents.split(",")]:
-        for run in range(args.runs):
-            for arm in arms:
-                rows.append(run_cell(arm, k, args.rounds, think, run + 1, args))
-                r = rows[-1]
-                print(f"{arm} K={k} seed={run + 1}: acked={r['acked']} lost={r['lost']} conflicts={r['conflicts']} "
-                      f"intact={r['intact']} errors={r['error_count']} {r['seconds']}s", file=sys.stderr, flush=True)
+    thinks = [parse_think(t) for t in args.think_ms.split(",")]
+    for think, k, run in itertools.product(thinks, [int(x) for x in args.agents.split(",")], range(args.runs)):
+        for arm in arms:
+            rows.append(run_cell(arm, k, args.rounds, think, run + 1, args))
+            r = rows[-1]
+            print(f"{r['schedule']} {arm} K={k} seed={run + 1}: acked={r['acked']} lost={r['lost']} "
+                  f"conflicts={r['conflicts']} intact={r['intact']} errors={r['error_count']} {r['seconds']}s",
+                  file=sys.stderr, flush=True)
     meta = versions(argparse.Namespace(runs=args.runs, atticdb=args.atticdb, commit=args.commit,
                                        reference=args.reference, mem0_python=args.mem0_python))
     meta.update({"journal_mode": "wal", "keys": list(KEYS), "rounds": args.rounds, "think_ms": args.think_ms,
