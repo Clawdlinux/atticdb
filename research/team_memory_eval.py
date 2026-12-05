@@ -1,0 +1,532 @@
+"""Many agents, one memory: updates lost when several agents edit the same decisions.
+
+K agents run at once, each as its own client. Each round, an agent picks 1 of 4 decision keys,
+reads it, thinks for a fixed time, then writes `<agent>-<round> after <tag it read>`.
+At the end, each key's final value is followed back to the seed through those pointers.
+An acked write that isn't on that chain was replaced by a writer that never built on it.
+
+Backends: 1 shared MEMORY.md file, the MCP reference memory server 2.0.0, SQLite in WAL mode,
+Mem0 OSS with local Ollama and Qdrant, and AtticDB over `atticdb mcp`. Nothing calls the
+network, except Mem0's embedder on localhost.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import multiprocessing
+import os
+import random
+import re
+import sqlite3
+import statistics
+import subprocess
+import sys
+import time
+import urllib.request
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from bench.contention import Mcp
+from research.locomo_retrieval.run import Store, child_env
+from research.retry_residue_eval import (
+    MEM0_EMBEDDER,
+    MEM0_LLM,
+    OLLAMA,
+    check_reference,
+    versions,
+)
+
+KEYS = ("repo/demo/deploy/region", "repo/demo/build/runner", "repo/demo/api/encoding",
+        "repo/demo/tests/fixture")
+SEED = "seed"
+ARMS = ("markdown-file", "mcp-reference", "sqlite-upsert", "mem0", "atticdb-mcp")
+LABELS = {"markdown-file": "Shared MEMORY.md file", "mcp-reference": "MCP reference memory server 2.0.0",
+          "sqlite-upsert": "SQLite upsert, WAL", "mem0": "Mem0 OSS 2.2.1", "atticdb-mcp": "AtticDB `atticdb mcp`"}
+OK, CONFLICT, ERROR = "ok", "conflict", "error"
+MAX_TRIES = 50  # Reads and writes per round, before the agent gives up on that round.
+EMPTY_READ_PAUSE = 0.001
+PROCESS_START = 3.0  # Seconds for spawned agent processes to import, before they all start.
+CHILD_TIMEOUT = 600
+HEADER = "# Team memory"
+TAG = r"a\d+-\d+"
+VALUE = re.compile(rf"{SEED}|({TAG}) after ({SEED}|{TAG})")
+LINE = re.compile(r"- (\S+): (.*)")
+
+
+# Values, chains and integrity
+
+
+def value(tag: str, after: str) -> str:
+    return f"{tag} after {after}"
+
+
+def parse_value(text: str) -> tuple[str, str | None] | None:
+    """(tag, tag it was built on), or None for text this eval never writes."""
+    m = VALUE.fullmatch(text)
+    if not m:
+        return None
+    return (SEED, None) if m[0] == SEED else (m[1], m[2])
+
+
+def losses(writes: list[dict], finals: dict[str, list[str]]) -> dict:
+    """Acked writes, and those on no chain from a value left in the store back to the seed.
+
+    writes: {"key", "tag", "after", "acked", "seen"} per write. `seen` lists other values the
+    writer read but didn't build on. finals: every value each key holds at the end.
+    """
+    acked = {w["tag"]: w for w in writes if w["acked"]}
+    kept = set()
+    for key, values in finals.items():
+        for text in values:
+            parsed = parse_value(text)
+            tag = parsed[0] if parsed else None
+            while tag in acked and acked[tag]["key"] == key and tag not in kept:
+                kept.add(tag)
+                tag = acked[tag]["after"]
+    seen = {tag for w in writes for tag in w["seen"]}
+    lost = sorted(tag for tag in acked if tag not in kept)
+    return {"acked": len(acked), "lost": len(lost), "lost_seen": sum(tag in seen for tag in lost),
+            "lost_tags": lost}
+
+
+def render_markdown(values: dict[str, str]) -> str:
+    return "\n".join([HEADER, *(f"- {key}: {text}" for key, text in values.items())]) + "\n"
+
+
+def parse_markdown(text: str, keys) -> dict:
+    """Every value per key, and lines that are neither the header nor `- <key>: <value>`."""
+    values: dict[str, list[str]] = {key: [] for key in keys}
+    bad = 0
+    for line in text.splitlines():
+        if not line.strip() or line == HEADER:
+            continue
+        m = LINE.fullmatch(line)
+        if m and m[1] in values and parse_value(m[2]):
+            values[m[1]].append(m[2])
+        else:
+            bad += 1
+    return {"values": values, "bad_lines": bad}
+
+
+def integrity(values: dict[str, list[str]], bad_lines: int) -> dict:
+    """Whether every key holds exactly 1 well-formed value and nothing else is broken."""
+    keys_ok = sum(len(v) == 1 and parse_value(v[0]) is not None for v in values.values())
+    multi = sum(len(v) > 1 for v in values.values())
+    return {"keys_ok": keys_ok, "bad_lines": bad_lines, "multi_value_keys": multi,
+            "intact": keys_ok == len(values) and bad_lines == 0}
+
+
+def spread(xs) -> dict:
+    return {"median": statistics.median(xs), "min": min(xs), "max": max(xs)}
+
+
+# 1 agent
+
+
+def agent(n: int, client, rounds: int, think: float, seed: int, start_at: float) -> dict:
+    """Read, think, write, for each round. A refused write reads again and retries."""
+    rng = random.Random(f"{seed}/{n}")
+    writes, empty_reads, errors = [], 0, []
+    lag = time.time() - start_at
+    time.sleep(max(0.0, -lag))
+    for r in range(rounds):
+        key, tag = rng.choice(KEYS), f"a{n}-{r}"
+        outcome, after, seen, conflicts, tries = None, None, [], 0, 0
+        while tries < MAX_TRIES:
+            tries += 1
+            try:
+                parsed = [p for p in map(parse_value, client.read(key)) if p]
+            except Exception as e:  # noqa: BLE001 - a failed read is retried, and reported.
+                errors.append(f"read: {type(e).__name__}: {e}")
+                parsed = []
+            if not parsed:
+                empty_reads += 1
+                time.sleep(EMPTY_READ_PAUSE)
+                continue
+            after, seen = parsed[-1][0], [p[0] for p in parsed[:-1]]
+            time.sleep(think)
+            try:
+                outcome = client.write(key, value(tag, after))
+            except Exception as e:  # noqa: BLE001 - not acked, and reported.
+                errors.append(f"write: {type(e).__name__}: {e}")
+                outcome = ERROR
+            if outcome != CONFLICT:
+                break
+            conflicts += 1
+        writes.append({"key": key, "tag": tag, "after": after, "acked": outcome == OK, "seen": seen,
+                       "conflicts": conflicts})
+    return {"writes": writes, "empty_reads": empty_reads, "errors": errors[:5], "error_count": len(errors),
+            "start_lag": max(0.0, lag)}
+
+
+def in_threads(clients: list, rounds: int, think: float, seed: int) -> list[dict]:
+    start_at = time.time() + 0.2
+    with ThreadPoolExecutor(len(clients)) as pool:
+        return list(pool.map(lambda nc: agent(nc[0], nc[1], rounds, think, seed, start_at), enumerate(clients)))
+
+
+def process_agent(arm: str, path: str, n: int, rounds: int, think: float, seed: int, start_at: float) -> dict:
+    client = MarkdownFile(path) if arm == "markdown-file" else SqliteUpsert(path)
+    return agent(n, client, rounds, think, seed, start_at)
+
+
+def in_processes(arm: str, path: Path, k: int, rounds: int, think: float, seed: int) -> list[dict]:
+    """1 spawned process per agent, as separate apps would be."""
+    start_at = time.time() + PROCESS_START
+    with ProcessPoolExecutor(k, mp_context=multiprocessing.get_context("spawn")) as pool:
+        futures = [pool.submit(process_agent, arm, str(path), n, rounds, think, seed, start_at) for n in range(k)]
+        return [f.result(timeout=CHILD_TIMEOUT) for f in futures]
+
+
+# Backends. read(key) returns every value the key holds. write(key, text) returns OK, CONFLICT or ERROR.
+
+
+class MarkdownFile:
+    """Reads the whole file, swaps its key's line, writes the whole file. No lock, as an edit tool."""
+
+    def __init__(self, path: str):
+        self.path, self.text, self.line = path, "", ""
+
+    def read(self, key):
+        with open(self.path, encoding="utf-8") as f:
+            self.text = f.read()
+        values = parse_markdown(self.text, KEYS)["values"][key]
+        self.line = f"- {key}: {values[-1]}" if values else ""
+        return values
+
+    def write(self, key, text):
+        lines = self.text.split("\n")
+        lines[lines.index(self.line)] = f"- {key}: {text}"
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+        return OK
+
+
+class SqliteUpsert:
+    def __init__(self, path: str):
+        self.db = sqlite3.connect(path, timeout=30, isolation_level=None)
+
+    def read(self, key):
+        row = self.db.execute("SELECT value FROM decisions WHERE key = ?", (key,)).fetchone()
+        return [row[0]] if row else []
+
+    def write(self, key, text):
+        self.db.execute("INSERT INTO decisions (key, value) VALUES (?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, text))
+        return OK
+
+
+class Reference:
+    """Replaces the decision: deletes the observations it read, then adds the new one."""
+
+    def __init__(self, entry: str, env: dict, cwd: str):
+        self.mcp, self.values = Mcp(["node", entry], env, cwd), []
+
+    def read(self, key):
+        result = self.mcp.call("open_nodes", {"names": [key]})
+        entities = result.get("structuredContent", {}).get("entities", [])
+        self.values = list(entities[0]["observations"]) if entities else []
+        return self.values
+
+    def write(self, key, text):
+        gone = self.mcp.call("delete_observations", {"deletions": [{"entityName": key, "observations": self.values}]})
+        if gone.get("isError"):
+            return ERROR
+        added = self.mcp.call("add_observations", {"observations": [{"entityName": key, "contents": [text]}]})
+        return ERROR if added.get("isError") else OK
+
+
+class Atticdb:
+    """`fact_set` in `atticdb mcp` is conditional on the LSN this child last read (D107)."""
+
+    def __init__(self, argv: list[str], env: dict, cwd: str):
+        self.mcp = Mcp(argv, env, cwd)
+
+    def read(self, key):
+        result = self.mcp.call("fact_get", {"key": key})
+        if result.get("isError"):
+            raise RuntimeError(f"fact_get: {result['content']}")
+        fact = result["structuredContent"]["fact"]
+        return [fact["content"]] if fact else []
+
+    def write(self, key, text):
+        result = self.mcp.call("fact_set", {"key": key, "content": text})
+        if not result.get("isError"):
+            return OK
+        return CONFLICT if result["content"][0]["text"].startswith("conflict:") else ERROR
+
+
+class Mem0Shared:
+    """1 agent's handle on a Memory object shared by every agent thread."""
+
+    def __init__(self, memory, ids: dict[str, str]):
+        self.memory, self.ids = memory, ids
+
+    def read(self, key):
+        found = self.memory.get(self.ids[key])
+        return [found["memory"]] if found else []
+
+    def write(self, key, text):
+        self.memory.update(self.ids[key], text=text)
+        return OK
+
+
+# 1 cell: a fresh store, K agents, the final state
+
+
+def markdown_cell(root: Path, k, rounds, think, seed):
+    path = root / "MEMORY.md"
+    path.write_text(render_markdown({key: SEED for key in KEYS}), encoding="utf-8")
+    agents = in_processes("markdown-file", path, k, rounds, think, seed)
+    parsed = parse_markdown(path.read_text(encoding="utf-8"), KEYS)
+    return agents, parsed["values"], parsed["bad_lines"]
+
+
+def sqlite_cell(root: Path, k, rounds, think, seed):
+    path = root / "decisions.db"
+    db = sqlite3.connect(path, isolation_level=None)
+    try:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("CREATE TABLE decisions (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.executemany("INSERT INTO decisions VALUES (?, ?)", [(key, SEED) for key in KEYS])
+    finally:
+        db.close()
+    agents = in_processes("sqlite-upsert", path, k, rounds, think, seed)
+    db = sqlite3.connect(path)
+    try:
+        final = dict(db.execute("SELECT key, value FROM decisions").fetchall())
+    finally:
+        db.close()
+    return agents, {key: [final[key]] if key in final else [] for key in KEYS}, 0
+
+
+def reference_cell(root: Path, k, rounds, think, seed, entry):
+    memory = root / "memory.jsonl"
+    env = {"PATH": os.environ["PATH"], "HOME": str(root), "MEMORY_FILE_PATH": str(memory)}
+    clients = [Reference(entry, env, str(root)) for _ in range(k)]
+    try:
+        clients[0].mcp.call("create_entities", {"entities": [
+            {"name": key, "entityType": "decision", "observations": [SEED]} for key in KEYS]})
+        agents = in_threads(clients, rounds, think, seed)
+    finally:
+        for c in clients:
+            c.mcp.close()
+    values, bad = {key: [] for key in KEYS}, 0
+    for line in memory.read_text(encoding="utf-8").splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            bad += 1
+            continue
+        if item.get("type") == "entity" and item.get("name") in values:
+            values[item["name"]] += item["observations"]
+    return agents, values, bad
+
+
+def atticdb_cell(k, rounds, think, seed, binary):
+    with Store(binary) as store:
+        home = str(Path(store.root) / "zh")
+        env = child_env(home)
+        env["ATTICDB_TOKEN"] = Store._token(str(Path(home) / "atticdb.json"))
+
+        def client(name):
+            return Atticdb([binary, "mcp", "--url", f"unix://{store.sock}", "--agent", name, "--session", "team"],
+                           env, store.root)
+
+        seeder = client("seed")
+        try:
+            for key in KEYS:
+                seeder.read(key)
+                if seeder.write(key, SEED) != OK:
+                    raise RuntimeError(f"could not seed {key}")
+        finally:
+            seeder.mcp.close()
+        clients = [client(f"a{n}") for n in range(k)]
+        try:
+            agents = in_threads(clients, rounds, think, seed)
+        finally:
+            for c in clients:
+                c.mcp.close()
+        reader = client("audit")
+        try:
+            return agents, {key: reader.read(key) for key in KEYS}, 0
+        finally:
+            reader.mcp.close()
+
+
+def mem0_child(k: int, rounds: int, think: float, seed: int, root: str) -> dict:
+    """Runs in the Mem0 interpreter. Local Qdrant allows 1 process per path, so agents are threads."""
+    os.environ.update({"MEM0_DIR": root, "MEM0_TELEMETRY": "false"})
+    from mem0 import Memory
+
+    memory = Memory.from_config({
+        "history_db_path": f"{root}/history.db",
+        "llm": {"provider": "ollama", "config": {"model": MEM0_LLM, "ollama_base_url": OLLAMA}},
+        "embedder": {"provider": "ollama", "config": {"model": MEM0_EMBEDDER, "ollama_base_url": OLLAMA,
+                                                    "embedding_dims": 768}},
+        "vector_store": {"provider": "qdrant", "config": {"path": f"{root}/qdrant", "embedding_model_dims": 768}},
+    })
+    try:
+        ids = {key: memory.add([{"role": "user", "content": SEED}], user_id="team", metadata={"key": key},
+                               infer=False)["results"][0]["id"] for key in KEYS}
+        if len(set(ids.values())) != len(KEYS):
+            raise RuntimeError("Mem0 merged the seed memories")
+        agents = in_threads([Mem0Shared(memory, ids) for _ in range(k)], rounds, think, seed)
+        values = {}
+        for key, memory_id in ids.items():
+            found = memory.get(memory_id)
+            values[key] = [found["memory"]] if found else []
+        return {"agents": agents, "values": values}
+    finally:
+        memory.close()
+        memory.vector_store.client.close()
+
+
+def mem0_cell(root: Path, k, rounds, think, seed, python):
+    argv = [python, "-m", "research.team_memory_eval", "--mem0-child", str(k), str(rounds), str(think), str(seed),
+            str(root)]
+    r = subprocess.run(argv, cwd=Path(__file__).resolve().parent.parent, capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL, timeout=CHILD_TIMEOUT, check=False)
+    if r.returncode != 0:
+        raise RuntimeError(f"Mem0 child exited {r.returncode}: {r.stderr[-2000:]}")
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    return out["agents"], out["values"], 0
+
+
+def run_cell(arm: str, k: int, rounds: int, think: float, seed: int, args) -> dict:
+    started = time.monotonic()
+    with TemporaryDirectory(prefix="tm-") as root:
+        root = Path(root)
+        if arm == "markdown-file":
+            agents, values, bad = markdown_cell(root, k, rounds, think, seed)
+        elif arm == "sqlite-upsert":
+            agents, values, bad = sqlite_cell(root, k, rounds, think, seed)
+        elif arm == "mcp-reference":
+            agents, values, bad = reference_cell(root, k, rounds, think, seed, args.reference)
+        elif arm == "mem0":
+            agents, values, bad = mem0_cell(root, k, rounds, think, seed, args.mem0_python)
+        else:
+            agents, values, bad = atticdb_cell(k, rounds, think, seed, args.atticdb)
+    writes = [w for a in agents for w in a["writes"]]
+    lost = losses(writes, values)
+    return {
+        "arm": arm, "agents": k, "seed": seed, "rounds": rounds, **lost,
+        "lost_pct": round(100 * lost["lost"] / lost["acked"], 1) if lost["acked"] else 0.0,
+        "attempted": len(writes), "gave_up": sum(not w["acked"] for w in writes),
+        "conflicts": sum(w["conflicts"] for w in writes), "retried": sum(w["conflicts"] > 0 for w in writes),
+        "empty_reads": sum(a["empty_reads"] for a in agents),
+        "error_count": sum(a["error_count"] for a in agents), "errors": [e for a in agents for e in a["errors"]][:5],
+        "max_start_lag": round(max(a["start_lag"] for a in agents), 3),
+        **integrity(values, bad), "final": values, "seconds": round(time.monotonic() - started, 2),
+    }
+
+
+# Summary
+
+
+def summarize(rows: list[dict]) -> list[dict]:
+    cells = []
+    for arm in ARMS:
+        for k in sorted({r["agents"] for r in rows}):
+            mine = [r for r in rows if r["arm"] == arm and r["agents"] == k]
+            if not mine:
+                continue
+            cells.append({"arm": arm, "agents": k, "runs": len(mine),
+                          **{f: spread([r[f] for r in mine]) for f in
+                             ("acked", "lost", "lost_pct", "lost_seen", "conflicts", "retried", "gave_up")},
+                          "intact": f"{sum(r['intact'] for r in mine)}/{len(mine)}",
+                          "multi_value_runs": sum(r["multi_value_keys"] > 0 for r in mine),
+                          "bad_line_runs": sum(r["bad_lines"] > 0 for r in mine),
+                          "empty_reads": sum(r["empty_reads"] for r in mine),
+                          "errors": sum(r["error_count"] for r in mine)})
+    return cells
+
+
+def fmt(s: dict, unit: str = "") -> str:
+    if s["min"] == s["max"]:
+        return f"{s['median']:g}{unit}"
+    return f"{s['median']:g}{unit} ({s['min']:g} to {s['max']:g})"
+
+
+def markdown(cells: list[dict]) -> str:
+    ks = sorted({c["agents"] for c in cells})
+    out = ["| Lost updates, median % (min to max) | " + " | ".join(f"{k} agents" for k in ks) + " |",
+           "|---|" + "---:|" * len(ks)]
+    for arm in ARMS:
+        mine = {c["agents"]: c for c in cells if c["arm"] == arm}
+        if mine:
+            out.append(f"| {LABELS[arm]} | " + " | ".join(fmt(mine[k]["lost_pct"], "%") if k in mine else "-"
+                                                         for k in ks) + " |")
+    out += ["", ("| Backend | Agents | Acked writes | Lost writes | Lost, seen as a 2nd value | Stale writes refused "
+                 "| Rounds retried | Rounds given up | Store intact |"), "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for c in cells:
+        out.append(f"| {LABELS[c['arm']]} | {c['agents']} | {fmt(c['acked'])} | {fmt(c['lost'])} "
+                   f"| {fmt(c['lost_seen'])} | {fmt(c['conflicts'])} | {fmt(c['retried'])} | {fmt(c['gave_up'])} "
+                   f"| {c['intact']} |")
+    return "\n".join(out) + "\n"
+
+
+def ollama_up() -> bool:
+    try:
+        with urllib.request.urlopen(f"{OLLAMA}/api/version", timeout=5):
+            return True
+    except OSError:
+        return False
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--atticdb")
+    parser.add_argument("--commit", help="the AtticDB commit the binary was built from")
+    parser.add_argument("--reference", help="the reference server's dist/index.js. Skipped when absent")
+    parser.add_argument("--mem0-python", help="a Python with mem0ai==2.2.1. Skipped when absent")
+    parser.add_argument("--agents", default="2,4,8")
+    parser.add_argument("--rounds", type=int, default=25)
+    parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--think-ms", type=float, default=20)
+    parser.add_argument("--arms", default=",".join(ARMS))
+    parser.add_argument("--out", type=Path, help="write the raw rows and summary JSON here")
+    parser.add_argument("--mem0-child", nargs=5, help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    if args.mem0_child:
+        k, rounds, think, seed, root = args.mem0_child
+        print(json.dumps(mem0_child(int(k), int(rounds), float(think), int(seed), root)))
+        return
+    if not args.atticdb:
+        parser.error("--atticdb is required")
+    args.atticdb = str(Path(args.atticdb).resolve(strict=True))
+    arms = [a for a in args.arms.split(",") if a]
+    if "mcp-reference" in arms and not args.reference:
+        print("note: no --reference, so the MCP reference server is skipped", file=sys.stderr)
+        arms.remove("mcp-reference")
+    if args.reference:
+        args.reference = check_reference(args.reference)
+    if "mem0" in arms and not (args.mem0_python and ollama_up()):
+        print("note: no --mem0-python or no Ollama, so Mem0 is skipped", file=sys.stderr)
+        arms.remove("mem0")
+        args.mem0_python = None
+    think = args.think_ms / 1000
+    rows = []
+    for k in [int(x) for x in args.agents.split(",")]:
+        for run in range(args.runs):
+            for arm in arms:
+                rows.append(run_cell(arm, k, args.rounds, think, run + 1, args))
+                r = rows[-1]
+                print(f"{arm} K={k} seed={run + 1}: acked={r['acked']} lost={r['lost']} conflicts={r['conflicts']} "
+                      f"intact={r['intact']} errors={r['error_count']} {r['seconds']}s", file=sys.stderr, flush=True)
+    meta = versions(argparse.Namespace(runs=args.runs, atticdb=args.atticdb, commit=args.commit,
+                                       reference=args.reference, mem0_python=args.mem0_python))
+    meta.update({"journal_mode": "wal", "keys": list(KEYS), "rounds": args.rounds, "think_ms": args.think_ms,
+                 "max_tries": MAX_TRIES, "arms": arms})
+    cells = summarize(rows)
+    if args.out:
+        args.out.write_text(json.dumps({"meta": meta, "summary": cells, "rows": rows}, indent=1) + "\n",
+                            encoding="utf-8")
+    print(json.dumps(meta, indent=2))
+    print(markdown(cells))
+
+
+if __name__ == "__main__":
+    main()
