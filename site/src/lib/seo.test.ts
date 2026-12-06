@@ -10,7 +10,7 @@ import { PAGES, RSS_FEED, faqJsonLd, pageMetadata, softwareAppJsonLd } from "@/l
 import { absoluteUrl, GITHUB_URL, SITE_URL } from "@/lib/site";
 
 const expectedPages = [
-  ["/", "AtticDB: durable memory for coding agents"],
+  ["/", "AtticDB: open-source memory database for AI coding agents"],
   ["/pricing", "AtticDB pricing: free locally, cloud planned"],
   ["/compare", "AtticDB vs Mem0, Zep, Letta and Supermemory"],
   ["/benchmarks", "AtticDB benchmarks: durable acks vs Redis and SQLite"],
@@ -18,7 +18,7 @@ const expectedPages = [
 ];
 
 const expectedDescriptions = [
-  "AtticDB is an open-source memory database for coding agents. One Rust binary. Every write is acked after fdatasync. No model calls.",
+  "Open-source memory database and MCP server for AI coding agents. Claude Code, Codex, Copilot and Cursor share one local store. No model calls.",
   "AtticDB is free on your own disk, forever. Cloud sync, backups and team memory are planned. No per-memory or per-call fees.",
   "How AtticDB compares with Mem0, Zep, Letta, Supermemory, Redis Agent Memory, Cognee and Engram. Sourced facts, including where we lose.",
   "Durable acks per second and latency for AtticDB, Redis, Valkey, DiceDB and SQLite on NVMe and Premium SSD v2. 7 runs, raw data linked.",

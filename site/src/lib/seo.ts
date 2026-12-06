@@ -16,9 +16,9 @@ type PageSeo = {
 export const PAGES: PageSeo[] = [
   {
     path: "/",
-    title: "AtticDB: durable memory for coding agents",
+    title: "AtticDB: open-source memory database for AI coding agents",
     description:
-      "AtticDB is an open-source memory database for coding agents. One Rust binary. Every write is acked after fdatasync. No model calls.",
+      "Open-source memory database and MCP server for AI coding agents. Claude Code, Codex, Copilot and Cursor share one local store. No model calls.",
     // The approved link-preview copy from #238.
     social: {
       title: "Shared local memory for your coding tools.",
