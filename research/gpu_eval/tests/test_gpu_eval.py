@@ -85,3 +85,13 @@ def test_row_build_failure_is_recorded_and_the_run_goes_on(monkeypatch):
     out = scan.run_torch(args, lambda msg: None)
     assert [(r["n"], r["dtype"]) for r in out] == [(16, "fp16"), (16, "int8"), (32, "fp16"), (32, "int8")]
     assert all(r["error"].startswith("building rows: RuntimeError") for r in out)
+
+
+def test_numpy_scan_handles_fewer_rows_than_k_and_small_chunks():
+    pytest.importorskip("numpy")
+    from types import SimpleNamespace
+
+    args = SimpleNamespace(sizes=[8, 24], batches=[1], iters=1, warmup=0, chunk=8, price_per_hour=0.8)
+    out = scan.run_numpy(args, lambda msg: None)
+    assert [(r["n"], r["dtype"]) for r in out] == [(8, "fp32"), (8, "int8"), (24, "fp32"), (24, "int8")]
+    assert all(r["int8_agreement_with_fp32_top10"] > 0.5 for r in out if r["dtype"] == "int8")

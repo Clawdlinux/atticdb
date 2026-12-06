@@ -233,18 +233,25 @@ def run_numpy(args, log) -> list[dict]:
         q /= np.linalg.norm(q, axis=1, keepdims=True)
         q8 = np.clip(np.round(q / (np.abs(q).max(axis=1, keepdims=True) / 127)), -127, 127).astype(np.int32)
 
-        def top(scores):  # scores (b, n) -> ids (b, k), best first
-            part = np.argpartition(-scores, K, axis=1)[:, :K]
-            return np.take_along_axis(part, np.argsort(-np.take_along_axis(scores, part, 1), axis=1), 1)
+        def top(scores, ids=None):  # scores (b, m) -> ids (b, min(K, m)), best first
+            k = min(K, scores.shape[1])
+            part = np.argpartition(-scores, k - 1, axis=1)[:, :k]
+            best = np.take_along_axis(part, np.argsort(-np.take_along_axis(scores, part, 1), axis=1), 1)
+            return best if ids is None else np.take_along_axis(ids, best, 1)
 
         def fp32(lo, hi):
             return top(q[lo:hi] @ x.T)
 
         def int8(lo, hi):
             qb = q8[lo:hi]
-            parts = [(x8[s:s + args.chunk].astype(np.int32) @ qb.T).T * sc[s:s + args.chunk]
-                     for s in range(0, n, args.chunk)]
-            return top(np.concatenate(parts, axis=1))
+            # Keep only each chunk's top K, so --chunk bounds the score scratch.
+            cand_s, cand_i = [], []
+            for s in range(0, n, args.chunk):
+                part = (x8[s:s + args.chunk].astype(np.int32) @ qb.T).T * sc[s:s + args.chunk]
+                ids = top(part) + s
+                cand_i.append(ids)
+                cand_s.append(np.take_along_axis(part, ids - s, 1))
+            return top(np.concatenate(cand_s, axis=1), np.concatenate(cand_i, axis=1))
 
         ref = fp32(0, 32).tolist()
         for dtype, fn in (("fp32", fp32), ("int8", int8)):
