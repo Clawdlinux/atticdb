@@ -332,7 +332,9 @@ impl Adapter {
     /// missing fact, or one the token can't read, is MCP's resource not found: -32002.
     fn read_resource(&mut self, params: &Value) -> Result<Value, (i64, String)> {
         let uri = params["uri"].as_str().unwrap_or_default();
-        let key = uri.strip_prefix(FACT_URI).and_then(percent_decode).filter(|k| !k.is_empty());
+        // A raw space, `?` or `#` must come percent-encoded. `?` and `#` end the path.
+        let path = uri.strip_prefix(FACT_URI).filter(|path| !path.contains([' ', '?', '#']));
+        let key = path.and_then(percent_decode).filter(|key| !key.is_empty());
         let key = key.ok_or((-32602, format!("uri must be {FACT_URI}<key>")))?;
         if key.len() > MAX_KEY {
             return Err((-32602, format!("key is over {MAX_KEY} bytes")));
