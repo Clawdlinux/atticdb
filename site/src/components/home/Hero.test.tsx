@@ -60,7 +60,7 @@ describe("Hero", () => {
     );
     const install = screen.getByText(INSTALL_CMD);
     const honest = screen.getByText(HONEST);
-    expect(HONEST).toBe("Early. Word search, not semantic. Great for your laptop, not for production yet.");
+    expect(HONEST).toBe("Early. Word search, with opt-in vector search. Great for your laptop, not for production yet.");
     const chip = container.querySelector('[data-ui="ack"]')!;
     const band = container.querySelector('[data-ui="band"]')!;
     const h1 = container.querySelector("h1")!;

@@ -240,7 +240,7 @@ describe("home first screen", () => {
     range.setEndBefore(demo);
     const before = range.cloneContents().textContent!;
     expect(before).toContain("Shared local memory for your coding tools.");
-    expect(before).toMatch(/Early\. Word search, not semantic\./);
+    expect(before).toMatch(/Early\. Word search, with opt-in vector search\./);
     for (const word of [/\backed\b/i, /\backs\b/i, /µs/, /p50/i, /fdatasync/i, /Pull the plug/i, /Writers/, /Disk/]) {
       expect(before).not.toMatch(word);
     }
