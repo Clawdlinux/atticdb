@@ -388,3 +388,25 @@ fn hosted_sessions_keep_the_token_scope() {
         assert!(!result.to_string().contains("SECRET"), "{tool}: {result}");
     }
 }
+
+/// Fact resources go through the session's scope, as the fact tools do (D133).
+#[test]
+fn resources_keep_the_token_scope() {
+    let server = Server::team();
+    let owner = server.session(TOKEN_A);
+    let set = json!({"key": "team/plan", "content": "SECRET"});
+    assert!(committed(&server.call(TOKEN_A, &owner, "fact_set", set)));
+    let sandbox = server.session(SANDBOX);
+    let set = json!({"key": "sandbox/run-42/out", "content": "ok"});
+    assert!(committed(&server.call(SANDBOX, &sandbox, "fact_set", set)));
+
+    let list = server.post(SANDBOX, Some(&sandbox), &rpc(2, "resources/list"));
+    let resources = &list.json()["result"]["resources"];
+    let uris: Vec<&Value> = resources.as_array().unwrap().iter().map(|r| &r["uri"]).collect();
+    assert_eq!(uris, [&json!("atticdb://fact/sandbox/run-42/out")], "{}", list.body);
+    let read = json!({"jsonrpc": "2.0", "id": 3, "method": "resources/read",
+                      "params": {"uri": "atticdb://fact/team/plan"}});
+    let read = server.post(SANDBOX, Some(&sandbox), &read);
+    assert_eq!(read.json()["error"]["code"], -32002, "{}", read.body);
+    assert!(!read.body.contains("SECRET"), "{}", read.body);
+}

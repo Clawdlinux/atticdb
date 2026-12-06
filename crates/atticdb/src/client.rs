@@ -831,6 +831,16 @@ impl Client {
     }
 
     fn fact_list(&mut self, args: &Value) -> Value {
+        let result = self.list_facts(args);
+        for fact in result["structuredContent"]["facts"].as_array().into_iter().flatten() {
+            self.remember(fact["key"].as_str().unwrap_or_default(), &fact["lsn"]);
+        }
+        result
+    }
+
+    /// `fact_list` without recording LSNs, for a caller that shows only the keys. A key it
+    /// lists still counts as unread for `fact_set` (D133).
+    pub(crate) fn list_facts(&mut self, args: &Value) -> Value {
         let target = (|| {
             let prefix = string(args, "prefix")?.ok_or("prefix is required")?;
             let (limit, max_bytes) =
@@ -844,14 +854,10 @@ impl Client {
             }
             Ok::<_, String>(target)
         })();
-        let result = match target {
+        match target {
             Ok(target) => self.read("fact_list", &target, "facts", facts),
-            Err(message) => return tool_error(message),
-        };
-        for fact in result["structuredContent"]["facts"].as_array().into_iter().flatten() {
-            self.remember(fact["key"].as_str().unwrap_or_default(), &fact["lsn"]);
+            Err(message) => tool_error(message),
         }
-        result
     }
 
     /// Saves a reference to a local file as the fact `file<absolute path>`: `about` as content,

@@ -1,6 +1,7 @@
 //! `atticdb mcp`: an MCP server on stdio with 9 tools, `memory_append`, `memory_recent`,
 //! `fact_set`, `fact_get`, `fact_list`, `memory_search`, `file_ref`, `file_get` and
 //! `fact_history`, backed by a AtticDB server. Each tool call goes to [`crate::client`].
+//! Facts are read-only resources too, `atticdb://fact/<key>`, by `fact_list` and `fact_get`.
 //!
 //! Newline-delimited JSON-RPC 2.0 on stdin and stdout, logs on stderr. One request at a
 //! time, so when stdin closes the call in progress has finished. The model never sees
@@ -25,6 +26,9 @@ pub(crate) const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26"
 const MAX_LINE: u64 = 8 << 20;
 /// Longest wait for the client's roots before a call that uses the default session.
 const ROOTS_WAIT: Duration = Duration::from_secs(2);
+
+/// The start of a fact's resource URI. The key follows.
+const FACT_URI: &str = "atticdb://fact/";
 
 /// The tools a hosted session leaves out.
 const LOCAL_TOOLS: [&str; 2] = ["file_ref", "file_get"];
@@ -249,7 +253,7 @@ impl Adapter {
                 };
                 json!({
                     "protocolVersion": version,
-                    "capabilities": {"tools": {}},
+                    "capabilities": {"tools": {}, "resources": {}},
                     "serverInfo": {"name": "atticdb", "version": crate::VERSION},
                     "instructions": instructions,
                 })
@@ -276,9 +280,60 @@ impl Adapter {
                     None => return Some(rpc_error(id, -32602, "unknown tool")),
                 }
             }
+            "resources/list" | "resources/read" if self.initialized => {
+                let result = match method {
+                    "resources/list" => self.list_resources(params),
+                    _ => self.read_resource(params),
+                };
+                match result {
+                    Ok(result) => result,
+                    Err((code, message)) => return Some(rpc_error(id, code, &message)),
+                }
+            }
+            "resources/templates/list" if self.initialized => {
+                let template = json!({"uriTemplate": format!("{FACT_URI}{{key}}"), "name": "fact",
+                                      "mimeType": "text/plain"});
+                json!({"resourceTemplates": [template]})
+            }
             _ => return Some(rpc_error(id, -32601, "method not found")),
         };
         Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+    }
+
+    /// 1 page of facts as resources, by `fact_list`. The cursor is the last key of the page
+    /// before. The list records no LSN, as only keys reach the client (D133).
+    fn list_resources(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let after = match &params["cursor"] {
+            cursor @ (Value::Null | Value::String(_)) => cursor.clone(),
+            _ => return Err((-32602, "cursor must be a string".into())),
+        };
+        let listed = self.client.list_facts(&json!({"prefix": "", "after": after, "limit": 200}));
+        failed(&listed)?;
+        let facts = listed["structuredContent"]["facts"].as_array().into_iter().flatten();
+        let resources: Vec<Value> = facts
+            .map(|fact| {
+                let key = fact["key"].as_str().unwrap_or_default();
+                json!({"uri": fact_uri(key), "name": key, "mimeType": "text/plain"})
+            })
+            .collect();
+        let mut result = json!({"resources": resources});
+        if let Some(next) = listed["structuredContent"]["next"].as_str() {
+            result["nextCursor"] = json!(next);
+        }
+        Ok(result)
+    }
+
+    /// The current value of the fact a `atticdb://fact/<key>` URI names, by `fact_get`. A
+    /// missing fact, or one the token can't read, is MCP's resource not found: -32002.
+    fn read_resource(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let uri = params["uri"].as_str().unwrap_or_default();
+        let key = uri.strip_prefix(FACT_URI).and_then(percent_decode).filter(|k| !k.is_empty());
+        let key = key.ok_or((-32602, format!("uri must be {FACT_URI}<key>")))?;
+        let got = self.client.call("fact_get", &json!({"key": key})).unwrap_or_default();
+        failed(&got)?;
+        let content = got["structuredContent"]["fact"]["content"].as_str();
+        let content = content.ok_or((-32002, "resource not found".into()))?;
+        Ok(json!({"contents": [{"uri": uri, "mimeType": "text/plain", "text": content}]}))
     }
 
     /// Whether `line` calls a tool that uses the default session while roots may still
@@ -568,13 +623,30 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-/// The repo of the first `file://` root in a `roots/list` result, by [`crate::home::repo`].
-fn root_repo(result: &Value) -> Option<String> {
-    let mut uris = result["roots"].as_array()?.iter().filter_map(|root| root["uri"].as_str());
-    let path = uris.find_map(|uri| uri.strip_prefix("file://"))?;
-    // `file://localhost/path` names the same path as `file:///path`.
-    let path = path.strip_prefix("localhost").unwrap_or(path);
-    let (mut bytes, mut decoded) = (path.bytes(), Vec::new());
+/// A failed tool result as a JSON-RPC internal error, with the tool's text.
+fn failed(result: &Value) -> Result<(), (i64, String)> {
+    match result["isError"] == true {
+        true => Err((-32603, result["content"][0]["text"].as_str().unwrap_or_default().into())),
+        false => Ok(()),
+    }
+}
+
+/// The resource URI of the fact `key`. Only bytes a URI path can't hold are percent-encoded,
+/// so `/` stays and the URI reads like the key.
+fn fact_uri(key: &str) -> String {
+    let mut uri = FACT_URI.to_owned();
+    for byte in key.bytes() {
+        match byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/".contains(&byte) {
+            true => uri.push(char::from(byte)),
+            false => uri.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    uri
+}
+
+/// `text` with each `%XX` decoded. `None` for a bad escape or a result that isn't UTF-8.
+fn percent_decode(text: &str) -> Option<String> {
+    let (mut bytes, mut decoded) = (text.bytes(), Vec::new());
     while let Some(byte) = bytes.next() {
         decoded.push(match byte {
             b'%' => {
@@ -587,17 +659,34 @@ fn root_repo(result: &Value) -> Option<String> {
             byte => byte,
         });
     }
+    String::from_utf8(decoded).ok()
+}
+
+/// The repo of the first `file://` root in a `roots/list` result, by [`crate::home::repo`].
+fn root_repo(result: &Value) -> Option<String> {
+    let mut uris = result["roots"].as_array()?.iter().filter_map(|root| root["uri"].as_str());
+    let path = uris.find_map(|uri| uri.strip_prefix("file://"))?;
+    // `file://localhost/path` names the same path as `file:///path`.
+    let path = percent_decode(path.strip_prefix("localhost").unwrap_or(path))?;
     // PATH_MAX. A longer path is no real folder, and walking its ancestors costs a stat each.
-    if decoded.len() > 4096 {
+    if path.len() > 4096 {
         return None;
     }
-    let path = PathBuf::from(String::from_utf8(decoded).ok()?);
+    let path = PathBuf::from(path);
     path.is_absolute().then(|| crate::home::repo(&path)).flatten()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::agent_name;
+    use super::{agent_name, fact_uri};
+
+    #[test]
+    fn fact_uris_encode_only_what_a_path_cannot_hold() {
+        assert_eq!(fact_uri("repo/x/y-1.2_~"), "atticdb://fact/repo/x/y-1.2_~");
+        assert_eq!(fact_uri("a:b@c!$&'()*+,;="), "atticdb://fact/a:b@c!$&'()*+,;=");
+        assert_eq!(fact_uri("a b%?#[]\"é"), "atticdb://fact/a%20b%25%3F%23%5B%5D%22%C3%A9");
+        assert_eq!(fact_uri("file//server/share"), "atticdb://fact/file//server/share");
+    }
 
     #[test]
     fn agent_names_come_from_client_info() {
