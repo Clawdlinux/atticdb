@@ -33,6 +33,7 @@ Exact top 10 by dot product over N random unit vectors at 256 dims, potion-base-
 fp16 uses `torch.matmul`. int8 uses `torch._int_mm` with 1 scale per row, in 1 pass and with no rescore.
 Batch sizes 1 and 32. 5 warm-up calls, then 50 timed calls per cell. A timed call ends when the ids are on the host.
 `--backend numpy` runs a CPU scan on this machine for comparison.
+The CPU reference in the note is AtticDB's published full hybrid search, not a scan run the same way. So the 2 are not like for like.
 
 ## Rerun
 

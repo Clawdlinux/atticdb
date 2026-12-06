@@ -104,7 +104,7 @@ def _merge(vals: list, idx: list, k: int):
     import torch
 
     v, i = torch.cat(vals, dim=1), torch.cat(idx, dim=1)
-    best = v.topk(k, dim=1).indices
+    best = v.topk(min(k, v.shape[1]), dim=1).indices
     return i.gather(1, best)
 
 
@@ -112,7 +112,7 @@ def scan_fp16(x16, q16, k: int, chunk: int):
     vals, idx = [], []
     for s in range(0, x16.shape[0], chunk):
         sc = q16 @ x16[s:s + chunk].T
-        v, i = sc.topk(k, dim=1)
+        v, i = sc.topk(min(k, sc.shape[1]), dim=1)  # A last chunk can hold fewer than k rows.
         vals.append(v.float())
         idx.append(i + s)
     return _merge(vals, idx, k)
@@ -128,7 +128,7 @@ def scan_int8(x8, scale, q8, k: int, chunk: int):
     for s in range(0, x8.shape[0], chunk):
         dots = torch._int_mm(q8, x8[s:s + chunk].T)[:b]
         sc = dots.float() * scale[s:s + chunk]
-        v, i = sc.topk(k, dim=1)
+        v, i = sc.topk(min(k, sc.shape[1]), dim=1)  # A last chunk can hold fewer than k rows.
         vals.append(v)
         idx.append(i + s)
     return _merge(vals, idx, k)
@@ -166,8 +166,18 @@ def run_torch(args, log) -> list[dict]:
                 log(f"skip N={n} {dtype}: {out[-1]['skipped']}")
                 continue
             start = time.perf_counter()
-            rows, scale = _rows(n, dtype, device)
-            _sync(device)
+            rows = scale = None
+            try:
+                rows, scale = _rows(n, dtype, device)
+                _sync(device)
+            except (RuntimeError, torch.OutOfMemoryError) as e:
+                out.append({"n": n, "dtype": dtype, "error": f"building rows: {type(e).__name__}: {str(e)[:300]}"})
+                log(f"N={n} {dtype} failed: {out[-1]['error']}")
+            if rows is None:
+                # The traceback is gone here, so the half-built rows can be freed.
+                if device == "cuda":
+                    torch.cuda.empty_cache()
+                continue
             log(f"N={n} {dtype}: rows built in {time.perf_counter() - start:.1f} s, "
                 f"{rows.element_size() * rows.nelement() / 2**30:.2f} GiB")
 
