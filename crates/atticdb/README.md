@@ -671,6 +671,7 @@ Newline-delimited JSON-RPC 2.0 on stdin and stdout. Logs go to stderr. It exits 
 Tools: `memory_append {content, role?, session?, meta?, op_id?}`, `memory_recent {n?, session?, max_bytes?}`, the fact tools, `memory_search {query, order?, kind?, limit?, before?, max_bytes?}`, `file_ref {path, about, op_id?}` and `file_get {path, versions?}`. `fact_set` takes `{key, content? or delete?, meta?, op_id?}`.
 Read tools carry `readOnlyHint: true`, so VS Code runs them without asking. `initialize` returns short `instructions`: use the memory block, and where to save rules and notes. Copilot CLI adds a server's instructions to the system prompt only for allowlisted servers, or with `--allow-all-mcp-server-instructions`.
 Integers beyond ±(2^53 - 1), such as `commit_time_ns`, come back as strings in tool results, because JavaScript clients can't hold them (I-JSON, RFC 7493). The shell verbs print them as numbers.
+Facts are also read-only MCP resources, for clients that @-mention or mount them (D133). `resources/list` gives `atticdb://fact/<key>` per current fact, 200 per page, with `nextCursor` for the next. `resources/read` returns the fact's content as `text/plain`. `resources/templates/list` gives `atticdb://fact/{key}`. A key's bytes that a URI path can't hold are percent-encoded. `/` stays. A missing fact is error -32002, and a URI that isn't `atticdb://fact/<key>` is -32602. A read counts as reading the key for `fact_set`. A list doesn't. There is no subscribe and no change notice.
 `--agent` defaults to `mcp`, as in the shell verbs. The session-start hook reads that agent's notes too. A tool may pass `session`. An empty `session` counts as none, so the call uses the default session. The tenant still comes from the token.
 `--session` defaults to a repo name, by the same rule as the session-start hook.
 When the client reports roots, as VS Code does, it is the repo of the first `file://` root.
@@ -763,6 +764,7 @@ It is best effort. A secret that was changed, split or encoded gets through, so 
 It runs the same tool code as `atticdb mcp`, in the server's process. The differences:
 
 - **Tools:** 7. `file_ref` and `file_get` read files on the machine that runs them, so they're local only. A call to either gets JSON-RPC `-32602` "unknown tool".
+- **Resources:** the same fact resources as `atticdb mcp`. A scoped token lists and reads only the keys it may read.
 - **Session name:** there are no roots, so the default session is `default`. The instructions ask the model to pass `session` on `memory_append` and `memory_recent`. It's the main folder name of the repo you work in.
 - **Agent:** the app's `clientInfo.name` from `initialize`. It's lowercased, every character outside `a-z`, `0-9` and `-` becomes `-`, and it's cut to 64 characters. Empty or missing gives `mcp`. For example, `Visual Studio Code` gives `visual-studio-code`.
 - **Chat-start block:** none. The hook runs a local binary. The instructions already say to call `fact_list` when no block arrived.

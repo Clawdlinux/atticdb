@@ -168,7 +168,7 @@ fn tool_calls_over_stdio() {
     let mut mcp = Mcp::start(&dir.0, &[&args[..], &["--session", "s1"]].concat(), None);
 
     assert_eq!(mcp.request("ping", json!({}))["result"], json!({}), "ping before initialize");
-    for method in ["server/discover", "tools/list"] {
+    for method in ["server/discover", "tools/list", "resources/list"] {
         let reply = mcp.request(method, json!({}));
         assert_eq!(reply["error"]["code"], -32601, "{method} before initialize");
     }
@@ -178,7 +178,8 @@ fn tool_calls_over_stdio() {
         params["capabilities"] = json!({"roots": {}});
         let reply = mcp.request("initialize", params);
         assert_eq!(reply["result"]["protocolVersion"], answered, "asked for {asked}");
-        assert_eq!(reply["result"]["capabilities"], json!({"tools": {}}), "asked for {asked}");
+        let capabilities = json!({"tools": {}, "resources": {}});
+        assert_eq!(reply["result"]["capabilities"], capabilities, "asked for {asked}");
     }
     mcp.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     let cancelled = json!({"requestId": 1, "reason": "test"});
@@ -1956,4 +1957,113 @@ fn hosted_sessions_guard_fact_writes() {
     assert_eq!(refused["isError"], true, "{refused}");
     assert!(text(&refused).starts_with("conflict:"), "{refused}");
     committed(&set(&mut h2, "two"), "h2 saw h1's value in the conflict");
+}
+
+/// Facts are read-only resources too, for clients that @-mention or mount them (D133).
+#[test]
+fn facts_are_resources() {
+    let engine = support::sim_engine(&SimDisk::new(4), |_| {});
+    let mut writer = hosted_session(&engine, "writer");
+    // 40 KiB facts overflow a 64 KiB page, so the list takes more than 1 page.
+    let big = "x".repeat(40 << 10);
+    let facts = [
+        ("repo/a b/100%", "atticdb://fact/repo/a%20b/100%25", "one"),
+        ("repo/big/1", "atticdb://fact/repo/big/1", big.as_str()),
+        ("repo/big/2", "atticdb://fact/repo/big/2", big.as_str()),
+        ("user/é?#:@", "atticdb://fact/user/%C3%A9%3F%23:@", ""),
+    ];
+    for (key, _, content) in facts {
+        let set = json!({"key": key, "content": content});
+        committed(&hosted_call(&mut writer, "fact_set", set), key);
+    }
+
+    let mut reader = hosted_session(&engine, "reader");
+    let (mut uris, mut pages, mut cursor) = (Vec::new(), 0, Value::Null);
+    loop {
+        let params = if cursor.is_null() { json!({}) } else { json!({"cursor": cursor}) };
+        let list = hosted_rpc(&mut reader, 2, "resources/list", params)["result"].clone();
+        for resource in list["resources"].as_array().unwrap() {
+            let name = resource["name"].as_str().unwrap();
+            let uri = resource["uri"].as_str().unwrap();
+            assert_eq!(resource["mimeType"], "text/plain", "{resource}");
+            uris.push((name.to_owned(), uri.to_owned()));
+        }
+        pages += 1;
+        cursor = list["nextCursor"].clone();
+        if cursor.is_null() {
+            break;
+        }
+    }
+    let want: Vec<_> =
+        facts.iter().map(|(key, uri, _)| (key.to_string(), uri.to_string())).collect();
+    assert_eq!(uris, want);
+    assert!(pages > 1, "{pages} page");
+    // A list shows only keys, so it doesn't count as reading them (D107).
+    let set = json!({"key": "repo/big/1", "content": "blind"});
+    let refused = hosted_call(&mut reader, "fact_set", set);
+    assert!(text(&refused).starts_with("conflict:"), "{refused}");
+
+    for (_, uri, content) in facts {
+        let read = hosted_rpc(&mut reader, 3, "resources/read", json!({"uri": uri}));
+        let want = json!({"contents": [{"uri": uri, "mimeType": "text/plain", "text": content}]});
+        assert_eq!(read["result"], want, "{uri}");
+    }
+    let missing = json!({"uri": "atticdb://fact/repo/none"});
+    let read = hosted_rpc(&mut reader, 4, "resources/read", missing);
+    assert_eq!(read["error"]["code"], -32002, "{read}");
+    for bad in [
+        json!({}),
+        json!({"uri": "https://example.com/repo/x"}),
+        json!({"uri": "atticdb://fact/"}),
+        json!({"uri": "atticdb://fact/repo/%zz"}),
+        json!({"uri": "atticdb://fact/repo/%C3"}),
+    ] {
+        let read = hosted_rpc(&mut reader, 5, "resources/read", bad.clone());
+        assert_eq!(read["error"]["code"], -32602, "{bad}: {read}");
+    }
+    let list = hosted_rpc(&mut reader, 6, "resources/list", json!({"cursor": 5}));
+    assert_eq!(list["error"]["code"], -32602, "{list}");
+
+    let templates = hosted_rpc(&mut reader, 7, "resources/templates/list", json!({}));
+    let template = json!({"uriTemplate": "atticdb://fact/{key}", "name": "fact",
+                          "mimeType": "text/plain"});
+    assert_eq!(templates["result"], json!({"resourceTemplates": [template]}), "{templates}");
+}
+
+/// A cursor over 1024 bytes, the fact key limit, is an invalid param, not a store error.
+#[test]
+fn resource_cursors_over_1024_bytes_are_invalid() {
+    let engine = support::sim_engine(&SimDisk::new(4), |_| {});
+    let mut hosted = hosted_session(&engine, "reader");
+    let fits = hosted_rpc(&mut hosted, 2, "resources/list", json!({"cursor": "k".repeat(1024)}));
+    assert_eq!(fits["result"]["resources"], json!([]), "{fits}");
+    let long = hosted_rpc(&mut hosted, 3, "resources/list", json!({"cursor": "k".repeat(1025)}));
+    assert_eq!(long["error"]["code"], -32602, "{long}");
+}
+
+/// A key over 1024 bytes after decoding is an invalid param. The limit counts decoded bytes.
+#[test]
+fn resource_keys_over_1024_bytes_are_invalid() {
+    let engine = support::sim_engine(&SimDisk::new(4), |_| {});
+    let mut hosted = hosted_session(&engine, "reader");
+    // 512 `é`, 1024 bytes decoded from a 3072-byte URI path.
+    let fits = format!("atticdb://fact/{}", "%C3%A9".repeat(512));
+    let read = hosted_rpc(&mut hosted, 2, "resources/read", json!({"uri": fits}));
+    assert_eq!(read["error"]["code"], -32002, "{read}");
+    let long = format!("atticdb://fact/{}", "k".repeat(1025));
+    let read = hosted_rpc(&mut hosted, 3, "resources/read", json!({"uri": long}));
+    assert_eq!(read["error"]["code"], -32602, "{read}");
+}
+
+/// Only RFC 3986 path bytes may come raw. A space, `?`, `#`, `[`, `]`, `\`, a tab or a
+/// non-ASCII char must come percent-encoded. Raw, `?` and `#` start a query or fragment.
+#[test]
+fn resource_uris_with_raw_delimiters_are_invalid() {
+    let engine = support::sim_engine(&SimDisk::new(4), |_| {});
+    let mut hosted = hosted_session(&engine, "reader");
+    for path in ["a b", "a?b", "a#b", "a[b]", "a\\b", "a\tb", "é"] {
+        let uri = format!("atticdb://fact/{path}");
+        let read = hosted_rpc(&mut hosted, 2, "resources/read", json!({"uri": uri}));
+        assert_eq!(read["error"]["code"], -32602, "{uri}: {read}");
+    }
 }
