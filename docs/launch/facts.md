@@ -103,7 +103,7 @@ LoCoMo (`1,536` questions, `321` temporal), identical `1,024 B` and `2,048 B` by
 Losses to state plainly:
 - SQLite FTS5 was faster (`0.24 to 0.26 ms` p95 in process vs `0.62 to 0.69 ms` p95 for AtticDB over a Unix socket).
 - This measures evidence recall on fixed chunks, not end-to-end answer accuracy.
-- AtticDB uses word search only. It has no embeddings or semantic recall yet (`#117`).
+- AtticDB has ranked word search, plus opt-in hybrid word and vector search since v0.3.4 (#272).
 
 ### 4. Ranked search p95 at 100K turns
 
