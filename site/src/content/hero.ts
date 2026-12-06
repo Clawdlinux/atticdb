@@ -7,4 +7,4 @@ export const SUB =
   "Connect Claude Code, Codex, Copilot or VS Code to the same AtticDB store. Save project rules and session notes for use across those configured tools. Free and open source.";
 export const TRUST =
   "It only says 'saved' after the save is really on disk. Most memory tools don't promise that.";
-export const HONEST = "Early. Word search, not semantic. Great for your laptop, not for production yet.";
+export const HONEST = "Early. Word search, with opt-in vector search. Great for your laptop, not for production yet.";
