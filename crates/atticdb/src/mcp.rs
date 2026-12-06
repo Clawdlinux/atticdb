@@ -29,6 +29,9 @@ const ROOTS_WAIT: Duration = Duration::from_secs(2);
 
 /// The start of a fact's resource URI. The key follows.
 const FACT_URI: &str = "atticdb://fact/";
+/// The bytes besides ASCII alphanumerics a fact URI's path holds raw, by RFC 3986. Any other
+/// is `%XX`.
+const PATH_BYTES: &[u8] = b"-._~!$&'()*+,;=:@/";
 /// Longest fact key, as the store's fact write limit. A cursor is a key too.
 const MAX_KEY: usize = 1024;
 
@@ -332,8 +335,9 @@ impl Adapter {
     /// missing fact, or one the token can't read, is MCP's resource not found: -32002.
     fn read_resource(&mut self, params: &Value) -> Result<Value, (i64, String)> {
         let uri = params["uri"].as_str().unwrap_or_default();
-        // A raw space, `?` or `#` must come percent-encoded. `?` and `#` end the path.
-        let path = uri.strip_prefix(FACT_URI).filter(|path| !path.contains([' ', '?', '#']));
+        // Only path bytes and `%` escapes. A raw `?` or `#` would end the path.
+        let raw = |byte: u8| byte == b'%' || path_byte(byte);
+        let path = uri.strip_prefix(FACT_URI).filter(|path| path.bytes().all(raw));
         let key = path.and_then(percent_decode).filter(|key| !key.is_empty());
         let key = key.ok_or((-32602, format!("uri must be {FACT_URI}<key>")))?;
         if key.len() > MAX_KEY {
@@ -646,12 +650,17 @@ fn failed(result: &Value) -> Result<(), (i64, String)> {
 fn fact_uri(key: &str) -> String {
     let mut uri = FACT_URI.to_owned();
     for byte in key.bytes() {
-        match byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/".contains(&byte) {
+        match path_byte(byte) {
             true => uri.push(char::from(byte)),
             false => uri.push_str(&format!("%{byte:02X}")),
         }
     }
     uri
+}
+
+/// Whether `byte` goes raw in a fact URI's path.
+fn path_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || PATH_BYTES.contains(&byte)
 }
 
 /// `text` with each `%XX` decoded. `None` for a bad escape or a result that isn't UTF-8.

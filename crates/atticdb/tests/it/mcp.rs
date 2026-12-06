@@ -2055,12 +2055,14 @@ fn resource_keys_over_1024_bytes_are_invalid() {
     assert_eq!(read["error"]["code"], -32602, "{read}");
 }
 
-/// A space, `?` or `#` must come percent-encoded. Raw, `?` and `#` start a query or fragment.
+/// Only RFC 3986 path bytes may come raw. A space, `?`, `#`, `[`, `]`, `\`, a tab or a
+/// non-ASCII char must come percent-encoded. Raw, `?` and `#` start a query or fragment.
 #[test]
 fn resource_uris_with_raw_delimiters_are_invalid() {
     let engine = support::sim_engine(&SimDisk::new(4), |_| {});
     let mut hosted = hosted_session(&engine, "reader");
-    for uri in ["atticdb://fact/a b", "atticdb://fact/a?b", "atticdb://fact/a#b"] {
+    for path in ["a b", "a?b", "a#b", "a[b]", "a\\b", "a\tb", "é"] {
+        let uri = format!("atticdb://fact/{path}");
         let read = hosted_rpc(&mut hosted, 2, "resources/read", json!({"uri": uri}));
         assert_eq!(read["error"]["code"], -32602, "{uri}: {read}");
     }
