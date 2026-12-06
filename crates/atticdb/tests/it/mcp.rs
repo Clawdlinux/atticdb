@@ -2029,3 +2029,28 @@ fn facts_are_resources() {
                           "mimeType": "text/plain"});
     assert_eq!(templates["result"], json!({"resourceTemplates": [template]}), "{templates}");
 }
+
+/// A cursor over 1024 bytes, the fact key limit, is an invalid param, not a store error.
+#[test]
+fn resource_cursors_over_1024_bytes_are_invalid() {
+    let engine = support::sim_engine(&SimDisk::new(4), |_| {});
+    let mut hosted = hosted_session(&engine, "reader");
+    let fits = hosted_rpc(&mut hosted, 2, "resources/list", json!({"cursor": "k".repeat(1024)}));
+    assert_eq!(fits["result"]["resources"], json!([]), "{fits}");
+    let long = hosted_rpc(&mut hosted, 3, "resources/list", json!({"cursor": "k".repeat(1025)}));
+    assert_eq!(long["error"]["code"], -32602, "{long}");
+}
+
+/// A key over 1024 bytes after decoding is an invalid param. The limit counts decoded bytes.
+#[test]
+fn resource_keys_over_1024_bytes_are_invalid() {
+    let engine = support::sim_engine(&SimDisk::new(4), |_| {});
+    let mut hosted = hosted_session(&engine, "reader");
+    // 512 `é`, 1024 bytes decoded from a 3072-byte URI path.
+    let fits = format!("atticdb://fact/{}", "%C3%A9".repeat(512));
+    let read = hosted_rpc(&mut hosted, 2, "resources/read", json!({"uri": fits}));
+    assert_eq!(read["error"]["code"], -32002, "{read}");
+    let long = format!("atticdb://fact/{}", "k".repeat(1025));
+    let read = hosted_rpc(&mut hosted, 3, "resources/read", json!({"uri": long}));
+    assert_eq!(read["error"]["code"], -32602, "{read}");
+}

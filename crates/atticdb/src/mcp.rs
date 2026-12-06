@@ -29,6 +29,8 @@ const ROOTS_WAIT: Duration = Duration::from_secs(2);
 
 /// The start of a fact's resource URI. The key follows.
 const FACT_URI: &str = "atticdb://fact/";
+/// Longest fact key, as the store's fact write limit. A cursor is a key too.
+const MAX_KEY: usize = 1024;
 
 /// The tools a hosted session leaves out.
 const LOCAL_TOOLS: [&str; 2] = ["file_ref", "file_get"];
@@ -304,6 +306,9 @@ impl Adapter {
     /// before. The list records no LSN, as only keys reach the client (D133).
     fn list_resources(&mut self, params: &Value) -> Result<Value, (i64, String)> {
         let after = match &params["cursor"] {
+            Value::String(cursor) if cursor.len() > MAX_KEY => {
+                return Err((-32602, "invalid cursor".into()))
+            }
             cursor @ (Value::Null | Value::String(_)) => cursor.clone(),
             _ => return Err((-32602, "cursor must be a string".into())),
         };
@@ -329,6 +334,9 @@ impl Adapter {
         let uri = params["uri"].as_str().unwrap_or_default();
         let key = uri.strip_prefix(FACT_URI).and_then(percent_decode).filter(|k| !k.is_empty());
         let key = key.ok_or((-32602, format!("uri must be {FACT_URI}<key>")))?;
+        if key.len() > MAX_KEY {
+            return Err((-32602, format!("key is over {MAX_KEY} bytes")));
+        }
         let got = self.client.call("fact_get", &json!({"key": key})).unwrap_or_default();
         failed(&got)?;
         let content = got["structuredContent"]["fact"]["content"].as_str();
