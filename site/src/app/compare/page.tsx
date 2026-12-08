@@ -76,7 +76,7 @@ export default function ComparePage() {
       <section className={`bleed ${styles.matrixSection}`} aria-labelledby="matrix-title">
         <Reveal>
           <h2 id="matrix-title" className={styles.sectionTitle}>
-            Nine memory tools
+            {PRODUCTS.length} memory tools
           </h2>
         </Reveal>
         <Reveal delay={0.075}>

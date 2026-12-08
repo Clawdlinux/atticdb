@@ -47,7 +47,7 @@ describe("compare page", () => {
     }
   });
 
-  it("renders a table with 9 product column headers, 8 rows, Not published cells, and deduplicated source citations", () => {
+  it("renders a table with 12 product column headers, 8 rows, Not published cells, and deduplicated source citations", () => {
     const { container } = render(<ComparePage />);
     const region = screen.getByRole("region", { name: /comparison/i });
     expect(region).toHaveAttribute("tabindex", "0");
@@ -58,7 +58,7 @@ describe("compare page", () => {
     const colHeaders = within(table)
       .getAllByRole("columnheader")
       .map((th) => th.textContent);
-    expect(colHeaders).toHaveLength(9);
+    expect(colHeaders).toHaveLength(12);
     expect(colHeaders).toEqual(PRODUCTS.map((p) => p.name));
 
     const bodyRows = table.querySelectorAll("tbody tr");
@@ -122,7 +122,7 @@ describe("compare page", () => {
       screen.getByRole("heading", { level: 3, name: "Pick something else if" }),
     ).toBeInTheDocument();
     const otherSection = screen.getByRole("region", { name: "Which to pick" });
-    expect(PICK_OTHER).toHaveLength(3);
+    expect(PICK_OTHER).toHaveLength(6);
     for (const { when, product } of PICK_OTHER) {
       expect(within(otherSection).getByText(when)).toBeInTheDocument();
       expect(within(otherSection).getByText(product)).toBeInTheDocument();

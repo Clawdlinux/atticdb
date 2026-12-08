@@ -20,7 +20,7 @@ const expectedPages = [
 const expectedDescriptions = [
   "Open-source memory database and MCP server for AI coding agents. Claude Code, Codex, Copilot and Cursor share one local store. No model calls.",
   "AtticDB is free on your own disk, forever. Cloud sync, backups and team memory are planned. No per-memory or per-call fees.",
-  "How AtticDB compares with Mem0, Zep, Letta, Supermemory, Redis Agent Memory, Cognee and Engram. Sourced facts, including where we lose.",
+  "How AtticDB compares with Mem0, Zep, Letta, Supermemory, Glen, AlwaysOn, Cognee, Engram and more. Sourced facts, including where we lose.",
   "Durable acks per second and latency for AtticDB, Redis, Valkey, DiceDB and SQLite on NVMe and Premium SSD v2. 7 runs, raw data linked.",
   "How AtticDB is built and measured: durable writes, the append-only tape, benchmarks and memory for coding agents.",
 ];

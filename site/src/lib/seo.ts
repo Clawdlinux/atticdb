@@ -35,7 +35,7 @@ export const PAGES: PageSeo[] = [
     path: "/compare",
     title: "AtticDB vs Mem0, Zep, Letta and Supermemory",
     description:
-      "How AtticDB compares with Mem0, Zep, Letta, Supermemory, Redis Agent Memory, Cognee and Engram. Sourced facts, including where we lose.",
+      "How AtticDB compares with Mem0, Zep, Letta, Supermemory, Glen, AlwaysOn, Cognee, Engram and more. Sourced facts, including where we lose.",
   },
   {
     path: "/benchmarks",

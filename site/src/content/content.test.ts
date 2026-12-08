@@ -105,15 +105,16 @@ describe("pricing content", () => {
 });
 
 describe("comparison content", () => {
-  it("lists the 9 products in spec order and all 8 rows", () => {
+  it("lists the 12 products in spec order and all 8 rows", () => {
     expect(PRODUCTS.map((product) => product.id)).toEqual([
-      "atticdb", "mem0", "zep", "letta", "supermemory", "redis", "cognee", "engram", "claude-md",
+      "atticdb", "mem0", "zep", "letta", "supermemory", "redis", "cognee", "engram", "glen", "alwayson",
+      "bettermemory", "claude-md",
     ]);
     expect(COMPARE_ROWS.map((row) => row.label)).toEqual([
       "what it stores", "storage it needs", "model call on write", "acked after fsync (published)",
       "runs fully offline", "licence", "MCP", "semantic or graph recall",
     ]);
-    expect(PICK_OTHER).toHaveLength(3);
+    expect(PICK_OTHER).toHaveLength(6);
   });
 
   it("uses homepages and leaves unverified guarantees unpublished", () => {

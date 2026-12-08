@@ -114,6 +114,36 @@
 | **6. MCP & Coding Agents** | Built-in MCP stdio/HTTP server + CLI/TUI; integrates with **Claude Code, Codex, VS Code (Copilot), Cursor, Windsurf, Gemini CLI, OpenCode, Antigravity** ([github.com/Gentleman-Programming/engram](https://github.com/Gentleman-Programming/engram)). |
 | **7. Website Design** | GitHub-first project with ASCII architecture diagrams and dark/amber brain-circuit emblem ([github.com/Gentleman-Programming/engram](https://github.com/Gentleman-Programming/engram)). |
 
+### 11. Glen (`tryglen.com`, added December 8, 2026)
+| Attribute | Findings |
+| :--- | :--- |
+| **1. Positioning** | *"Your agents finally learn and never forget."* Backed by Y Combinator. Records agent sessions and connects to team apps ([tryglen.com](https://tryglen.com)). |
+| **2. Architecture & License** | Hosted service at `app.tryglen.com`. Recalls in a parallel thread and injects context while the agent works. Answers from Slack, any MCP client or the web app. Per-memory access control at recall. License **unverified** ([tryglen.com](https://tryglen.com)). |
+| **3. Hosted Pricing (seen Dec 8, 2026)** | Free: 15,000 memories, up to 3 people. Personal: 250,000 memories + integrations. Team: no limits + integrations. Dollar prices **unverified** ([tryglen.com](https://tryglen.com)). |
+| **4. Durability Claims** | **Unverified**. |
+| **5. LLM/Embed on Write & Latency** | **Unverified**. Claims 21% faster merge and 29% fewer tokens on 100 replayed PRs ([tryglen.com](https://tryglen.com)). |
+| **6. MCP & Coding Agents** | Claude Code, Codex, Cursor, Pi and custom agents ([tryglen.com](https://tryglen.com)). |
+
+### 12. AlwaysOn Memory (`always-on.cloud`, added December 8, 2026)
+| Attribute | Findings |
+| :--- | :--- |
+| **1. Positioning** | Hosted project memory for AI coding tools and chat apps over MCP ([always-on.cloud](https://always-on.cloud)). |
+| **2. Architecture & License** | 1 SQLite Durable Object per workspace. Markdown pages, handoffs and inbox messages. Explicit writes, no background capture. Edits replace pages in place with no older versions. Keyword search with SQLite FTS5, no embeddings ([always-on.cloud/docs/concepts/how-it-works](https://always-on.cloud/docs/concepts/how-it-works)). License **unverified**. |
+| **3. Hosted Pricing (seen Dec 8, 2026)** | Free $0 (150 pages, 300 requests/day), Pro Solo $12/mo (2,500 pages), Team $39/mo (up to 5 seats, 10,000 pages). No overage fees; OAuth app count is gated by plan (1/5/15) ([always-on.cloud/docs/reference/plans-and-limits](https://always-on.cloud/docs/reference/plans-and-limits)). |
+| **4. Durability Claims** | **Unverified**. |
+| **5. LLM/Embed on Write & Latency** | No extraction step stated; writes are explicit. Latency **unverified**. |
+| **6. MCP & Coding Agents** | Hosted Streamable HTTP MCP with 17 tools. OAuth 2.1 PKCE for ChatGPT, Claude, Grok and other chat apps; bearer keys for 13 editors and CLIs ([always-on.cloud/docs/reference/mcp-protocol](https://always-on.cloud/docs/reference/mcp-protocol)). |
+
+### 13. bettermemory (`better-memory/bettermemory`, added December 8, 2026)
+| Attribute | Findings |
+| :--- | :--- |
+| **1. Positioning** | *"OpenClaw's and Hermes's memory for any agent. Runs inside your app."* Open-sourced by the Glen team on Dec 8, 2026 ([github.com/better-memory/bettermemory](https://github.com/better-memory/bettermemory)). |
+| **2. Architecture & License** | TypeScript library, no hosted service. Memory is `SOUL.md`, `USER.md`, `MEMORY.md`, daily notes and past sessions. Files by default; SQLite or Postgres in 1 line. **MIT** ([github.com/better-memory/bettermemory](https://github.com/better-memory/bettermemory)). |
+| **3. Hosted Pricing** | None, it is a library. |
+| **4. Durability Claims** | **Unverified**. |
+| **5. LLM/Embed on Write & Latency** | The agent edits memory files with tool calls. Search is BM25, with optional vectors through a user-supplied embed function ([github.com/better-memory/bettermemory](https://github.com/better-memory/bettermemory)). |
+| **6. MCP & Coding Agents** | Adapters for Vercel AI SDK, Claude Agent SDK, OpenAI Agents SDK, plus Claude Code, Codex and Pi plugins. No MCP server listed ([github.com/better-memory/bettermemory](https://github.com/better-memory/bettermemory)). |
+
 ---
 
 ## 4 Praised Dev-Tool / Database Sites (Non-Dark-Purple-Gradient)
