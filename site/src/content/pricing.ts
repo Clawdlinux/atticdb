@@ -1,4 +1,4 @@
-import { VPC_URL, waitlistUrl } from "@/lib/site";
+import { BOOKING_URL, TEAM_CHECKOUT_URL, waitlistUrl } from "@/lib/site";
 
 export type Plan = {
   name: string;
@@ -42,22 +42,26 @@ export const PLANS: Plan[] = [
     name: "Cloud Team",
     price: "$29",
     unit: "per seat per month",
-    status: "Planned",
+    status: "Available",
     includes: [
-      "Shared team memory.",
-      "Per-agent tokens and roles.",
-      "25 GB per seat, pooled.",
+      "Shared team memory, hosted by us.",
+      "Scoped tokens per agent.",
+      "25 GB per seat. Set up within 1 business day.",
     ],
-    cta: { label: "Join the cloud waitlist", href: waitlistUrl("team") },
+    cta: { label: "Start Team", href: TEAM_CHECKOUT_URL },
   },
   {
     id: "vpc",
-    name: "Your cloud",
-    price: "Talk to us",
-    unit: "",
-    status: "Planned",
-    includes: ["Runs in your VPC or air-gapped.", "SAML SSO.", "Support SLA"],
-    cta: { label: "Talk to us", href: VPC_URL },
+    name: "Self-hosted pilot",
+    price: "$500",
+    unit: "per month, 3-month pilot",
+    status: "Available",
+    includes: [
+      "Runs in your VPC or air-gapped.",
+      "Early access to the commercial edition as it ships: SSO, chat-app connectors, audit.",
+      "Direct support from the maintainers.",
+    ],
+    cta: { label: "Book a call", href: BOOKING_URL },
   },
 ];
 
@@ -68,7 +72,7 @@ export const PLAN_FEATURES: { feature: string; values: Record<Plan["id"], string
   },
   {
     feature: "Price",
-    values: { local: "$0 forever", pro: "$15 per month", team: "$29 per seat per month", vpc: "Talk to us" },
+    values: { local: "$0 forever", pro: "$15 per month", team: "$29 per seat per month", vpc: "$500 per month, 3-month pilot" },
   },
   {
     feature: "Where it runs",
@@ -80,7 +84,7 @@ export const PLAN_FEATURES: { feature: string; values: Record<Plan["id"], string
   },
   {
     feature: "MCP tools",
-    values: { local: "6 tools", pro: "Same API and MCP", team: "Same API and MCP", vpc: "Same API and MCP" },
+    values: { local: "9 tools", pro: "Same API and MCP", team: "Same API and MCP", vpc: "Same API and MCP" },
   },
   {
     feature: "Sync across machines",
@@ -100,26 +104,26 @@ export const PLAN_FEATURES: { feature: string; values: Record<Plan["id"], string
   },
   {
     feature: "SSO",
-    values: { local: "Not included", pro: "Not included", team: "Not included", vpc: "SAML SSO" },
+    values: { local: "Not included", pro: "Not included", team: "Not included", vpc: "Planned" },
   },
   {
     feature: "Per-agent tokens",
-    values: { local: "No", pro: "No", team: "Included", vpc: "Talk to us" },
+    values: { local: "Yes", pro: "No", team: "Included", vpc: "Included" },
   },
   {
     feature: "Roles",
-    values: { local: "No", pro: "No", team: "Included", vpc: "Talk to us" },
+    values: { local: "No", pro: "No", team: "Planned", vpc: "Planned" },
   },
   {
     feature: "GitHub and Google sign-in",
-    values: { local: "No", pro: "No", team: "Included", vpc: "Talk to us" },
+    values: { local: "No", pro: "No", team: "Planned", vpc: "Planned" },
   },
   {
     feature: "Audit log",
-    values: { local: "No", pro: "No", team: "Included", vpc: "Talk to us" },
+    values: { local: "No", pro: "No", team: "Planned", vpc: "Planned" },
   },
   {
-    feature: "Support SLA",
-    values: { local: "No", pro: "No", team: "No", vpc: "Included" },
+    feature: "Support",
+    values: { local: "GitHub issues", pro: "Email", team: "Email", vpc: "Direct from the maintainers" },
   },
 ];

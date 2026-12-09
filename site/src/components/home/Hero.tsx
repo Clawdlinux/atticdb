@@ -17,7 +17,7 @@ import CopyCommand from "@/components/CopyCommand";
 import { ackFor } from "@/content/bench";
 import { HEADLINE, HONEST, SUB, TRUST } from "@/content/hero";
 import { HOVER, PRESS, SPRING, SWAP, SWAP_RISE, TAP } from "@/lib/motion";
-import { WAITLIST_URL } from "@/lib/site";
+import { BOOKING_URL } from "@/lib/site";
 import AckChip, { formatAck } from "./AckChip";
 import HeroStage from "./HeroStage";
 import { PlugResult, PowerChip } from "./PlugDemo";
@@ -261,12 +261,12 @@ function HeroBody({ afterHonest }: HeroProps) {
             <InstallSwitch />
             <motion.a
               className={styles.waitlist}
-              href={WAITLIST_URL}
+              href={BOOKING_URL}
               whileHover={HOVER}
               whileTap={TAP}
               transition={PRESS}
             >
-              Join the cloud waitlist
+              Become a design partner
             </motion.a>
           </div>
         </div>

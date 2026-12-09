@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HEADLINE, HONEST, SUB, TRUST } from "@/content/hero";
-import { AGENT_PROMPT, INSTALL_CMD, WAITLIST_URL } from "@/lib/site";
+import { AGENT_PROMPT, BOOKING_URL, INSTALL_CMD } from "@/lib/site";
 import Hero from "./Hero";
 import { LAY_MS, RESTART_MS, runToCut, stillFrame, tapeParams } from "./tape-sim";
 
@@ -106,13 +106,13 @@ describe("Hero", () => {
     expect(container.querySelectorAll("[class*=highlight]")).toHaveLength(3);
   });
 
-  it("shows the install command, the copy button and the waitlist link", () => {
+  it("shows the install command, the copy button and the design partner link", () => {
     render(<Hero />);
     expect(screen.getByText(INSTALL_CMD).tagName).toBe("CODE");
     expect(screen.getByRole("button", { name: "Install AtticDB" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Join the cloud waitlist" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Become a design partner" })).toHaveAttribute(
       "href",
-      WAITLIST_URL,
+      BOOKING_URL,
     );
   });
 
