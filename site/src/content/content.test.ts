@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { SITE_URL, VPC_URL, waitlistUrl } from "@/lib/site";
+import { BOOKING_URL, SITE_URL, TEAM_CHECKOUT_URL, waitlistUrl } from "@/lib/site";
 import * as bench from "./bench";
 import * as pricing from "./pricing";
 import * as compare from "./compare";
@@ -76,11 +76,11 @@ describe("benchmark content", () => {
 
 describe("pricing content", () => {
   it("uses the planned prices, availability, and destination URLs", () => {
-    expect(PLANS.map((plan) => plan.price)).toEqual(["$0", "$15", "$29", "Talk to us"]);
-    expect(PLANS.map((plan) => plan.status)).toEqual(["Available", "Planned", "Planned", "Planned"]);
+    expect(PLANS.map((plan) => plan.price)).toEqual(["$0", "$15", "$29", "$500"]);
+    expect(PLANS.map((plan) => plan.status)).toEqual(["Available", "Planned", "Available", "Available"]);
     expect(PLANS.find((plan) => plan.id === "pro")?.cta.href).toBe(waitlistUrl("pro"));
-    expect(PLANS.find((plan) => plan.id === "team")?.cta.href).toBe(waitlistUrl("team"));
-    expect(PLANS.find((plan) => plan.id === "vpc")?.cta.href).toBe(VPC_URL);
+    expect(PLANS.find((plan) => plan.id === "team")?.cta.href).toBe(TEAM_CHECKOUT_URL);
+    expect(PLANS.find((plan) => plan.id === "vpc")?.cta.href).toBe(BOOKING_URL);
     expect(PLANS.find((plan) => plan.id === "local")?.cta).toEqual({ label: "Install AtticDB" });
   });
 
@@ -88,7 +88,7 @@ describe("pricing content", () => {
     expect(PLAN_FEATURES).toHaveLength(15);
     expect(PLAN_FEATURES[0]).toEqual({
       feature: "Status",
-      values: { local: "Available", pro: "Planned", team: "Planned", vpc: "Planned" },
+      values: { local: "Available", pro: "Planned", team: "Available", vpc: "Available" },
     });
     for (const row of PLAN_FEATURES) {
       expect(Object.keys(row.values).sort()).toEqual(["local", "pro", "team", "vpc"]);
@@ -100,7 +100,7 @@ describe("pricing content", () => {
 
   it("does not describe Team social sign-in as SSO", () => {
     expect(PLAN_FEATURES.find((row) => row.feature === "SSO")?.values.team).toBe("Not included");
-    expect(PLAN_FEATURES.find((row) => row.feature === "GitHub and Google sign-in")?.values.team).toBe("Included");
+    expect(PLAN_FEATURES.find((row) => row.feature === "GitHub and Google sign-in")?.values.team).toBe("Planned");
   });
 });
 
@@ -161,7 +161,7 @@ describe("FAQ content", () => {
       "The bytes of your turns, facts and fact history on disk. Forgotten records stop counting after compaction.",
       "That's the plan. Same API and MCP tools, so your agents won't notice. The import tool ships with cloud.",
       "Planned: $1 per extra GB per month. Nothing is deleted and writes never stop for billing.",
-      "When enough people ask. Join the waitlist from the buttons above and we'll email you when it opens.",
+      "Team is open now: we host your store and set it up within 1 business day. Pro for 1 person comes later. Join the waitlist for it.",
     ]);
   });
 

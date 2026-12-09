@@ -3,7 +3,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import PricingPage, { metadata } from "@/app/pricing/page";
 import { PRICING_FAQ } from "@/content/faq";
 import { PLAN_FEATURES, PLANS } from "@/content/pricing";
-import { INSTALL_CMD, VPC_URL, waitlistUrl } from "@/lib/site";
+import { BOOKING_URL, INSTALL_CMD, TEAM_CHECKOUT_URL, waitlistUrl } from "@/lib/site";
 
 beforeAll(() => {
   globalThis.IntersectionObserver ??= class {
@@ -34,7 +34,7 @@ describe("pricing page", () => {
     expect(h1s[0]).toHaveTextContent("Cloud when you want it.");
     expect(
       screen.getByText(
-        "Local stays free. Cloud pricing is planned, with storage as the meter and no per-memory or per-call fees.",
+        "Local stays free. Hosted Team and a self-hosted pilot are open now, with no per-memory or per-call fees.",
       ),
     ).toBeInTheDocument();
   });
@@ -56,30 +56,23 @@ describe("pricing page", () => {
     const planHeadings = within(plansRegion)
       .getAllByRole("heading", { level: 3 })
       .map((h) => h.textContent);
-    expect(planHeadings).toEqual(["Local", "Cloud Pro", "Cloud Team", "Your cloud"]);
+    expect(planHeadings).toEqual(["Local", "Cloud Pro", "Cloud Team", "Self-hosted pilot"]);
 
     const planned = within(plansRegion).getAllByText("Planned.");
-    expect(planned).toHaveLength(3);
-    expect(within(plansRegion).getByText("Available.")).toBeInTheDocument();
+    expect(planned).toHaveLength(1);
+    const available = within(plansRegion).getAllByText("Available.");
+    expect(available).toHaveLength(3);
     // Status reads inline, in one sentence with the terms.
     expect(planned[0].parentElement).toHaveTextContent("$15 per month. Planned.");
-    expect(within(plansRegion).getByText("Available.").parentElement).toHaveTextContent(
-      "$0 forever. Available.",
-    );
+    expect(available[0].parentElement).toHaveTextContent("$0 forever. Available.");
 
     expect(within(plansRegion).getByText(INSTALL_CMD).tagName).toBe("CODE");
     expect(within(plansRegion).getByRole("button", { name: /Install AtticDB/i })).toBeInTheDocument();
 
-    const waitlistLinks = within(plansRegion).getAllByRole("link", {
-      name: "Join the cloud waitlist",
-    });
-    expect(waitlistLinks.map((link) => link.getAttribute("href"))).toEqual([
-      waitlistUrl("pro"),
-      waitlistUrl("team"),
-    ]);
-
-    const vpcLink = within(plansRegion).getByRole("link", { name: "Talk to us" });
-    expect(vpcLink).toHaveAttribute("href", VPC_URL);
+    expect(within(plansRegion).getByRole("link", { name: "Join the cloud waitlist" }))
+      .toHaveAttribute("href", waitlistUrl("pro"));
+    expect(within(plansRegion).getByRole("link", { name: "Start Team" })).toHaveAttribute("href", TEAM_CHECKOUT_URL);
+    expect(within(plansRegion).getByRole("link", { name: "Book a call" })).toHaveAttribute("href", BOOKING_URL);
   });
 
   it("keeps cards to 3 includes and folds the fee note into the lead", () => {
@@ -90,7 +83,7 @@ describe("pricing page", () => {
     expect(container.querySelector("#notes-title")).toBeNull();
     expect(container.querySelector("h1")?.parentElement).toHaveTextContent("no per-memory or per-call fees");
     const table = screen.getByRole("region", { name: "Plan comparison" });
-    for (const detail of ["Per-agent tokens", "Roles", "GitHub and Google sign-in", "Audit log", "Support SLA"])
+    for (const detail of ["Per-agent tokens", "Roles", "GitHub and Google sign-in", "Audit log", "Support"])
       expect(within(table).getByRole("rowheader", {name: detail})).toBeInTheDocument();
   });
 
@@ -116,7 +109,7 @@ describe("pricing page", () => {
     expect(bodyRows).toHaveLength(PLAN_FEATURES.length);
     expect(within(bodyRows[0] as HTMLElement).getByRole("rowheader")).toHaveTextContent("Status");
     expect(within(bodyRows[0] as HTMLElement).getAllByRole("cell").map((cell) => cell.textContent))
-      .toEqual(["Available", "Planned", "Planned", "Planned"]);
+      .toEqual(["Available", "Planned", "Available", "Available"]);
     for (const row of PLAN_FEATURES) {
       for (const value of Object.values(row.values)) {
         expect(value).not.toBe("Not specified");

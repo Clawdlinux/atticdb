@@ -29,6 +29,11 @@ export function waitlistUrl(plan?: WaitlistPlan): string {
 
 export const WAITLIST_URL = waitlistUrl();
 export const VPC_URL = waitlistUrl("vpc");
+// Hosted Team checkout on Polar, the merchant of record.
+export const TEAM_CHECKOUT_URL = "https://buy.polar.sh/polar_cl_xUuHa6vih5Pv2CC7kyT4CBnEtzdL1lrj7M9EY4Z8Yg3";
+// A call with the maintainer, to scope a self-hosted pilot or a design partnership.
+export const BOOKING_URL =
+  "https://calendar.google.com/calendar/appointments/schedules/AcZssZ3uxWh531sNXRmjKBX8rrl2m-QJQKh-prNID2cQYxZhQVDqgHLgbZhXoPha3g1CNzcNhbtda6wN";
 
 // No trailing slash anywhere, the root included, so every canonical and sitemap <loc> agree.
 export function absoluteUrl(path: string): string {
