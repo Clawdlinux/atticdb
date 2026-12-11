@@ -19,6 +19,15 @@ def tokens(text: str) -> int:
     return max(1, len(text) // 4)
 
 
+def normalize(text: str) -> str:
+    """The form a key hashes under --normalize: canonical JSON when the text parses as
+    JSON, else every run of whitespace as 1 space. See README.md."""
+    try:
+        return json.dumps(json.loads(text), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    except (ValueError, RecursionError):
+        return " ".join(text.split())
+
+
 # Why a reference counts as a use. *_span means the referenced view holds the exact text
 # or lines the edit names. See README.md.
 REF_KINDS = ("edit_span", "edit", "line_span", "line", "run", "git", "path")
@@ -46,8 +55,10 @@ class View:
 class TraceBuilder:
     """Turns 1 trajectory's tool outputs and actions into accesses."""
 
-    def __init__(self, traj: str, salt: str = "ctxcache-v1", keep_text: bool = False):
+    def __init__(self, traj: str, salt: str = "ctxcache-v1", keep_text: bool = False, normalize: bool = False):
         self.traj, self.salt = traj, salt
+        # Keys hash normalize(body) instead of body. Sizes still come from the body shown.
+        self.norm = normalize
         # Labeling sheets need the text behind each reference. Off by default, so a
         # normal run never holds content past the access it hashes.
         self.keep_text = keep_text
@@ -68,6 +79,9 @@ class TraceBuilder:
             h.update(b"\0" + str(p).encode("utf-8", "surrogatepass"))
         return h.hexdigest()[:16]
 
+    def _body(self, body: str) -> str:
+        return normalize(body) if self.norm else body
+
     def _access(self, obj: str, kind: str, size: int, ref: bool, sub: str = "") -> None:
         first = obj not in self.size
         if first:
@@ -78,9 +92,9 @@ class TraceBuilder:
     def read_file(self, path: str, body: str, lines=None, text: str | None = None) -> str:
         """A tool output that shows `path` at its current version. `body` is the shown
         text without tool chrome, so the same lines shown twice are the same object.
-        The key and the size both come from `body`."""
+        The size comes from `body`, and so does the key, or from its normalized form."""
         v = self.version.setdefault(path, 0)
-        obj = self.key("file", path, v, body)
+        obj = self.key("file", path, v, self._body(body))
         self._access(obj, "file", tokens(body), ref=False)
         views = [w for w in self.views.get((path, v), []) if w.obj != obj]
         views.append(View(obj, lines, body if text is None else text, body if self.keep_text else ""))
@@ -88,7 +102,7 @@ class TraceBuilder:
         return obj
 
     def read_url(self, url: str, request: str, body: str) -> str:
-        obj = self.key("url", url, request, body)
+        obj = self.key("url", url, request, self._body(body))
         self._access(obj, "url", tokens(body), ref=False)
         self.urls[url] = obj
         if self.keep_text:
@@ -98,7 +112,7 @@ class TraceBuilder:
     def output(self, tool: str, request: str, body: str) -> str:
         """Any other tool output. The same request and text with no write in between
         is the same object, so an unchanged rerun counts as a re-read."""
-        obj = self.key("output", tool, request, body, self.world)
+        obj = self.key("output", tool, request, self._body(body), self.world)
         self._access(obj, "output", tokens(body), ref=False)
         return obj
 

@@ -1,7 +1,7 @@
 import pytest
 
 from research.ctxcache import copilot, openhands, swe_agent
-from research.ctxcache.trace import check, tokens
+from research.ctxcache.trace import TraceBuilder, check, tokens
 
 from .helpers import (copilot_call, copilot_session, oh_bash, oh_cat, oh_row, shape, swe_obs, swe_row,
                       swe_window)
@@ -276,3 +276,19 @@ def test_copilot_trace(tmp_path, name, events, expected, subs, info):
     # Keys and ids are hashes: no path, URL or session name leaves a run.
     for text in [traj, *(a.obj for a in acc)]:
         assert len(text) in (12, 16) and all(c in "0123456789abcdef" for c in text), text
+
+
+def test_normalize_matches_reformatted_output():
+    pretty, compact = '{\n  "b": 1,\n  "a": [1, 2]\n}', '{"a":[1,2],"b":1}'
+    spaced, tight = "FAILED  test_a\n\n2 failed", "FAILED test_a 2 failed"
+    for normalize, rereads in ((False, 0), (True, 3)):
+        b = TraceBuilder("t", normalize=normalize)
+        b.output("bash", "pytest --json", pretty)
+        b.output("bash", "pytest --json", compact)
+        b.output("bash", "pytest", spaced)
+        b.output("bash", "pytest", tight)
+        b.read_file(APP, "x = 1\n\ny = 2")
+        b.read_file(APP, "x = 1\ny = 2  ")
+        assert sum(a.sub == "reread" for a in b.accesses) == rereads, normalize
+        # A match keeps the size of the first body shown.
+        assert b.accesses[1].tokens == (tokens(pretty) if normalize else tokens(compact))

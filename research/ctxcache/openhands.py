@@ -53,8 +53,9 @@ def condensed(row: dict) -> bool:
     return users > 1 or orphans or short
 
 
-def trajectory(row: dict, traj: str, salt: str = "ctxcache-v1", keep_text: bool = False) -> tuple[list[Access], dict]:
-    b = TraceBuilder(traj, salt, keep_text)
+def trajectory(row: dict, traj: str, salt: str = "ctxcache-v1", keep_text: bool = False,
+               normalize: bool = False) -> tuple[list[Access], dict]:
+    b = TraceBuilder(traj, salt, keep_text, normalize)
     msgs = row["trajectory"]
     results = {m.get("tool_call_id"): m for m in msgs if m["role"] == "tool"}
     cwd: str | None = None

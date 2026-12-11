@@ -77,10 +77,14 @@ def parse(argv=None) -> argparse.Namespace:
     p.add_argument("--bootstrap", type=int, default=1000, help="cluster bootstrap resamples, 0 for none")
     p.add_argument("--sensitivity-budgets", type=budget_list, default="4k,8k",
                    help="budgets for the reference proxy check")
+    p.add_argument("--normalize", action="store_true",
+                   help="match outputs after canonical JSON or collapsed whitespace. Writes <dataset>-normalized.*")
     a = p.parse_args(argv)
     a.block = a.block or (hf.DATASETS[a.dataset].block if a.dataset in hf.DATASETS else 1)
     if a.dataset == "trace" and not a.input:
         p.error("--dataset trace needs --input")
+    if a.dataset == "trace" and a.normalize:
+        p.error("--normalize needs the raw text, and a trace file holds only hashed keys")
     if a.block > a.sample:
         p.error("--block must not exceed --sample")
     if a.bootstrap < 0:
@@ -117,13 +121,13 @@ def source(a: argparse.Namespace, skipped: Counter):
         block = {o: offsets[i - i % a.block] for i, o in enumerate(offsets)}  # offset -> its block's first row
         for offset, row in hf.sampled_rows(a.dataset, a.sample, a.seed, fetcher, counts, a.block):
             traj = f"{a.dataset}:{offset}"
-            acc, info = module.trajectory(row, traj)
+            acc, info = module.trajectory(row, traj, normalize=a.normalize)
             # The bootstrap resamples the units drawn: blocks of rows, or else instances.
             cluster = f"block:{block[offset]}" if a.block > 1 else (info.get("cluster") or traj)
             yield traj, cluster, acc, info
         skipped["truncated"] += counts["truncated"]
     elif a.dataset == "copilot":
-        for traj, cluster, acc, info in copilot.traces(a.copilot_root):
+        for traj, cluster, acc, info in copilot.traces(a.copilot_root, normalize=a.normalize):
             if acc is None:
                 skipped["fork"] += 1
                 continue
@@ -144,6 +148,8 @@ def describe(a: argparse.Namespace, s: dict) -> dict:
         cmd += f" --sensitivity-budgets {budget_text(a.sensitivity_budgets)}"
     if a.dataset == "trace":
         cmd += f" --input {os.path.basename(a.input)}"
+    if a.normalize:
+        cmd += " --normalize"
     meta = {"title": TITLES[a.dataset], "command": cmd, "source": [], "extra_rows": [], "scaffold": [], "notes": [],
             "measures": {}}
     if a.dataset in hf.DATASETS:
@@ -223,8 +229,9 @@ def run(a: argparse.Namespace) -> int:
     summary = report.summarize(recs, distances, skipped)
     rows = report.table(recs, sizes, a.bootstrap, a.seed)
     sens = report.sensitivity(recs, a.sensitivity_budgets, a.bootstrap, a.seed)
-    paths = report.write(a.out, a.dataset, rows, sens, summary, describe(a, summary))
-    print(f"{a.dataset}: {summary['trajectories']} trajectories, {summary['accesses']:,} accesses, "
+    name = f"{a.dataset}-normalized" if a.normalize else a.dataset
+    paths = report.write(a.out, name, rows, sens, summary, describe(a, summary))
+    print(f"{name}: {summary['trajectories']} trajectories, {summary['accesses']:,} accesses, "
           f"skipped {dict(skipped) or 0}, {time.time() - start:.0f} s")
     for path in paths:
         print(f"wrote {os.path.relpath(path)}")

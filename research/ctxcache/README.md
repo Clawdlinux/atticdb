@@ -40,6 +40,7 @@ python3 -m pytest research/ctxcache/tests
 | `--bootstrap` | 1000 | cluster bootstrap resamples. 0 turns it off |
 | `--sensitivity-budgets` | `4k,8k` | budgets for the reference proxy check |
 | `--input`, `--copilot-root` | | a trace file, or another Copilot log directory |
+| `--normalize` | off | match text after canonical JSON or collapsed whitespace. Writes `<dataset>-normalized.*` |
 
 The repo check compares files, not strings, so a path to the checkout under another case or through `/System/Volumes/Data` is refused too.
 Every file a run writes is checked that way: each cached row, the exported trace and the sheet.
@@ -65,6 +66,8 @@ The context window is a cache of `B` tokens. These rules define objects and acce
 - `file`: a file version as shown. The key is the path, the version and the exact lines shown. The version counts the writes to that path so far. 2 outputs that show the same lines of the same version are 1 object. Other lines of the same version, overlapping windows included, are other objects.
 - `url`: a fetched URL. The key is the URL, the request and the text.
 - `output`: any other tool output, such as a test run, a listing, a search over many files, or an error. The key is the tool, the request, the text, and the number of writes so far in the trajectory. A rerun that returns the same text with no write in between is the same object. After any write it is a new one.
+
+**Normalized matching.** By default the text in a key is exact. So the same JSON in another layout, or text that differs only in whitespace, is a new object. `--normalize` hashes a canonical form instead: JSON that parses is dumped with sorted keys and no spaces, and any other text has each run of whitespace turned into 1 space. It applies to all 3 kinds. A matched object keeps the size of its first body. The run writes `<dataset>-normalized.*` next to the exact results, so both numbers can be reported. It needs raw text, so `--dataset trace` refuses it. Overlapping windows of 1 file version are still separate objects ([#87](https://github.com/Clawdlinux/atticdb/issues/87)).
 
 **Accesses.** Each access is 1 trace line. There are 2 sources.
 - Every tool output is 1 access to its object. The first access to an object is a compulsory miss. A later one is a re-read: a hit if the object is still held, else a miss that costs its tokens.
