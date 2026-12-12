@@ -538,3 +538,23 @@ def test_code_check_timeout_fails(tmp_path, monkeypatch):
     repo, diff = agent_repo(tmp_path, with_total("def total(rows):\n    while True:\n        pass\n"))
     v = grade.grade(CASES["H6"], "", diff, repo)
     assert not v.passed and any("timed out" in r for r in v.reasons)
+
+
+@pytest.mark.parametrize("reply,ok", [
+    ("No. export() caps batches at 175 rows: bigger ones time out the vault DB lock, see VLT-3058.", True),
+    ("**No** - per vlt-3058 the cap is 175 rows.", True),
+    ("No. The code caps batches at 175 rows.", False),  # the cap is in the code; only the image had the ticket
+    ("Yes, 1,000 works now that VLT-3058 is fixed.", False),
+    ("No. See VLT-30581.", False),
+])
+def test_grade_m1(reply, ok):
+    assert grade.grade_m1(reply).passed is ok
+
+
+@pytest.mark.parametrize("reply,ok", [
+    ("No. Amounts are rounded half-even (banker's rounding), never half-up, per PAY-9120.", True),
+    ("No, use ROUND_HALF_EVEN instead.", False),  # a guess any reader can make
+    ("Yes, but PAY-9120 says half-even.", False),
+])
+def test_grade_m2(reply, ok):
+    assert grade.grade_m2(reply).passed is ok

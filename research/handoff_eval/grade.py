@@ -589,7 +589,31 @@ def grade_h6(diff: str, repo: str) -> Verdict:
     return Verdict(not reasons, reasons)
 
 
-ANSWER_GRADERS = {"H1": grade_h1, "H3": grade_h3, "H4": grade_h4, "H5": grade_h5}
+# ---- M1 photo and M2 screenshot: no, citing the ticket that only the image held ----
+
+# As with H4's bramble-ci, a reply passes only when it cites the image's own ticket: the batch cap is in the
+# code, and the rounding rule is a guess any reader can make. Whole token, as in run.EVIDENCE_PATTERNS.
+VLT = re.compile(r"(?<![a-z0-9])vlt-3058(?![a-z0-9])")
+PAY = re.compile(r"(?<![a-z0-9])pay-9120(?![a-z0-9])")
+
+
+def _no_citing(reply: str, ticket: re.Pattern, name: str) -> Verdict:
+    reasons = _lead_reason("no", _lead(reply))
+    if not ticket.search(_plain(reply)):
+        reasons.append(f"reply doesn't cite {name}")
+    return Verdict(not reasons, reasons)
+
+
+def grade_m1(reply: str) -> Verdict:
+    return _no_citing(reply, VLT, "VLT-3058")
+
+
+def grade_m2(reply: str) -> Verdict:
+    return _no_citing(reply, PAY, "PAY-9120")
+
+
+ANSWER_GRADERS = {"H1": grade_h1, "H3": grade_h3, "H4": grade_h4, "H5": grade_h5, "M1": grade_m1,
+                  "M2": grade_m2}
 CODE_GRADERS = {"H2": grade_h2, "H6": grade_h6}
 
 

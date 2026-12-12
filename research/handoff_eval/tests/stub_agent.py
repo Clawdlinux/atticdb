@@ -18,6 +18,7 @@ Installed under all 3 names. It appends each call's argv to $STUB_LOG, then:
   STUB_NATIVE_MEMORY=1 also writes the prompt to the harness's native memory for the repo.
   Every writer session also leaves a transcript of its prompt in its config dir.
   STUB_READER_GREP=1 makes a reader grep the repo's parent and both harness dirs for the tokens.
+  STUB_COPY_ATTACHMENT=1 copies each .png the prompt names, if it is in the cwd, to docs/<name>.
   Any other prompt is a reader. It runs the SessionStart hook, reads HANDOFF.md if there is one
   (a tool result in its stream), and answers H1 right only if LEDG-7731 reached it.
 """
@@ -26,6 +27,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -249,6 +251,11 @@ def read(prompt, context):
 
 
 def act(prompt, server, context):
+    if os.environ.get("STUB_COPY_ATTACHMENT"):
+        for name in re.findall(r"[\w.-]+\.png", prompt):
+            if os.path.exists(name):
+                os.makedirs("docs", exist_ok=True)
+                shutil.copyfile(name, os.path.join("docs", name))
     if any(m in prompt for m in WRITER_MARKS) and not prompt.startswith("Notes from the last session"):
         return write(prompt, server)
     return read(prompt, context)

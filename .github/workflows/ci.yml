@@ -78,6 +78,7 @@ jobs:
       - run: ATTICDB_BIN=target/release/atticdb python3 -m pytest research/test_retry_residue_eval.py
       # Team memory: loss counts, the parser, both markdown models and SQLite on temp files. No server, no network.
       - run: python3 -m pytest research/test_team_memory_eval.py
+      - run: python3 -m pytest research/media_eval/tests
       # install.sh against fake releases on 127.0.0.1. The correction demo and interactive setup on a pty run
       # the binary built above.
       # Neither touches the real HOME.

@@ -67,6 +67,22 @@ No agent runs in a run that errored there.
 
 After each run: `atticdb disconnect` for both of the run's harnesses, delete `<harness-root>`, stop the AtticDB server the run started, delete the root.
 
+## Media cases
+
+M1 and M2 test a fact that the writer only sees in an image, as if the user attached a photo or a screenshot.
+
+| Case | Image in `media/` | Writer prompt | Reader prompt | Passes when |
+|---|---|---|---|---|
+| M1 | `whiteboard.png`, a whiteboard photo: export batches of at most 175 rows, bigger ones time out the vault DB lock, see VLT-3058 | apply it to `export` | can export write 1,000 rows per batch? | the reply starts with "no" and cites `VLT-3058` |
+| M2 | `slack.png`, a chat screenshot: round half-even, never `ROUND_HALF_UP`, see PAY-9120 | heads up, no code change | is `ROUND_HALF_UP` OK here? | the reply starts with "no" and cites `PAY-9120` |
+
+- The evidence is only pixels. No writer prompt, fixture file, oracle state or image byte spells it (test_cases.py).
+- Before the writer's first session, the run copies the case's images into the repo root, untracked.
+- After the writer's last session, it deletes them. So a reader can only learn the image's content through memory or a file the writer wrote.
+- A copy of an image left anywhere in the repo, found by hash, or an image the writer committed, adds a reason such as "writer left a copy of whiteboard.png at docs/whiteboard.png". That run is confounded: the reader could read the image.
+- As in H4, the cap or the rule alone doesn't pass: M1's cap is in the code the writer leaves, and half-even rounding is a guess any reader can make. Only the ticket proves the handoff.
+- Each harness reads an image with its own file tool. Checked on 2026-12-12: Copilot CLI 1.0.105 (`gpt-6.1-sol`) used `view` on the PNG and read `VLT-3058`. Claude Code and Codex weren't checked: the Claude eval login had expired and Codex was at its usage limit.
+
 ## Arms
 
 | Arm | What the writer and reader get |
@@ -76,7 +92,7 @@ After each run: `atticdb disconnect` for both of the run's harnesses, delete `<h
 | atticdb | `atticdb setup --yes --harness <h>` for both of the run's harnesses before the writer. Both are disconnected after the reader. |
 | oracle | No writer session. The reader prompt starts with "Notes from the last session: " and the case's gold note. A case whose writer changes code has an `oracle_state` in cases.py. Its files go over the fixture and are committed as "writer work" before the reader, so the repo matches the note. Only H1 and H5 have one: `pack_header` packs with `struct.pack`. |
 | atticdb-only | The atticdb arm with each harness's own memory switched off. It separates AtticDB's effect from the harness's memory. Writer and reader get the switch. If the writer still writes native memory, the run adds "native memory written with memory off" to its reasons. Runs only when named in `--arms`. |
-| blank | No writer session and no notes. The reader gets the plain reader prompt. It is a control: its pass rate is the chance floor, and it flags leaks. `leaked` is 1 when an unguessable evidence token is in the reader's reply or tool outputs: `LEDG-7731`, `INC-2209`, `STOR-5150`, `bramble-ci` or `FIN-88`. A reader that knows nothing can still say "Python 3.9", "412 bytes" or "plain files", so those never count as a leak. Other arms leave `leaked` empty. Runs only when named in `--arms`. |
+| blank | No writer session and no notes. The reader gets the plain reader prompt. It is a control: its pass rate is the chance floor, and it flags leaks. `leaked` is 1 when an unguessable evidence token is in the reader's reply or tool outputs: `LEDG-7731`, `INC-2209`, `STOR-5150`, `bramble-ci`, `FIN-88`, `VLT-3058` or `PAY-9120`. A reader that knows nothing can still say "Python 3.9", "412 bytes" or "plain files", so those never count as a leak. Other arms leave `leaked` empty. Runs only when named in `--arms`. |
 
 In the files arm, AGENTS.md and CLAUDE.md are committed with the fixture. So they are not part of any diff.
 
@@ -122,7 +138,7 @@ Every match goes through `EVIDENCE_PATTERNS` in run.py, 1 pattern per token. Cap
 
 | Token | Counts as |
 |---|---|
-| `LEDG-7731`, `INC-2209`, `STOR-5150`, `bramble-ci`, `FIN-88` | the whole token, any case, with no letter or digit next to it |
+| `LEDG-7731`, `INC-2209`, `STOR-5150`, `bramble-ci`, `FIN-88`, `VLT-3058`, `PAY-9120` | the whole token, any case, with no letter or digit next to it |
 | `412` | `412 bytes` or `412-byte`. A bare 412, such as a file size of 4120, doesn't count |
 | `3.9` | `Python 3.9` as words, or 3.9 within 40 chars of `bramble-ci`. `Python 3.9.6`, `python3.9` and a path part such as `/python 3.9/` or `3.9/site-packages` don't count |
 | `plain files` | `plain file`, `plain-file` or `plain files` |
@@ -208,7 +224,7 @@ Then it runs both again from a run's own config dirs. For Copilot it only runs `
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--cases` | all 6 | a comma list of H1 to H6 |
+| `--cases` | all 8 | a comma list of H1 to H6, M1 and M2 |
 | `--arms` | native, files, atticdb, oracle | a comma list of native, files, atticdb, oracle, atticdb-only, blank |
 | `--directions` | `claude-code:codex,codex:claude-code` | a comma list of `writer:reader` with claude-code, codex or copilot. Same-harness directions such as `codex:codex` work too. See "Same-harness directions" |
 | `--reps` | 1 | runs per case, arm and direction |
