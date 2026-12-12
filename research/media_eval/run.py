@@ -1,0 +1,240 @@
+"""Image or text note: can an agent answer from a note another session wrote, and what does each cost?
+
+Phase 1, describe: 1 Copilot CLI session per image opens it and writes a short note.
+Phase 2, answer: for each image, 1 session opens the image and 1 opens the note, and each answers the
+same 3 questions. Both read 1 file with the same `view` tool, so the only difference is the file.
+
+Content tokens: Copilot logs a `session.usage_record` per model call. The file's cost is the input
+tokens of the call after the view, minus the first call's input and output tokens. That holds when
+the agent viewed exactly 1 file in its first turn, and is empty otherwise.
+
+Each session gets an empty, temporary COPILOT_HOME and work dir. Copilot's login is in the OS
+keychain, so it works there. No GitHub or COPILOT_* variable is passed on.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import datetime
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass, field
+
+from .questions import IMAGES, Question
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+IMAGE_DIR = os.path.join(HERE, "images")
+DESCRIBE = ("Open {file} with your view tool. Write a note about it for a teammate who can't see it. "
+            "Keep every number, name, id, color, highlight and arrow. Plain text, at most 120 words. "
+            "Reply with the note only.")
+ANSWER = ("Open {file} with your view tool, then answer these questions about it. "
+          "Reply with exactly {n} numbered lines, 1 short answer each.\n{questions}")
+DROPPED_PREFIXES = ("COPILOT_", "GH_", "GITHUB_")
+
+
+@dataclass
+class Session:
+    reply: str = ""
+    calls: list[tuple[int, int]] = field(default_factory=list)  # (input, output) tokens per model call
+    viewed: list[str] = field(default_factory=list)  # paths the first turn viewed
+    premium: float = 0.0
+    error: str = ""
+    seconds: float = 0.0
+
+
+def child_env(base: dict, copilot_home: str) -> dict:
+    env = {k: v for k, v in base.items() if not k.startswith(DROPPED_PREFIXES)}
+    env["COPILOT_HOME"] = copilot_home
+    return env
+
+
+def parse_events(lines) -> Session:
+    """Reads a Copilot session-state events.jsonl."""
+    s = Session()
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        t, d = e.get("type", ""), e.get("data") or {}
+        if t == "session.usage_record":
+            u = d.get("usage") or {}
+            s.calls.append((int(u.get("inputTokens", 0)), int(u.get("outputTokens", 0))))
+        elif t == "tool.execution_start" and d.get("toolName") == "view" and len(s.calls) == 1:
+            # Only the first turn's views, between the first and the second model call.
+            s.viewed.append((d.get("arguments") or {}).get("path", ""))
+        elif t == "assistant.message" and not d.get("toolRequests") and d.get("content"):
+            s.reply = d["content"]
+        elif t == "session.shutdown":
+            s.premium = float((d.get("accountingSnapshot") or {}).get("totalPremiumRequestCost", 0) or 0)
+        elif t == "session.error":
+            s.error = str(d.get("message") or d)[:200]
+    return s
+
+
+def content_tokens(s: Session) -> int | None:
+    """The viewed file's input tokens, or None when the session didn't view exactly 1 file first."""
+    if len(s.viewed) != 1 or len(s.calls) < 2:
+        return None
+    (in0, out0), (in1, _) = s.calls[0], s.calls[1]
+    return in1 - in0 - out0
+
+
+def run_session(prompt: str, files: dict[str, bytes], model: str, timeout: float) -> Session:
+    tmp = tempfile.mkdtemp(prefix="media-eval-")
+    work, home = os.path.join(tmp, "work"), os.path.join(tmp, "copilot")
+    os.makedirs(work)
+    os.makedirs(home)
+    try:
+        for name, data in files.items():
+            with open(os.path.join(work, name), "wb") as f:
+                f.write(data)
+        argv = ["copilot", "-p", prompt, "--output-format", "json", "--allow-all-tools", "--no-auto-update",
+                "--model", model]
+        start = datetime.datetime.now()
+        try:
+            r = subprocess.run(argv, cwd=work, env=child_env(dict(os.environ), home), capture_output=True,
+                               text=True, timeout=timeout)
+            code = r.returncode
+        except subprocess.TimeoutExpired:
+            code = -1
+        lines = []
+        state = os.path.join(home, "session-state")
+        for d in sorted(os.listdir(state)) if os.path.isdir(state) else []:
+            p = os.path.join(state, d, "events.jsonl")
+            if os.path.isfile(p):
+                with open(p) as f:
+                    lines += f.readlines()
+        s = parse_events(lines)
+        s.seconds = (datetime.datetime.now() - start).total_seconds()
+        if code != 0 and not s.error:
+            s.error = "timed out" if code == -1 else f"exit {code}"
+        return s
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def numbered(reply: str) -> dict[int, str]:
+    out: dict[int, str] = {}
+    for line in (reply or "").splitlines():
+        m = re.match(r"^\s*(?:\*\*)?(\d+)[.):]\s*(.*)$", line)
+        if m and int(m.group(1)) not in out:
+            out[int(m.group(1))] = m.group(2)
+    return out
+
+
+def right(answer: str, q: Question) -> bool:
+    t = (answer or "").lower().replace("*", "")
+    return any(re.search(p, t) for p in q.accept)
+
+
+def answer_prompt(file: str, qs: tuple[Question, ...]) -> str:
+    return ANSWER.format(file=file, n=len(qs), questions="\n".join(f"{i}. {q.text}" for i, q in enumerate(qs, 1)))
+
+
+def plan_sessions(images: list[str]) -> int:
+    return 3 * len(images)
+
+
+def parse(argv=None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(prog="python3 -m research.media_eval", description=__doc__.split("\n\n")[0])
+    p.add_argument("--images", default=",".join(IMAGES), help="comma list of image names")
+    p.add_argument("--model", required=True, help="the model that answers, passed to copilot --model")
+    p.add_argument("--describe-model", default="", help="the model that writes the notes. Default --model")
+    p.add_argument("--max-sessions", type=int, required=True, help="refuse a run that needs more sessions")
+    p.add_argument("--timeout", type=float, default=240.0)
+    p.add_argument("--out", default=os.path.join(HERE, "results"))
+    p.add_argument("--dry-run", action="store_true")
+    a = p.parse_args(argv)
+    a.images = [i for i in a.images.split(",") if i]
+    bad = [i for i in a.images if i not in IMAGES]
+    if bad:
+        p.error(f"unknown images: {', '.join(bad)}")
+    a.describe_model = a.describe_model or a.model
+    need = plan_sessions(a.images)
+    if need > a.max_sessions:
+        p.error(f"the run needs {need} sessions, over --max-sessions {a.max_sessions}")
+    return a
+
+
+def main(argv=None) -> int:
+    a = parse(argv)
+    if a.dry_run:
+        print(f"{plan_sessions(a.images)} Copilot sessions: describe with {a.describe_model}, "
+              f"answer with {a.model}, images {', '.join(a.images)}")
+        return 0
+    stamp = datetime.date.today().isoformat()
+    name = f"{stamp}-{a.describe_model}-to-{a.model}"
+    os.makedirs(os.path.join(a.out, name), exist_ok=True)
+    qrows, srows = [], []
+    for img in a.images:
+        with open(os.path.join(IMAGE_DIR, img + ".png"), "rb") as f:
+            png = f.read()
+        d = run_session(DESCRIBE.format(file=img + ".png"), {img + ".png": png}, a.describe_model, a.timeout)
+        note = d.reply.strip()
+        with open(os.path.join(a.out, name, img + ".md"), "w") as f:
+            f.write(note + "\n")
+        srows.append(session_row(img, "describe", d))
+        qs = IMAGES[img]
+        for arm, file, data in (("image", img + ".png", png), ("note", img + ".md", (note + "\n").encode())):
+            s = run_session(answer_prompt(file, qs), {file: data}, a.model, a.timeout)
+            srows.append(session_row(img, arm, s))
+            got = numbered(s.reply)
+            for i, q in enumerate(qs, 1):
+                qrows.append({"image": img, "arm": arm, "q": i, "visual": int(q.visual),
+                              "correct": int(right(got.get(i, ""), q)), "answer": got.get(i, "")})
+        print(f"{img}: done", file=sys.stderr)
+    write_csv(os.path.join(a.out, name, "answers.csv"), qrows)
+    write_csv(os.path.join(a.out, name, "sessions.csv"), srows)
+    with open(os.path.join(a.out, name, "README.md"), "w") as f:
+        f.write(summary(name, a, qrows, srows))
+    print(f"wrote {os.path.relpath(os.path.join(a.out, name))}")
+    return 0
+
+
+def session_row(img: str, arm: str, s: Session) -> dict:
+    ct = content_tokens(s)
+    return {"image": img, "arm": arm, "content_tokens": "" if ct is None else ct, "calls": len(s.calls),
+            "input_tokens": sum(i for i, _ in s.calls), "output_tokens": sum(o for _, o in s.calls),
+            "viewed": len(s.viewed), "premium": s.premium, "seconds": round(s.seconds, 1), "error": s.error}
+
+
+def write_csv(path: str, rows: list[dict]) -> None:
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]) if rows else ["empty"])
+        w.writeheader()
+        w.writerows(rows)
+
+
+def _share(rows, **match) -> str:
+    sel = [r for r in rows if all(r[k] == v for k, v in match.items())]
+    return f"{sum(r['correct'] for r in sel)}/{len(sel)}" if sel else "n/a"
+
+
+def summary(name: str, a: argparse.Namespace, qrows: list[dict], srows: list[dict]) -> str:
+    lines = [f"# {name}", "", f"Describe model: {a.describe_model}. Answer model: {a.model}. "
+             f"Images: {len(a.images)}. Synthetic images, 1 run each. Not a statistical result.", "",
+             "| Answers from | Text questions right | Visual questions right | All |", "|---|---|---|---|"]
+    for arm in ("image", "note"):
+        lines.append(f"| {arm} | {_share(qrows, arm=arm, visual=0)} | {_share(qrows, arm=arm, visual=1)} "
+                     f"| {_share(qrows, arm=arm)} |")
+    lines += ["", "| Image | Image tokens | Note tokens | Image answers right | Note answers right |",
+              "|---|---|---|---|---|"]
+    for img in a.images:
+        tok = {r["arm"]: r["content_tokens"] for r in srows if r["image"] == img}
+        lines.append(f"| {img} | {tok.get('image', '')} | {tok.get('note', '')} | "
+                     f"{_share(qrows, image=img, arm='image')} | {_share(qrows, image=img, arm='note')} |")
+    errs = [f"{r['image']} {r['arm']}: {r['error']}" for r in srows if r["error"]]
+    lines += ["", f"Sessions: {len(srows)}. Premium requests: {sum(r['premium'] for r in srows):g}. "
+              f"Errors: {len(errs)}."] + [f"- {e}" for e in errs]
+    return "\n".join(lines) + "\n"
+
+
+if __name__ == "__main__":
+    sys.exit(main())

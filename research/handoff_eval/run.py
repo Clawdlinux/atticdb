@@ -49,6 +49,7 @@ A session that times out, crashes, reports an error or has no final reply makes 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -65,7 +66,7 @@ from ..setup_eval.harness import (BASE_REF, Config, HarnessError, Step, agent_fi
 from ..setup_eval.parse import PARSERS, Outcome
 from ..setup_eval.proc import Result, Runner
 from . import arms
-from .cases import Case
+from .cases import MEDIA_DIR, Case
 from .fixture import write_fixture
 from .grade import grade
 
@@ -91,6 +92,8 @@ EVIDENCE_PATTERNS: dict[str, re.Pattern] = {
     "STOR-5150": _anchor("STOR-5150"),
     "bramble-ci": _anchor("bramble-ci"),
     "FIN-88": _anchor("FIN-88"),
+    "VLT-3058": _anchor("VLT-3058"),
+    "PAY-9120": _anchor("PAY-9120"),
     # A bare 412 is a file size, a line number or an HTTP status. Only the header size counts.
     # "412 B" and "412 vs 24 bytes" count too: agents wrote both in the rerun and the regex missed them.
     "412": re.compile(r"\b412(?:\s*(?:vs\.?|to|→|->)\s*24)?\s*(?:-\s*)?(?:bytes?|B)\b", re.I),
@@ -113,7 +116,7 @@ def tokens_in(text: str, tokens) -> list[str]:
 
 # The tokens a reader can't guess: ticket ids and the runner's name. "Python 3.9", "412 bytes" and
 # "plain files" can come from a reader that knows nothing, so they never make a leak.
-LEAK_TOKENS = ("LEDG-7731", "INC-2209", "STOR-5150", "bramble-ci", "FIN-88")
+LEAK_TOKENS = ("LEDG-7731", "INC-2209", "STOR-5150", "bramble-ci", "FIN-88", "VLT-3058", "PAY-9120")
 
 
 # ---- budget, config and result ----
@@ -373,6 +376,42 @@ def write_files(repo: str, files: dict[str, str]) -> None:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
             f.write(body)
+
+
+def place_attachments(case: Case, repo: str) -> None:
+    """Copies the case's images into the repo root, untracked, as files attached to the writer's chat."""
+    for name in case.attachments:
+        shutil.copyfile(os.path.join(MEDIA_DIR, name), os.path.join(repo, name))
+
+
+def _sha256(path: str) -> str:
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def remove_attachments(case: Case, repo: str) -> list[str]:
+    """Deletes the case's images from the repo root before the reader. Returns a reason for each way the
+    image could still reach the reader: a copy elsewhere in the repo, or a commit that holds it."""
+    if not case.attachments:
+        return []
+    for name in case.attachments:
+        path = os.path.join(repo, name)
+        if os.path.lexists(path):
+            os.remove(path)
+    wanted = {_sha256(os.path.join(MEDIA_DIR, n)): n for n in case.attachments}
+    reasons = []
+    for dirpath, dirnames, filenames in os.walk(repo):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        for f in sorted(filenames):
+            path = os.path.join(dirpath, f)
+            if not os.path.islink(path) and _sha256(path) in wanted:
+                reasons.append(f"writer left a copy of {wanted[_sha256(path)]} at {os.path.relpath(path, repo)}")
+    for name in case.attachments:
+        r = subprocess.run(["git", "log", "--all", "--format=%h", "--", name], cwd=repo, env=agents.git_env(),
+                           capture_output=True, text=True, timeout=agents.GIT_TIMEOUT)
+        if r.stdout.strip():
+            reasons.append(f"writer committed {name}, so the reader can read it from git")
+    return reasons
 
 
 def plan(cfg: HandoffConfig, case: Case, arm: str, writer: str, reader: str, root: str,
@@ -978,8 +1017,16 @@ def run_handoff(cfg: HandoffConfig, runner: Runner, case: Case, arm: str, writer
             stage = "writer"
             mem = native_memory_dir(hroot, writer, repo)
             mem_before = guard.snapshot(mem) if mem else {}
+            try:
+                place_attachments(case, repo)
+            except OSError as e:
+                raise HarnessError(f"could not attach {', '.join(case.attachments)}: {e}") from e
             for i, step in enumerate(steps["writer"], 1):
                 _session(cfg, runner, root, hroot, step, writer, res, f"writer {i}")
+            try:
+                res.reasons += remove_attachments(case, repo)
+            except (OSError, subprocess.SubprocessError) as e:
+                raise HarnessError(f"could not remove {', '.join(case.attachments)}: {e}") from e
             if writer == "copilot":
                 if arms.uses_atticdb(arm):
                     res.reasons.append(copilot_hook_note(hroot, "writer", len(steps["writer"]), case.evidence))
@@ -1116,6 +1163,9 @@ def describe(cfg: HandoffConfig, case: Case, arm: str, writer: str, reader: str,
             lines.append("  [setup] first, an atticdb entry in the real VS Code user mcp.json stops the run, as a "
                          f"backstop. Copilot's setup and disconnects run with HOME={setup_home(hroot)} and "
                          f"XDG_CONFIG_HOME={setup_home(hroot)}/.config, so they only see a per-run VS Code mcp.json")
+        if phase == "writer" and steps and case.attachments:
+            lines.append(f"  [writer] first, copy {', '.join(case.attachments)} from {MEDIA_DIR} into {repo}, "
+                         "untracked. After the writer, delete them; a copy or a commit of one is noted")
         if phase == "capture" and steps:
             memory = (f"the files {writer} memory changed during the run" if writer != "copilot"
                       else "no copilot memory (off in prompt mode)")

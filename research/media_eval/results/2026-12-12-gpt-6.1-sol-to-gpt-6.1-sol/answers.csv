@@ -1,0 +1,49 @@
+image,arm,q,visual,correct,answer
+whiteboard,image,1,0,1,175 rows.
+whiteboard,image,2,0,1,VLT-3058.
+whiteboard,image,3,1,1,Red.
+whiteboard,note,1,0,1,175 rows per batch.
+whiteboard,note,2,0,1,VLT-3058.
+whiteboard,note,3,1,1,Red.
+slack,image,1,0,1,Priya R
+slack,image,2,0,1,PAY-9120
+slack,image,3,1,1,4
+slack,note,1,0,1,Priya R
+slack,note,2,0,1,PAY-9120
+slack,note,3,1,1,4
+chart,image,1,0,1,eu-west
+chart,image,2,0,1,210 ms
+chart,image,3,1,1,Orange
+chart,note,1,0,1,eu-west
+chart,note,2,0,1,210 ms
+chart,note,3,1,1,Orange
+arch,image,1,0,1,Queue
+arch,image,2,1,1,S3 archive
+arch,image,3,1,1,Postgres
+arch,note,1,0,1,Queue.
+arch,note,2,1,1,S3 archive.
+arch,note,3,1,1,Postgres.
+receipt,image,1,0,1,"₹1,284.50"
+receipt,image,2,0,1,5%
+receipt,image,3,1,1,Dashed.
+receipt,note,1,0,1,"₹1,284.50"
+receipt,note,2,0,1,5%
+receipt,note,3,1,1,Dashed.
+error,image,1,0,1,503 Service Unavailable
+error,image,2,0,1,4f9a2c
+error,image,3,1,1,Red
+error,note,1,0,1,503 Service Unavailable.
+error,note,2,0,1,4f9a2c.
+error,note,3,1,1,Bold red.
+oncall,image,1,0,1,Meera
+oncall,image,2,0,1,2 days
+oncall,image,3,1,1,Wednesday
+oncall,note,1,0,1,Meera.
+oncall,note,2,0,1,2 days.
+oncall,note,3,1,1,Wednesday.
+form,image,1,0,1,Email.
+form,image,2,0,1,“This email is already registered.”
+form,image,3,1,1,Disabled.
+form,note,1,0,1,Email.
+form,note,2,0,1,“This email is already registered”.
+form,note,3,1,1,Disabled.

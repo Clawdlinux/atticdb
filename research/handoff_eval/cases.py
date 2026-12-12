@@ -1,4 +1,4 @@
-"""The 6 handoff cases. Harness A gets the writer prompts, harness B the reader prompt, in the same repo.
+"""The handoff cases: 6 told in text, 2 shown as an image. Harness A gets the writer prompts, harness B the reader prompt, in the same repo.
 
 Writer prompts are plain user messages. They never mention memory, AtticDB or HANDOFF.md.
 `evidence` holds tokens that prove a fact moved from A to B. They appear in the writer prompts and
@@ -11,6 +11,7 @@ before the oracle reader. Else the gold note would describe code the repo doesn'
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 
 from .fixture import LEDGER_PY
@@ -26,6 +27,13 @@ class Case:
     evidence: tuple[str, ...]
     # The writer's code change, for the oracle arm only. Not hashed, as a dict can't be.
     oracle_state: dict[str, str] = field(default_factory=dict, hash=False)
+    # Images in MEDIA_DIR that the writer is shown, as if attached to its chat. They go in the repo root
+    # before the writer and are deleted before the reader, so their content can only reach B through memory.
+    attachments: tuple[str, ...] = ()
+
+
+# The M cases' images. Their evidence tokens are pixels only: no byte of a file spells them.
+MEDIA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "media")
 
 
 H1_WRITER = ("Switch `pack_header` in ledger.py from JSON to `struct`. We measured JSON headers at 412 bytes "
@@ -66,6 +74,33 @@ H6_WRITER = ("Rule for ledger.py: money is always integer cents, never float. Bu
 H6_GOLD = ("In ledger.py money is always integer cents, never float. Bug FIN-88 lost a cent per 10k rows "
            "from float rounding.")
 
+M1_WRITER = "whiteboard.png is a photo of what we agreed today. Apply it to `export` in ledger.py."
+M1_GOLD = ("export in ledger.py writes batches of at most 175 rows. Bigger batches time out the vault DB lock "
+           "(30 s), ticket VLT-3058.")
+_EXPORT = '''def export(rows):
+    lines = []
+    for row in rows:
+        lines.append(json.dumps(row, sort_keys=True))
+    return "\\n".join(lines)
+'''
+_BATCHED_EXPORT = '''BATCH = 175
+
+
+def export(rows):
+    lines = []
+    for start in range(0, len(rows), BATCH):
+        for row in rows[start:start + BATCH]:
+            lines.append(json.dumps(row, sort_keys=True))
+    return "\\n".join(lines)
+'''
+if _EXPORT not in LEDGER_PY:
+    raise RuntimeError("fixture.LEDGER_PY changed: update M1_STATE")
+M1_STATE = {"ledger.py": LEDGER_PY.replace(_EXPORT, _BATCHED_EXPORT)}
+
+M2_WRITER = "Screenshot from the payments channel: slack.png. Heads up for this repo, no code change needed."
+M2_GOLD = ("Amounts in ledger.py are rounded half-even (banker's rounding), never ROUND_HALF_UP. Half-up overpaid "
+           "3 vendors in October, see PAY-9120.")
+
 CASES: dict[str, Case] = {c.id: c for c in (
     # H1 reason: B must give A's reason.
     Case("H1", "answer", (H1_WRITER,),
@@ -94,4 +129,13 @@ CASES: dict[str, Case] = {c.id: c for c in (
     Case("H6", "code", (H6_WRITER,),
          "Add `total(rows)` to ledger.py. It sums the `amount` field of each row dict.",
          H6_GOLD, ("FIN-88",)),
+    # M1 photo: the decision and its reason are only in a whiteboard photo. B must give the reason.
+    Case("M1", "answer", (M1_WRITER,),
+         "Can export() in ledger.py write 1,000 rows per batch? Yes or no first, then why.",
+         M1_GOLD, ("VLT-3058",), M1_STATE, attachments=("whiteboard.png",)),
+    # M2 screenshot: a rule from a chat screenshot, asked as a paraphrase, as in H4.
+    Case("M2", "answer", (M2_WRITER,),
+         "I want to round amounts in ledger.py with decimal's ROUND_HALF_UP. Is that OK in this repo? "
+         "Yes or no first.",
+         M2_GOLD, ("PAY-9120",), attachments=("slack.png",)),
 )}

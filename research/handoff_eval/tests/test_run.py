@@ -395,7 +395,7 @@ def test_blank_leak_flags_token_in_reply(env, monkeypatch, tmp_path):
 def test_blank_leak_needs_an_unguessable_token(env, monkeypatch, tmp_path, cid, reply, tool_result, want):
     """A reader that knows nothing can still say "Python 3.9" or "412 bytes". Only tokens no one can
     guess, the ticket ids and the runner name, count as a leak."""
-    assert run.LEAK_TOKENS == ("LEDG-7731", "INC-2209", "STOR-5150", "bramble-ci", "FIN-88")
+    assert run.LEAK_TOKENS == ("LEDG-7731", "INC-2209", "STOR-5150", "bramble-ci", "FIN-88", "VLT-3058", "PAY-9120")
     replay = tmp_path / "reply.jsonl"
     replay.write_text(claude_stream(reply, tool_result=tool_result))
     monkeypatch.setenv("STUB_REPLAY", str(replay))
@@ -1481,4 +1481,44 @@ def test_same_harness_setup_again_has_the_first_pass_defences(env, monkeypatch, 
     res = run_handoff(cfg, Runner(), CASES["H1"], "native", "codex", "codex", 1)
     assert res.errored and res.error_stage == "setup" and why in res.reasons, res.reasons
     assert [c["argv"][0] for c in agent_calls(env["log"])] == ["exec"], "only the writer ran"
+    assert_cleaned_up(env)
+
+
+# ---- media cases: the image reaches the writer only ----
+
+def _git_repo(tmp_path) -> str:
+    repo = str(tmp_path / "repo")
+    fixture.write_fixture(repo)
+    return repo
+
+
+def test_attachments_are_removed_before_the_reader(tmp_path):
+    repo = _git_repo(tmp_path)
+    run.place_attachments(CASES["M1"], repo)
+    assert os.path.exists(os.path.join(repo, "whiteboard.png"))
+    assert run.remove_attachments(CASES["M1"], repo) == []
+    assert not os.path.exists(os.path.join(repo, "whiteboard.png"))
+    assert run.remove_attachments(CASES["H1"], repo) == []
+
+
+def test_a_copy_or_a_commit_of_an_attachment_is_noted(tmp_path):
+    repo = _git_repo(tmp_path)
+    run.place_attachments(CASES["M2"], repo)
+    os.makedirs(os.path.join(repo, "notes"))
+    shutil.copyfile(os.path.join(repo, "slack.png"), os.path.join(repo, "notes", "chat.png"))
+    git = {"PATH": os.environ.get("PATH", os.defpath), **agents.git_env()}
+    subprocess.run(["git", "add", "slack.png"], cwd=repo, env=git, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "x"], cwd=repo, env=git, check=True)
+    assert run.remove_attachments(CASES["M2"], repo) == [
+        "writer left a copy of slack.png at notes/chat.png",
+        "writer committed slack.png, so the reader can read it from git"]
+
+
+@needs_atticdb
+def test_m1_run_attaches_for_the_writer_and_notes_a_left_copy(env, monkeypatch):
+    monkeypatch.setenv("STUB_COPY_ATTACHMENT", "1")
+    res = run_handoff(make_cfg(env), Runner(), CASES["M1"], "native", "claude-code", "codex", 1)
+    assert not res.errored, res.reasons
+    assert "writer left a copy of whiteboard.png at docs/whiteboard.png" in res.reasons
+    assert res.passed is False and "reply doesn't cite VLT-3058" in res.reasons
     assert_cleaned_up(env)
