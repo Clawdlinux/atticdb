@@ -216,6 +216,42 @@ summary .tree-name { font-weight: 500; }
 .toolbar label { color: var(--muted); }
 .toolbar select.input { width: auto; max-width: 100%; }
 
+/* ---------- graph: linked facts, then the same links as text ---------- */
+.graph-legend { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-left: auto; color: var(--muted); font-size: var(--fs-small); }
+.graph-legend span { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.graph-legend i { display: inline-block; width: 10px; height: 10px; border: 1px solid var(--muted); }
+.legend-fact { border-radius: 50%; background: var(--surface); }
+.legend-folder { border-radius: 2px; }
+.legend-ref::after { content: "#"; display: block; margin-top: -5px; font: 13px/14px var(--fig); text-align: center; }
+.graph-legend .legend-ref { border: 0; }
+.graph-legend .legend-link { width: 16px; height: 0; border: 0; border-top: 1px solid var(--hue); }
+.graph-svg { display: block; width: 100%; height: auto; margin-top: 8px; overflow: visible; }
+.graph-edge { stroke: var(--control); stroke-width: 1; }
+.graph-edge:is(.relates, .mentions, .ref) { stroke: var(--hue); stroke-width: 1.25; }
+.graph-edge.mentions { stroke-dasharray: 4 3; }
+.graph-node { color: var(--text); }
+.graph-node > circle, .graph-node > rect { fill: var(--surface); stroke: var(--muted); stroke-width: 1.5; }
+.graph-node.folder > rect { fill: var(--well); }
+.graph-node.selected > circle, .graph-node.selected > rect { fill: var(--hue); stroke: var(--hue); }
+.graph-node.dim { opacity: .48; }
+.graph-edge.dim { opacity: .22; }
+.graph-node:focus-visible { outline: 0; }
+.graph-node:focus-visible > circle, .graph-node:focus-visible > rect { stroke: var(--text); stroke-width: 3; }
+.graph-node:hover > circle, .graph-node:hover > rect { stroke: var(--hue); stroke-width: 2; }
+.graph-label { fill: var(--text); font: 11px var(--fig); pointer-events: none; paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; }
+.graph-issue { fill: var(--muted); font: 13px var(--fig); }
+.graph-details .card-body { gap: 12px; }
+.graph-detail-key { overflow-wrap: anywhere; }
+.graph-preview { white-space: pre-wrap; overflow-wrap: anywhere; }
+.graph-detail-links h3 { font-size: var(--fs-body); font-weight: 500; margin-bottom: 3px; }
+.graph-detail-links li { overflow-wrap: anywhere; }
+.graph-key { overflow-wrap: anywhere; }
+.graph-key:hover { text-decoration: underline; text-underline-offset: 3px; }
+.graph-links li { padding: 8px 0; border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
+.graph-links li:first-child { border-top: 0; }
+.graph-link-active { background: var(--hue-tint); }
+.graph-list .card-body { padding-top: 12px; }
+
 /* tables: sessions and the writer stages */
 table { width: 100%; border-collapse: collapse; }
 th { height: 36px; padding: 0 12px; text-align: left; font-size: var(--fs-small); font-weight: 400; color: var(--muted); white-space: nowrap; }
@@ -383,6 +419,11 @@ td.pick input { position: relative; z-index: 1; }
   .card-body { padding: 6px 16px 16px; }
   .card-foot { padding: 12px 16px 14px; }
   .input, .toolbar select.input { width: 100%; }
+  .graph-legend { margin-left: 0; }
+  .graph-label { font-size: 17px; }
+  .graph-issue { font-size: 18px; }
+  .graph-node > circle { r: 7px; }
+  .graph-node > rect { x: -8px; y: -8px; width: 16px; height: 16px; }
   .tree .tree { padding-left: 10px; margin-left: 4px; }
   .tree-when { margin-left: 0; }
   .tabs.repos { display: none; }
