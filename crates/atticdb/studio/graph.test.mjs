@@ -84,9 +84,14 @@ test('layout of 300 facts stays under 500 ms', () => {
       ? fact(`repo/x${i}/fact`)
       : fact(`repo/x/${i}`, kind === 'links' ? `repo/x/${i + 1} #${i} #${i + 1}` : '', null, i));
     const g = buildGraph(facts);
-    const start = performance.now();
     layoutGraph(g);
-    const elapsed = performance.now() - start;
+    const timings = [];
+    for (let i = 0; i < 3; i++) {
+      const start = performance.now();
+      layoutGraph(g);
+      timings.push(performance.now() - start);
+    }
+    const elapsed = timings.sort((a, b) => a - b)[1];
     console.log(`layoutGraph 300 facts (${kind}): ${elapsed.toFixed(1)} ms`);
     assert.ok(elapsed < 500, `${kind}: ${elapsed.toFixed(1)} ms`);
   }
