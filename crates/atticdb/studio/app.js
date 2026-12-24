@@ -1,4 +1,5 @@
 'use strict';
+const { groupOf, buildGraph } = globalThis.atticGraph;
 // AtticDB studio: a read-only page over the studio bridge on 127.0.0.1. Started with --allow-forget, it can also
 // forget sessions and fact keys, after a confirm step, edit a fact's value as a new revision, and flip the switches
 // that pause an app's capture.
@@ -666,13 +667,6 @@ async function newestRecords(limit) {
     before = page.next;
   }
   return null;
-}
-function groupOf(key) {
-  if (key.startsWith('user/')) return 'user/';
-  const m = /^repo\/[^/]+\//.exec(key);
-  if (m) return m[0];
-  const i = key.indexOf('/');
-  return i > 0 ? key.slice(0, i + 1) : '';
 }
 // Reads a list page by page, at most 50 pages at a time: about 50 MiB of facts, or 50,000 sessions. Returns the
 // items and the cursor to go on from, which is null once the list is complete. A caller left with a cursor says

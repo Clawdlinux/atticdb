@@ -194,7 +194,10 @@ fn studio_forwards_reads_and_refuses_the_rest() {
     let mut pages = vec![("/".to_owned(), "index.html".to_owned())];
     pages.extend(links(&html).into_iter().map(|link| (format!("/{link}"), link)));
     let names: Vec<&str> = pages.iter().map(|(_, name)| name.as_str()).collect();
-    assert!(names.contains(&"app.js") && names.contains(&"app.css"), "{names:?}");
+    assert!(
+        names.contains(&"app.js") && names.contains(&"graph.js") && names.contains(&"app.css"),
+        "{names:?}"
+    );
     for (target, name) in &pages {
         let kind = match name.rsplit_once('.').map(|(_, ext)| ext) {
             Some("html") => "text/html; charset=utf-8",
@@ -208,16 +211,23 @@ fn studio_forwards_reads_and_refuses_the_rest() {
     }
     // Store text reaches the page only as text: no API that parses markup or runs a string,
     // and nothing inline for the CSP to refuse.
-    let js = file("app.js");
-    for api in
-        ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"]
-    {
-        assert!(!js.contains(api), "app.js uses {api}");
-    }
-    for timer in ["setTimeout(", "setInterval("] {
-        for (at, _) in js.match_indices(timer) {
-            let arg = js[at + timer.len()..].trim_start();
-            assert!(!arg.starts_with(['"', '\'', '`']), "app.js passes a string to {timer}");
+    for name in ["app.js", "graph.js"] {
+        let js = file(name);
+        for api in [
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "document.write",
+            "eval(",
+            "new Function",
+        ] {
+            assert!(!js.contains(api), "{name} uses {api}");
+        }
+        for timer in ["setTimeout(", "setInterval("] {
+            for (at, _) in js.match_indices(timer) {
+                let arg = js[at + timer.len()..].trim_start();
+                assert!(!arg.starts_with(['"', '\'', '`']), "{name} passes a string to {timer}");
+            }
         }
     }
     let lower = html.to_ascii_lowercase();
