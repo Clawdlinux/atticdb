@@ -92,5 +92,74 @@
     return { nodes, edges, facts: drawn.length, left: matched.length - drawn.length, missing };
   }
 
-  globalThis.atticGraph = { groupOf, buildGraph };
+  function layoutGraph(graph, { width = 1000, height = 640, steps = 200 } = {}) {
+    const nodes = graph.nodes;
+    const positions = nodes.map((_, i) => {
+      const angle = i * 2.399963229728653;
+      const radius = Math.sqrt(i + 1) * 12;
+      return { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
+    });
+    const indexes = new Map(nodes.map((node, i) => [node.id, i]));
+    const edges = graph.edges.map((e) => [indexes.get(e.from), indexes.get(e.to), e.type === 'in' ? 0.15 : 1]);
+    const frame = (v, size) => Math.max(20, Math.min(size - 20, v));
+    if (positions.length > 1) {
+      for (let step = 0; step < steps; step++) {
+        const cooling = 1 - step / (steps + 1);
+        const moves = positions.map(() => ({ x: 0, y: 0 }));
+        for (let i = 0; i < positions.length; i++) {
+          const a = positions[i];
+          for (let j = i + 1; j < positions.length; j++) {
+            const b = positions[j];
+            const dx = a.x - b.x || (i < j ? 0.01 : -0.01);
+            const dy = a.y - b.y || 0.01;
+            const d = Math.max(1, Math.hypot(dx, dy));
+            const force = 240 / (d * d);
+            moves[i].x += dx / d * force;
+            moves[i].y += dy / d * force;
+            moves[j].x -= dx / d * force;
+            moves[j].y -= dy / d * force;
+          }
+          moves[i].x -= a.x * 0.008;
+          moves[i].y -= a.y * 0.008;
+        }
+        for (const [i, j, strength] of edges) {
+          const a = positions[i], b = positions[j];
+          const dx = b.x - a.x, dy = b.y - a.y;
+          const d = Math.hypot(dx, dy);
+          if (!d) continue;
+          const force = (d - 32) * 0.025 * strength;
+          moves[i].x += dx / d * force;
+          moves[i].y += dy / d * force;
+          moves[j].x -= dx / d * force;
+          moves[j].y -= dy / d * force;
+        }
+        for (let i = 0; i < positions.length; i++) {
+          positions[i].x += moves[i].x * cooling;
+          positions[i].y += moves[i].y * cooling;
+        }
+      }
+    }
+    const result = new Map();
+    if (!positions.length) return result;
+    if (positions.length === 1) {
+      result.set(nodes[0].id, { x: width / 2, y: height / 2 });
+      return result;
+    }
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const p of positions) {
+      minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+      minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+    }
+    const scale = Math.min((width - 40) / (maxX - minX || 1), (height - 40) / (maxY - minY || 1));
+    for (let i = 0; i < positions.length; i++) {
+      const p = positions[i];
+      result.set(nodes[i].id, {
+        x: frame(width / 2 + (p.x - (minX + maxX) / 2) * scale, width),
+        y: frame(height / 2 + (p.y - (minY + maxY) / 2) * scale, height),
+      });
+    }
+    return result;
+  }
+
+  globalThis.atticGraph = { groupOf, buildGraph, layoutGraph };
 })();
