@@ -182,6 +182,11 @@ Deleted and forgotten keys never show. [`atticdb tree`](crates/atticdb/README.md
 Studio's Tree screen draws the same tree and marks the folders a chat starts with.
 [docs/memory-tree.md](docs/memory-tree.md) says what goes in each folder.
 
+Studio's Graph screen shows facts and their links. Pick a folder or fact to see what connects.
+It draws explicit links, whole-key mentions and issues shared in 1 folder. The text list gives keyboard users the same links.
+
+![Studio Graph with seeded facts and links](docs/studio-graph.png)
+
 ## See and pause what each app saves
 
 Studio's Apps screen shows what each connected app saved lately, and when. It splits hook writes from MCP tool writes, and names each save's session or fact key.

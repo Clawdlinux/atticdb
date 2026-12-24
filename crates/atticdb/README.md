@@ -669,6 +669,8 @@ The server's instructions tell the model when to read memory and what to save. C
 
 Newline-delimited JSON-RPC 2.0 on stdin and stdout. Logs go to stderr. It exits 0 when stdin closes.
 Tools: `memory_append {content, role?, session?, meta?, op_id?}`, `memory_recent {n?, session?, max_bytes?}`, the fact tools, `memory_search {query, order?, kind?, limit?, before?, max_bytes?}`, `file_ref {path, about, op_id?}` and `file_get {path, versions?}`. `fact_set` takes `{key, content? or delete?, meta?, op_id?}`.
+To link facts, pass exact keys in `meta`: `{"relates_to": ["repo/myrepo/api/limits"]}`. Studio draws them in Graph.
+Setting a fact again without `meta` drops its links. The shell verb `atticdb fact set` has no `--meta` flag.
 Read tools carry `readOnlyHint: true`, so VS Code runs them without asking. `initialize` returns short `instructions`: use the memory block, and where to save rules and notes. Copilot CLI adds a server's instructions to the system prompt only for allowlisted servers, or with `--allow-all-mcp-server-instructions`.
 Integers beyond ±(2^53 - 1), such as `commit_time_ns`, come back as strings in tool results, because JavaScript clients can't hold them (I-JSON, RFC 7493). The shell verbs print them as numbers.
 Facts are also read-only MCP resources, for clients that @-mention or mount them (D133). `resources/list` gives `atticdb://fact/<key>` per current fact, 200 per page, with `nextCursor` for the next. `resources/read` returns the fact's content as `text/plain`. `resources/templates/list` gives `atticdb://fact/{key}`. A key's bytes that a URI path can't hold are percent-encoded. `/` stays. A missing fact is error -32002, and a URI that isn't `atticdb://fact/<key>` is -32602. A read counts as reading the key for `fact_set`. A list doesn't. There is no subscribe and no change notice.
@@ -1319,6 +1321,12 @@ If no browser opens, it prints a note and keeps serving. It serves until it is k
 Snap browsers, the default on Ubuntu, cannot read hidden folders such as `~/.local/share`. They show an error while `xdg-open` exits 0.
 So on Linux it always prints a hint to open the link by hand. `--no-open` skips the browser.
 
+### Graph
+
+The Graph screen draws the newest 300 facts and their links. Pick a folder to narrow it, or a fact to see its value.
+It draws `meta.relates_to`, whole-key mentions and issues shared by 2 facts in the same folder.
+The Links card lists those links as text. Graph is read-only, even with `--allow-forget`.
+
 The page reads the secret from the link's fragment, which a browser never sends to a server.
 It sends the secret back in the `X-Atticdb-Studio` header. The tenant token stays in the studio, and no response carries it.
 Every request goes through these checks, in order:
@@ -1341,7 +1349,7 @@ With `--allow-forget`, `POST /api/forget`, `POST /api/fact` and `POST /api/pause
 
 | Route | Answer |
 |---|---|
-| `GET /`, `/app.js`, `/app.css` | The page. No secret needed. It holds no data |
+| `GET /`, `/app.js`, `/graph.js`, `/app.css` | The page. No secret needed. It holds no data |
 | `GET /api/v1/sessions`, `records`, `window`, `search`, `facts/list`, `facts/get`, `facts/history` | The store's `GET /v1/...` with the same query, sent with the token. Its status and body come back unchanged |
 | `GET /api/v1/pause` | The store's `GET /v1/pause`, sent with the token |
 | `GET /api/v1/stats`, `GET /api/metrics` | The store's `/v1/stats` and `/metrics`. A TCP store refuses them, and that answer comes back |
