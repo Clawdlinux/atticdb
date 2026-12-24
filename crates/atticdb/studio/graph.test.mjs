@@ -79,10 +79,15 @@ test('linked nodes sit closer', () => {
 });
 
 test('layout of 300 facts stays under 500 ms', () => {
-  const g = buildGraph(Array.from({ length: 300 }, (_, i) => fact(`repo/x/${i}`, '', null, i)));
-  const start = performance.now();
-  layoutGraph(g);
-  const elapsed = performance.now() - start;
-  console.log(`layoutGraph 300 facts: ${elapsed.toFixed(1)} ms`);
-  assert.ok(elapsed < 500, `${elapsed.toFixed(1)} ms`);
+  for (const kind of ['plain', 'links', 'folders']) {
+    const facts = Array.from({ length: 300 }, (_, i) => kind === 'folders'
+      ? fact(`repo/x${i}/fact`)
+      : fact(`repo/x/${i}`, kind === 'links' ? `repo/x/${i + 1} #${i} #${i + 1}` : '', null, i));
+    const g = buildGraph(facts);
+    const start = performance.now();
+    layoutGraph(g);
+    const elapsed = performance.now() - start;
+    console.log(`layoutGraph 300 facts (${kind}): ${elapsed.toFixed(1)} ms`);
+    assert.ok(elapsed < 500, `${kind}: ${elapsed.toFixed(1)} ms`);
+  }
 });

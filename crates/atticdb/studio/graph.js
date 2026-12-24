@@ -103,8 +103,9 @@
     const edges = graph.edges.map((e) => [indexes.get(e.from), indexes.get(e.to), e.type === 'in' ? 0.15 : 1]);
     const frame = (v, size) => Math.max(20, Math.min(size - 20, v));
     if (positions.length > 1) {
-      for (let step = 0; step < steps; step++) {
-        const cooling = 1 - step / (steps + 1);
+      const iterations = Math.min(steps, Math.ceil(200 * (190 / Math.max(190, positions.length)) ** 2));
+      for (let step = 0; step < iterations; step++) {
+        const cooling = 1 - step / (iterations + 1);
         const moves = positions.map(() => ({ x: 0, y: 0 }));
         for (let i = 0; i < positions.length; i++) {
           const a = positions[i];
@@ -112,12 +113,12 @@
             const b = positions[j];
             const dx = a.x - b.x || (i < j ? 0.01 : -0.01);
             const dy = a.y - b.y || 0.01;
-            const d = Math.max(1, Math.hypot(dx, dy));
-            const force = 240 / (d * d);
-            moves[i].x += dx / d * force;
-            moves[i].y += dy / d * force;
-            moves[j].x -= dx / d * force;
-            moves[j].y -= dy / d * force;
+            const d2 = Math.max(1, dx * dx + dy * dy);
+            const force = 240 / (d2 * Math.sqrt(d2));
+            moves[i].x += dx * force;
+            moves[i].y += dy * force;
+            moves[j].x -= dx * force;
+            moves[j].y -= dy * force;
           }
           moves[i].x -= a.x * 0.008;
           moves[i].y -= a.y * 0.008;
