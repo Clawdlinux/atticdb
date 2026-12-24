@@ -1,0 +1,108 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import './graph.js';
+
+const { buildGraph, layoutGraph, filterGraph } = globalThis.atticGraph;
+const fact = (key, content = '', meta = null, lsn = 1) => ({ key, content, meta, lsn, agent: 'a', commit_time_ns: 1 });
+const edges = (g, type) => g.edges.filter((e) => e.type === type).map((e) => [e.from, e.to]);
+
+test('links, mentions and shared issues', () => {
+  const g = buildGraph([
+    fact('repo/x/a', 'see repo/x/b. #12', { relates_to: ['repo/x/c'] }),
+    fact('repo/x/b', '#12'), fact('repo/x/c', '', { relates_to: ['repo/x/a'] }),
+    fact('repo/x/bc', 'repo/x/b/more'), fact('repo/y/d', '#12')]);
+  assert.deepEqual(edges(g, 'relates'), [['fact:repo/x/a', 'fact:repo/x/c']]);
+  assert.deepEqual(edges(g, 'mentions'), [['fact:repo/x/a', 'fact:repo/x/b']]);
+  assert.deepEqual(g.nodes.filter((n) => n.type === 'ref').map((n) => n.id), ['ref:repo/x/#12']);
+  assert.ok(g.nodes.some((n) => n.id === 'folder:repo/x/' && n.degree === 4));
+});
+
+test('bad or missing links never throw', () => {
+  const bad = [null, 'x', { relates_to: 'repo/x/b' }, { relates_to: [7, null, 'repo/x/a'] }];
+  for (const meta of bad) assert.deepEqual(edges(buildGraph([fact('repo/x/a', '', meta), fact('repo/x/b')]), 'relates'), []);
+  assert.equal(buildGraph([fact('repo/x/a', '', { relates_to: ['repo/x/gone'] })]).missing, 1);
+  const g = buildGraph([fact('repo/x/a', '', { relates_to: ['repo/x/b', 'repo/x/b'] }), fact('repo/x/b')]);
+  assert.deepEqual(edges(g, 'relates'), [['fact:repo/x/a', 'fact:repo/x/b']]);
+});
+
+test('prefix and cap', () => {
+  const many = Array.from({ length: 5000 }, (_, i) => fact(`repo/x/${i}`, '', null, i));
+  const g = buildGraph([...many, fact('user/s')], { prefix: 'repo/x/', max: 300 });
+  assert.deepEqual([g.facts, g.left], [300, 4700]);
+  assert.ok(g.nodes.some((n) => n.id === 'fact:repo/x/4999') && !g.nodes.some((n) => n.id === 'fact:repo/x/0'));
+  assert.equal(buildGraph(many, { max: 0 }).facts, 0);
+});
+
+test('whole keys, punctuation and separate issue folders', () => {
+  const g = buildGraph([
+    fact('repo/x/a', 'repo/x/b. repo/x/b-more /repo/x/b repo/x/bc repo/x/b/c repo/x/b.d #12 #123456 #1'),
+    fact('repo/x/b', '#12 #12 #1'), fact('repo/x/c', '#12'),
+    fact('repo/y/a', '#12'), fact('repo/y/b', '#12'),
+  ]);
+  assert.deepEqual(edges(g, 'mentions'), [['fact:repo/x/a', 'fact:repo/x/b']]);
+  assert.deepEqual(g.nodes.filter((n) => n.type === 'ref').map((n) => n.id), ['ref:repo/x/#12', 'ref:repo/x/#1', 'ref:repo/y/#12']);
+  assert.equal(edges(g, 'ref').filter(([, to]) => to === 'ref:repo/x/#12').length, 3);
+});
+
+test('folder filters keep no-prefix and repo keys apart', () => {
+  const facts = [fact('plain', '', { relates_to: ['repo/x/a', 'gone'] }), fact('repo/x', '', { relates_to: ['repo/x/a'] }),
+    fact('repo/x/a'), fact('repo/y/b')];
+  assert.deepEqual(filterGraph(facts, ':').nodes.filter((n) => n.type === 'fact').map((n) => n.key), ['plain']);
+  assert.equal(filterGraph(facts, ':').missing, 1);
+  assert.deepEqual(filterGraph(facts, 'repo/').nodes.filter((n) => n.type === 'fact').map((n) => n.key), ['repo/x']);
+  assert.equal(filterGraph(facts, 'repo/').missing, 0);
+  assert.equal(filterGraph(facts, '').facts, 4);
+});
+
+test('same input, same picture', () => {
+  const g = buildGraph([fact('repo/x/a', 'repo/x/b'), fact('repo/x/b'), fact('user/c')]);
+  assert.deepEqual(layoutGraph(g), layoutGraph(g));
+});
+
+test('every node is inside the frame', () => {
+  for (const size of [0, 1, 300]) {
+    const g = buildGraph(Array.from({ length: size }, (_, i) => fact(`repo/x/${i}`)));
+    const pos = layoutGraph(g, { width: 320, height: 220 });
+    assert.equal(pos.size, g.nodes.length);
+    for (const { x, y } of pos.values()) {
+      assert.ok(Number.isFinite(x) && x >= 20 && x <= 300, `${size}: x=${x}`);
+      assert.ok(Number.isFinite(y) && y >= 20 && y <= 200, `${size}: y=${y}`);
+    }
+  }
+});
+
+test('linked nodes sit closer', () => {
+  const facts = Array.from({ length: 20 }, (_, i) => {
+    const group = i < 10 ? 0 : 1;
+    const target = group * 10 + (i + 1) % 10;
+    return fact(`repo/x/${i}`, '', { relates_to: [`repo/x/${target}`] });
+  });
+  const pos = layoutGraph(buildGraph(facts));
+  const distance = (i, j) => Math.hypot(pos.get(`fact:repo/x/${i}`).x - pos.get(`fact:repo/x/${j}`).x,
+    pos.get(`fact:repo/x/${i}`).y - pos.get(`fact:repo/x/${j}`).y);
+  let inside = 0, outside = 0;
+  for (let i = 0; i < 20; i++) for (let j = i + 1; j < 20; j++) {
+    if (Math.floor(i / 10) === Math.floor(j / 10)) inside += distance(i, j);
+    else outside += distance(i, j);
+  }
+  assert.ok(inside / 90 < outside / 100, `${inside / 90} vs ${outside / 100}`);
+});
+
+test('layout of 300 facts stays under 500 ms', () => {
+  for (const kind of ['plain', 'links', 'folders']) {
+    const facts = Array.from({ length: 300 }, (_, i) => kind === 'folders'
+      ? fact(`repo/x${i}/fact`)
+      : fact(`repo/x/${i}`, kind === 'links' ? `repo/x/${i + 1} #${i} #${i + 1}` : '', null, i));
+    const g = buildGraph(facts);
+    layoutGraph(g);
+    const timings = [];
+    for (let i = 0; i < 3; i++) {
+      const start = performance.now();
+      layoutGraph(g);
+      timings.push(performance.now() - start);
+    }
+    const elapsed = timings.sort((a, b) => a - b)[1];
+    console.log(`layoutGraph 300 facts (${kind}): ${elapsed.toFixed(1)} ms`);
+    assert.ok(elapsed < 500, `${kind}: ${elapsed.toFixed(1)} ms`);
+  }
+});
