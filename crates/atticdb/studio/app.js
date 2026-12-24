@@ -1,5 +1,5 @@
 'use strict';
-const { groupOf, buildGraph, layoutGraph } = globalThis.atticGraph;
+const { groupOf, filterGraph, layoutGraph } = globalThis.atticGraph;
 // AtticDB studio: a read-only page over the studio bridge on 127.0.0.1. Started with --allow-forget, it can also
 // forget sessions and fact keys, after a confirm step, edit a fact's value as a new revision, and flip the switches
 // that pause an app's capture.
@@ -1823,7 +1823,7 @@ function graphNode(node, pos, selected, neighbours, label, folder) {
   const linked = node.type !== 'ref';
   const attrs = { class: 'graph-node ' + node.type + (active ? ' selected' : '') + (dim ? ' dim' : ''), transform: `translate(${pos.x} ${pos.y})` };
   if (linked) {
-    attrs.href = node.type === 'folder' ? graphRoute(node.group) : graphRoute(folder, node.key);
+    attrs.href = node.type === 'folder' ? graphRoute(node.group || ':') : graphRoute(folder, node.key);
     if (active) attrs['aria-current'] = 'true';
   }
   const shape = node.type === 'folder' ? svg('rect', { x: '-6', y: '-6', width: '12', height: '12', rx: '2' })
@@ -1888,9 +1888,10 @@ async function graphScreen(main, p) {
   const folder = p.get('folder') || '';
   const key = p.get('key') || '';
   const groups = [...new Set(facts.map((f) => groupOf(f.key)))].sort();
-  if (folder && !groups.includes(folder)) groups.push(folder);
+  const group = folder === ':' ? '' : folder;
+  if (folder && !groups.includes(group)) groups.push(group);
   const select = h('select', { class: 'input', id: 'graph-folder' }, h('option', { value: '', selected: !folder }, 'All'),
-    groups.map((g) => h('option', { value: g, selected: g === folder }, g || 'Keys with no prefix')));
+    groups.map((g) => h('option', { value: g || ':', selected: g === group && Boolean(folder) }, g || 'Keys with no prefix')));
   select.addEventListener('change', () => { location.hash = graphRoute(select.value); });
   put(toolbar, h('label', { for: 'graph-folder' }, 'Folder'), select,
     h('div', { class: 'graph-legend', 'aria-label': 'Legend' },
@@ -1898,7 +1899,7 @@ async function graphScreen(main, p) {
       h('span', null, h('i', { class: 'legend-ref', 'aria-hidden': 'true' }), 'issue'),
       h('span', null, h('i', { class: 'legend-folder', 'aria-hidden': 'true' }), 'folder'),
       h('span', null, h('i', { class: 'legend-link', 'aria-hidden': 'true' }), 'link')));
-  const g = buildGraph(facts, { prefix: folder });
+  const g = filterGraph(facts, folder);
   const linksCount = g.edges.filter((e) => e.type !== 'in').length;
   const selected = key && g.nodes.some((n) => n.id === 'fact:' + key) ? 'fact:' + key : '';
   const neighbours = new Set(selected ? [selected] : []);

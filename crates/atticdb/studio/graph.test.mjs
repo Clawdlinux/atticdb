@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import './graph.js';
 
-const { buildGraph, layoutGraph } = globalThis.atticGraph;
+const { buildGraph, layoutGraph, filterGraph } = globalThis.atticGraph;
 const fact = (key, content = '', meta = null, lsn = 1) => ({ key, content, meta, lsn, agent: 'a', commit_time_ns: 1 });
 const edges = (g, type) => g.edges.filter((e) => e.type === type).map((e) => [e.from, e.to]);
 
@@ -42,6 +42,16 @@ test('whole keys, punctuation and separate issue folders', () => {
   assert.deepEqual(edges(g, 'mentions'), [['fact:repo/x/a', 'fact:repo/x/b']]);
   assert.deepEqual(g.nodes.filter((n) => n.type === 'ref').map((n) => n.id), ['ref:repo/x/#12', 'ref:repo/x/#1', 'ref:repo/y/#12']);
   assert.equal(edges(g, 'ref').filter(([, to]) => to === 'ref:repo/x/#12').length, 3);
+});
+
+test('folder filters keep no-prefix and repo keys apart', () => {
+  const facts = [fact('plain', '', { relates_to: ['repo/x/a', 'gone'] }), fact('repo/x', '', { relates_to: ['repo/x/a'] }),
+    fact('repo/x/a'), fact('repo/y/b')];
+  assert.deepEqual(filterGraph(facts, ':').nodes.filter((n) => n.type === 'fact').map((n) => n.key), ['plain']);
+  assert.equal(filterGraph(facts, ':').missing, 1);
+  assert.deepEqual(filterGraph(facts, 'repo/').nodes.filter((n) => n.type === 'fact').map((n) => n.key), ['repo/x']);
+  assert.equal(filterGraph(facts, 'repo/').missing, 0);
+  assert.equal(filterGraph(facts, '').facts, 4);
 });
 
 test('same input, same picture', () => {

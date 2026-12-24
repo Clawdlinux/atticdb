@@ -92,6 +92,28 @@
     return { nodes, edges, facts: drawn.length, left: matched.length - drawn.length, missing };
   }
 
+  function filterGraph(facts, folder) {
+    if (folder !== ':' && folder !== 'repo/') return buildGraph(facts, { prefix: folder });
+    const group = folder === ':' ? '' : folder;
+    const matched = facts.filter((f) => groupOf(f.key) === group);
+    const graph = buildGraph(matched);
+    const input = new Set(facts.map((f) => f.key));
+    const byKey = new Map(matched.map((f) => [f.key, f]));
+    graph.missing = 0;
+    for (const node of graph.nodes) {
+      if (node.type !== 'fact') continue;
+      const f = byKey.get(node.key);
+      const links = f.meta && Array.isArray(f.meta.relates_to) ? f.meta.relates_to : [];
+      const seen = new Set();
+      for (const key of links) {
+        if (typeof key !== 'string' || key === f.key || seen.has(key)) continue;
+        seen.add(key);
+        if (!input.has(key)) graph.missing++;
+      }
+    }
+    return graph;
+  }
+
   function layoutGraph(graph, { width = 1000, height = 640, steps = 200 } = {}) {
     const nodes = graph.nodes;
     const positions = nodes.map((_, i) => {
@@ -162,5 +184,5 @@
     return result;
   }
 
-  globalThis.atticGraph = { groupOf, buildGraph, layoutGraph };
+  globalThis.atticGraph = { groupOf, buildGraph, layoutGraph, filterGraph };
 })();
