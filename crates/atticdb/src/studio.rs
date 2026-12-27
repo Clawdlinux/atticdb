@@ -55,8 +55,9 @@ const HEADERS: &[(&str, &str)] = &[
 ];
 
 /// The page files, served without the secret. They hold no data.
-const PAGES: [(&str, &str, &str); 3] = [
+const PAGES: [(&str, &str, &str); 4] = [
     ("/", "text/html; charset=utf-8", include_str!("../studio/index.html")),
+    ("/graph.js", "text/javascript; charset=utf-8", include_str!("../studio/graph.js")),
     ("/app.js", "text/javascript; charset=utf-8", include_str!("../studio/app.js")),
     ("/app.css", "text/css; charset=utf-8", include_str!("../studio/app.css")),
 ];

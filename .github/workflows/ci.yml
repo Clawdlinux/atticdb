@@ -28,6 +28,7 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       # Default features only, the build users get. --all-features hides code that only sim uses (#183).
       - run: cargo clippy --locked --workspace -- -D warnings
+      - run: node --test crates/atticdb/studio/graph.test.mjs
       - run: cargo test --locked --workspace
       # Hybrid search (D121) is off by default. Its tests use an offline test model. Only they and the
       # search, stats and MCP tests the feature changes run again.
