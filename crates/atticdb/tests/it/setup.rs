@@ -1447,19 +1447,24 @@ fn setup_and_doctor_connect_gemini() {
         let ok = format!("\nGemini CLI:\n  parts: ok\n  binary: ok\n{hook}");
         assert!(out.contains(&ok), "{options:?}: {out}");
         if options.is_empty() {
-            // --no-hook leaves the hook already installed, so new chats still load memory. So
-            // does a hook with another timeout, but not one the config turns off.
-            let mut timed = settings.clone();
-            timed["hooks"]["SessionStart"][0]["hooks"][0]["timeout"] = json!(9_999);
+            // --no-hook leaves the hook already installed, so new chats still load memory. An
+            // outdated one may not work, and one the config turns off never runs.
+            let mut old = settings.clone();
+            old["hooks"]["SessionStart"][0]["hooks"][0]["timeout"] = json!(9_999);
             let mut off = settings.clone();
             off["hooksConfig"] = json!({"enabled": false});
-            for (config, loads) in [(settings, true), (timed, true), (off, false)] {
+            let start = "Start new chat sessions to load memory.";
+            let outdated = "Gemini CLI: an outdated chat-start hook is still there. Run setup \
+                            without --no-hook to update it.";
+            let none = "Gemini CLI: no chat-start hook.";
+            for (config, said) in [(settings, start), (old, outdated), (off, none)] {
                 std::fs::write(gemini.join("settings.json"), config.to_string()).unwrap();
                 let args = ["--yes", "--harness", "gemini", "--no-hook"];
                 let (code, out, err) = setup(&home, &dir.0, &empty, &[], &args, "");
                 assert_eq!(code, Some(0), "{config}: {out}{err}");
-                let start = out.contains("Start new chat sessions to load memory.");
-                assert_eq!((start, out.contains("no chat-start hook")), (loads, !loads), "{out}");
+                for line in [start, outdated, none] {
+                    assert_eq!(out.contains(line), line == said, "{line}: {out}");
+                }
             }
         }
     }
