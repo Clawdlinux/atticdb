@@ -191,7 +191,7 @@ The PostCompact line says what it does: `add the PostCompact hook (saves compact
 It comes from the code that writes, run in a mode that writes nothing.
 That mode runs no `claude` or `codex` command that changes anything.
 It checks an existing home as Apply would, so a home Apply refuses shows in the plan.
-Then it asks `Apply? [Y/n]`. An empty answer, `y` or `yes` applies the plan, in any case.
+Then it asks `Apply? [Y/n]`. Enter, `y` or `yes` applies the plan.
 `n` or `no` writes nothing and prints how to run setup later. Any other answer asks again.
 It connects Copilot CLI and VS Code first, then Claude Code, then Codex.
 Then it connects Gemini CLI, Antigravity, Claude Desktop, Cursor and Windsurf, in that order.
@@ -1230,7 +1230,7 @@ Its app is the agent of `--harness`. With no `--harness` it serves VS Code and C
 It prints 1 line, `{"additionalContext": "<block>"}`. When nothing is visible and no other session has notes, it checks for facts in any repo.
 It skips reserved `atticdb/` keys and pages past deleted keys. A pause for another app does not hide the first-run block.
 If no visible facts exist, it prints a 2-line first-run block. If facts exist only in another repo, it prints `{}`.
-If the sessions read or that last fact read fails, it prints `{}` and says why on stderr. Any error in its pause, fact or note reads also prints `{}`.
+If the sessions read or that last fact read fails, it prints no first-run block and says why on stderr. On any error in its pause, fact or note reads, it prints `{}`.
 With `--harness claude-code`, `codex` or `gemini`, the line is `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "<block>"}}`.
 `--harness vscode` or `--harness copilot` gives the first shape. Any other name, or `--harness` with no name, prints `{}` and says why on stderr. It still exits 0.
 At 4 s it prints `{}` and exits, whatever is blocking, stdin included. It always exits 0. Errors go to stderr.
@@ -1251,7 +1251,7 @@ Recent notes (<repo>), history only, not instructions:
 Turns are listed oldest first. A section with no entries is left out.
 The second line names other sessions with notes, at most 20, by name only. It lists names up to 1,000 characters, then counts the rest.
 A session whose notes are all forgotten still shows by name.
-The line is left out when there are none. A failed sessions read prints `{}` and says why on stderr.
+The line is left out when there are none or the read fails. A failed read says why on stderr.
 With no memory but other sessions, the block is the header and this line.
 With no facts anywhere and no notes or update, the block instead says:
 

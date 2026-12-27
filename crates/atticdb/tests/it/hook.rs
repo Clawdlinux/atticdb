@@ -556,8 +556,9 @@ fn session_start_shows_a_first_run_block_only_when_no_facts_exist() {
     assert!(err.contains("capture is paused for every app"), "{err}");
 }
 
-/// A failed sessions read suppresses the block and says why on stderr. The fake store can
-/// also fail the global fact read or leave a page empty after deleted keys.
+/// A failed sessions read leaves the line out of the block, says why on stderr, and the
+/// hook still exits 0. With no memory lines, it also stops the first-run block. The fake
+/// store can also fail the global fact read or leave a page empty after deleted keys.
 #[test]
 fn session_start_leaves_the_line_out_when_the_sessions_read_fails() {
     let dir = Dir::new();
@@ -613,7 +614,9 @@ fn session_start_leaves_the_line_out_when_the_sessions_read_fails() {
         format!("pid={} instance=X unix={} tcp=none\n", std::process::id(), socket.display());
     std::fs::write(data.join("LOCK"), lock).unwrap();
     let (out, err) = hook(&home, &cwd(&repo), 0, &[]);
-    assert_eq!(out, "{}\n", "{err}");
+    let out: Value = serde_json::from_str(&out).unwrap();
+    let block = [header("app"), "Rules:".to_owned(), "- user/x: y".to_owned()].join("\n");
+    assert_eq!(out, json!({"additionalContext": block}), "{err}");
     assert!(err.contains("atticdb: sessions hint left out: "), "{err}");
     assert_eq!(reads.load(Ordering::SeqCst), 0);
     mode.store(1, Ordering::SeqCst);

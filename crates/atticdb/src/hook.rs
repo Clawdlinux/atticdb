@@ -338,19 +338,26 @@ fn block_in(mut home: HomeReader, lookup: &Lookup) -> Result<Option<String>, Str
         lines.push(title);
         lines.extend(entries);
     }
-    // Last, so it spends no budget the reads above need. A failed read says why on stderr
-    // and stops the block: notes in other sessions may exist (#220).
+    // Last, so it spends no budget the reads above need. The line is a hint, not memory, so
+    // a failed read leaves it out and says why on stderr (#220). It shows even with no
+    // memory lines, so a chat in a repo with no notes still finds the others.
+    let mut sessions_read = true;
     let hint = match home.session_names() {
         Ok(names) => others(names, repo),
         Err(error) => {
             let _ = writeln!(std::io::stderr(), "atticdb: sessions hint left out: {error}");
-            return Ok(None);
+            sessions_read = false;
+            None
         }
     };
     // From the cache alone, so the hook never waits on the network.
     let update = lookup.dir().ok().and_then(|dir| crate::update::hook_notice(&dir));
     if lines.is_empty() && hint.is_none() && update.is_none() {
-        return match facts(&mut home, "", Some("atticdb/"), 1) {
+        // Other sessions may hold notes, so don't say nothing is saved.
+        if !sessions_read {
+            return Ok(None);
+        }
+        return match facts(&mut home, "", Some(crate::scope::RESERVED), 1) {
             Ok(facts) if facts.is_empty() => Ok(Some(first_run(repo))),
             Ok(_) => Ok(None),
             Err(error) => {
