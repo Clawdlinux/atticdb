@@ -1,5 +1,5 @@
 'use strict';
-const { groupOf, filterGraph, layoutGraph } = globalThis.atticGraph;
+const { groupOf, filterGraph, layoutGraph, pickLinks } = globalThis.atticGraph;
 // AtticDB studio: a read-only page over the studio bridge on 127.0.0.1. Started with --allow-forget, it can also
 // forget sessions and fact keys, after a confirm step, edit a fact's value as a new revision, and flip the switches
 // that pause an app's capture.
@@ -1788,6 +1788,7 @@ async function treeScreen(main, p) {
 // Graph: facts and their links, with a text list for keyboards and screen readers.
 const GRAPH_WIDTH = 640;
 const GRAPH_HEIGHT = 640;
+let graphCache = null;
 function graphLabel(node, limit = 22) {
   const key = node.type === 'fact' ? node.key.slice(node.group.length) || node.key : node.label;
   return key.length > limit ? key.slice(0, limit - 1) + '\u2026' : key;
@@ -1858,16 +1859,17 @@ function graphNode(node, pos, selected, neighbours, label, folder) {
 function graphLinks(g, folder, selected) {
   const nodes = new Map(g.nodes.map((node) => [node.id, node]));
   const factLink = (node) => h('a', { href: graphRoute(folder, node.key), class: 'graph-key' }, node.key);
-  const list = g.links;
-  if (!list.length) return h('p', { class: 'muted' }, 'No links between facts yet. An agent adds one with ', code('relates_to'), ' in ', code('fact_set'), "'s meta.");
+  const { rows: list, left } = pickLinks(g.links, selected);
+  if (!list.length) return h('p', { class: 'muted' }, g.partial ? 'No links found in the part that was read.'
+    : ['No links between facts yet. An agent adds one with ', code('relates_to'), ' in ', code('fact_set'), "'s meta."]);
   const type = { relates: 'relates to', mentions: 'mentions', ref: 'cites' };
-  return h('ul', { class: 'graph-links' }, list.map((e) => {
+  return [h('ul', { class: 'graph-links' }, list.map((e) => {
     const from = nodes.get(e.from), to = nodes.get(e.to);
     const active = selected && (e.from === selected || e.to === selected);
     return h('li', { class: active ? 'graph-link-active' : null }, factLink(from),
       h('span', { class: 'muted' }, ' ' + type[e.type] + ' '),
       e.type === 'ref' ? h('span', null, to.label, ' in ', code(to.group || 'keys with no prefix')) : factLink(to));
-  }));
+  })), left ? h('p', { class: 'muted' }, `Showing 200 of ${n(g.links.length)} links. Select a fact to see its own.`) : null];
 }
 function graphDetails(g, facts, folder, key) {
   const fact = facts.find((f) => f.key === key);
@@ -1879,10 +1881,14 @@ function graphDetails(g, facts, folder, key) {
     if (e.from === 'fact:' + key) outgoing.push([e.type, nodes.get(e.to).key]);
     if (e.to === 'fact:' + key) incoming.push([e.type, nodes.get(e.from).key]);
   }
-  const links = (title, items) => h('div', { class: 'graph-detail-links' }, h('h3', null, title),
-    items.length ? h('ul', null, items.map(([type, other]) => h('li', null,
-      h('a', { class: 'graph-key', href: graphRoute(folder, other) }, other), ' ', h('span', { class: 'muted' }, '(' + type + ')'))))
-      : h('p', { class: 'muted' }, 'None'));
+  const links = (title, items) => {
+    const { rows, left } = pickLinks(items);
+    return h('div', { class: 'graph-detail-links' }, h('h3', null, title),
+      rows.length ? h('ul', null, rows.map(([type, other]) => h('li', null,
+        h('a', { class: 'graph-key', href: graphRoute(folder, other) }, other), ' ', h('span', { class: 'muted' }, '(' + type + ')'))))
+        : h('p', { class: 'muted' }, 'None'),
+      left ? h('p', { class: 'muted' }, `Showing 200 of ${n(items.length)} links.`) : null);
+  };
   return [h('p', { class: 'graph-detail-key' }, code(key)), h('p', { class: 'graph-preview' }, preview(fact.content)),
     links('Links to', outgoing), links('Linked from', incoming),
     h('a', { class: 'link', href: href('fact', { key }) }, 'Open fact')];
@@ -1898,9 +1904,16 @@ async function graphScreen(main, p) {
   busy(chart.body, 6);
   busy(detail.body, 1);
   busy(links.body, 2);
-  let data;
-  try { data = await allFacts(); } catch (err) { if (id !== renderId) return; failed(chart.body, err); detail.el.remove(); links.el.remove(); say(finding, errorShort(err)); return; }
+  try {
+    if (!graphCache) {
+      const data = await allFacts();
+      if (id !== renderId) return;
+      graphCache = { data, loaded: new Date() };
+    }
+  } catch (err) { if (id !== renderId) return; failed(chart.body, err); detail.el.remove(); links.el.remove(); say(finding, errorShort(err)); return; }
   if (id !== renderId) return;
+  const { data, loaded } = graphCache;
+  main.querySelector('.stamp').textContent = 'Loaded ' + TIME.format(loaded);
   const facts = data.facts;
   if (!facts.length && data.next === null) {
     toolbar.remove(); detail.el.remove(); links.el.remove();
@@ -1934,6 +1947,7 @@ async function graphScreen(main, p) {
     g.missing && data.next === null ? ` ${count(g.missing, 'link')} ${g.missing === 1 ? 'points' : 'point'} to facts that are gone.` : '',
     data.next !== null ? ` Read the first ${count(facts.length, 'fact')} only.` : '',
     g.refsLeft ? ` Left out ${count(g.refsLeft, 'less-cited issue')}.` : '',
+    g.partial ? ` Some links left out of ${count(g.partial, 'long fact')}.` : '',
     g.left ? ` Showing the newest ${n(g.facts)} of ${n(g.facts + g.left)} facts. Pick a folder to see fewer.` : '');
   if (!g.facts) {
     empty(chart.body, ['No facts in this folder.']);
@@ -2175,6 +2189,7 @@ function render(toTop = true) {
   const name = qi < 0 ? raw : raw.slice(0, qi);
   const known = SCREENS.has(name);
   const nav = known ? NAV.get(name) || name : 'overview';
+  if (name !== 'graph') graphCache = null;
   for (const a of document.querySelectorAll('.nav-item')) {
     if (a.dataset.route === nav) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
@@ -2196,6 +2211,7 @@ function focusTitle() {
 }
 // Draws the screen again in place. The button that asked is gone with the old screen, so the title takes focus.
 function redraw() {
+  graphCache = null;
   render(false);
   focusTitle();
 }

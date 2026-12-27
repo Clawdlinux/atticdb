@@ -24,6 +24,16 @@
     return false;
   }
 
+  function pickLinks(links, selected = '', max = 200) {
+    const own = [], rest = [];
+    for (const link of links) {
+      if (selected && (link.from === selected || link.to === selected)) {
+        if (own.length < max) own.push(link);
+      } else if (rest.length < max) rest.push(link);
+    }
+    return { rows: own.concat(rest).slice(0, max), left: Math.max(0, links.length - max) };
+  }
+
   function buildGraph(facts, { prefix = '', max = 300 } = {}) {
     const matched = facts.filter((f) => f.key.startsWith(prefix));
     matched.sort((a, b) => b.lsn - a.lsn);
@@ -64,7 +74,7 @@
       addNode('fact:' + f.key, 'fact', f.key, group, { key: f.key, lsn: f.lsn });
       addEdge('fact:' + f.key, 'folder:' + group, 'in');
     }
-    let missing = 0;
+    let missing = 0, partial = 0;
     for (const f of drawn) {
       const links = f.meta && Array.isArray(f.meta.relates_to) ? f.meta.relates_to : [];
       const seen = new Set();
@@ -78,21 +88,24 @@
       }
     }
     for (const f of drawn) {
+      const content = f.content.slice(0, 20000);
+      let cut = f.content.length > 20000;
       for (const target of drawn) {
         if (f.key === target.key || !target.key || directed.has(f.key + '\0' + target.key)) continue;
-        if (!wholeKey(f.content, target.key)) continue;
+        if (!wholeKey(content, target.key)) continue;
         addEdge('fact:' + f.key, 'fact:' + target.key, 'mentions');
       }
       const group = groupOf(f.key);
       const seen = new Set();
-      for (const match of f.content.matchAll(/(?<![\w/])#(\d{1,5})(?!\d)/g)) {
+      for (const match of content.matchAll(/(?<![\w/])#(\d{1,5})(?!\d)/g)) {
         if (seen.has(match[1])) continue;
-        if (seen.size === 50) break;
+        if (seen.size === 50) { cut = true; break; }
         seen.add(match[1]);
         const id = 'ref:' + group + '#' + match[1];
         if (!refs.has(id)) refs.set(id, { group, number: match[1], facts: new Set() });
         refs.get(id).facts.add(f.key);
       }
+      if (cut) partial++;
     }
     const shared = [...refs].filter(([, ref]) => ref.facts.size >= 2)
       .sort(([a, x], [b, y]) => y.facts.size - x.facts.size || (a < b ? -1 : a > b ? 1 : 0));
@@ -101,7 +114,7 @@
       addNode(id, 'ref', '#' + ref.number, ref.group);
       for (const key of ref.facts) addEdge('fact:' + key, id, 'ref');
     }
-    return { nodes, edges, links, facts: drawn.length, left: matched.length - drawn.length, missing, refsLeft };
+    return { nodes, edges, links, facts: drawn.length, left: matched.length - drawn.length, missing, refsLeft, partial };
   }
 
   function filterGraph(facts, folder) {
@@ -196,5 +209,5 @@
     return result;
   }
 
-  globalThis.atticGraph = { groupOf, buildGraph, layoutGraph, filterGraph };
+  globalThis.atticGraph = { groupOf, buildGraph, layoutGraph, filterGraph, pickLinks };
 })();

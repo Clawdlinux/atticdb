@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import './graph.js';
 
-const { buildGraph, layoutGraph, filterGraph } = globalThis.atticGraph;
+const { buildGraph, layoutGraph, filterGraph, pickLinks } = globalThis.atticGraph;
 const fact = (key, content = '', meta = null, lsn = 1) => ({ key, content, meta, lsn, agent: 'a', commit_time_ns: 1 });
 const edges = (g, type) => g.edges.filter((e) => e.type === type).map((e) => [e.from, e.to]);
 
@@ -88,6 +88,49 @@ test('directed links are kept for text while each pair draws only once', () => {
   assert.deepEqual(g.links.filter((e) => e.type === 'mentions').map((e) => [e.from, e.to]),
     [['fact:repo/x/a', 'fact:repo/x/c'], ['fact:repo/x/c', 'fact:repo/x/a']]);
   assert.equal(g.links.length, 4);
+});
+
+test('picked links put the selection first and cap the stable remainder', () => {
+  assert.equal(typeof pickLinks, 'function');
+  const links = Array.from({ length: 205 }, (_, i) => ({ from: `f${i}`, to: 'other', type: 'mentions' }));
+  links[201].to = 'picked';
+  links[202].from = 'picked';
+  assert.deepEqual(pickLinks(links, 'picked'), {
+    rows: [links[201], links[202], ...links.slice(0, 198)], left: 5,
+  });
+  assert.deepEqual(pickLinks(links), { rows: links.slice(0, 200), left: 5 });
+  assert.deepEqual(pickLinks(links, 'absent', 2), { rows: links.slice(0, 2), left: 203 });
+  assert.deepEqual(pickLinks([], 'picked'), { rows: [], left: 0 });
+  assert.equal(links[201].to, 'picked');
+});
+
+test('mentions and issue refs scan only the first 20,000 characters', () => {
+  const prefix = 'x'.repeat(20000);
+  const g = buildGraph([
+    fact('repo/x/a', prefix + ' repo/x/b #42'),
+    fact('repo/x/b', prefix + ' #42'),
+    fact('repo/x/c', ' '.repeat(19988) + 'repo/x/d #43'),
+    fact('repo/x/d', ' '.repeat(19997) + '#43'),
+  ]);
+  assert.deepEqual(edges(g, 'mentions'), [['fact:repo/x/c', 'fact:repo/x/d']]);
+  assert.deepEqual(g.nodes.filter((n) => n.type === 'ref').map((n) => n.id), ['ref:repo/x/#43']);
+  assert.equal(g.partial, 2);
+});
+
+test('partial counts each drawn fact cut by length or distinct issues once', () => {
+  const issues = Array.from({ length: 51 }, (_, i) => '#' + i).join(' ');
+  const g = buildGraph([
+    fact('repo/x/a', issues + ' ' + 'x'.repeat(20000)),
+    fact('repo/x/b', issues),
+    fact('repo/x/c', Array.from({ length: 50 }, (_, i) => '#' + i).join(' ') + ' #0 #0'),
+    fact('repo/x/d', 'x'.repeat(20000)),
+    fact('repo/x/e', 'x'.repeat(20001), { relates_to: ['repo/x/d'] }),
+  ]);
+  assert.equal(g.partial, 3);
+  assert.deepEqual(edges(g, 'relates'), [['fact:repo/x/e', 'fact:repo/x/d']]);
+  assert.equal(g.refsLeft, 0);
+  assert.equal(buildGraph([fact('repo/x/a', issues)], { max: 0 }).partial, 0);
+  assert.equal(filterGraph([fact('repo/x/a', issues), fact('repo/y/b', issues)], 'repo/y/').partial, 1);
 });
 
 test('folder filters keep no-prefix and repo keys apart', () => {

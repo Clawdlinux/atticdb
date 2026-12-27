@@ -1325,7 +1325,9 @@ So on Linux it always prints a hint to open the link by hand. `--no-open` skips 
 
 The Graph screen draws the newest 300 facts and their links. Pick a folder to narrow it, or a fact to see its value.
 It draws `meta.relates_to`, whole-key mentions and issues shared by 2 facts in the same folder.
-The Links card lists those links as text. Graph is read-only, even with `--allow-forget`.
+It scans the first 20,000 characters and 50 distinct issue numbers per fact.
+The Links card and each Details direction show up to 200 links.
+Graph is read-only, even with `--allow-forget`.
 
 The page reads the secret from the link's fragment, which a browser never sends to a server.
 It sends the secret back in the `X-Atticdb-Studio` header. The tenant token stays in the studio, and no response carries it.
