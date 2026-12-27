@@ -468,9 +468,11 @@ fn apply(chosen: &[(Harness, Options)], seed: Option<&seed::Plan>) -> u8 {
         // What is installed, not what was asked for: --no-hook keeps an older hook, and a
         // hook that was asked for may have been skipped.
         let installed = connect::connect(harness, Options { hook: true, ..options }, Mode::Plan);
-        let hook = installed.hook.is_some_and(State::in_place) && !installed.hooks_off;
+        // One that would be updated is there already, and still loads memory.
+        let there = |state: State| state.in_place() || state == State::Updated;
+        let hook = installed.hook.is_some_and(there) && !installed.hooks_off;
         has_hook |= hook;
-        if !hook && !installed.hooks_off {
+        if !hook && !plan.hooks_off {
             next.push(format!(
                 "{}: no chat-start hook. Ask your agent to check AtticDB memory.",
                 title(harness)

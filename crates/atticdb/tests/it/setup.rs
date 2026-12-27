@@ -1447,12 +1447,20 @@ fn setup_and_doctor_connect_gemini() {
         let ok = format!("\nGemini CLI:\n  parts: ok\n  binary: ok\n{hook}");
         assert!(out.contains(&ok), "{options:?}: {out}");
         if options.is_empty() {
-            // --no-hook leaves the hook already installed, so new chats still load memory.
-            let args = ["--yes", "--harness", "gemini", "--no-hook"];
-            let (code, out, err) = setup(&home, &dir.0, &empty, &[], &args, "");
-            assert_eq!(code, Some(0), "{out}{err}");
-            assert!(out.contains("Start new chat sessions to load memory."), "{out}");
-            assert!(!out.contains("no chat-start hook"), "{out}");
+            // --no-hook leaves the hook already installed, so new chats still load memory. So
+            // does a hook with another timeout, but not one the config turns off.
+            let mut timed = settings.clone();
+            timed["hooks"]["SessionStart"][0]["hooks"][0]["timeout"] = json!(9_999);
+            let mut off = settings.clone();
+            off["hooksConfig"] = json!({"enabled": false});
+            for (config, loads) in [(settings, true), (timed, true), (off, false)] {
+                std::fs::write(gemini.join("settings.json"), config.to_string()).unwrap();
+                let args = ["--yes", "--harness", "gemini", "--no-hook"];
+                let (code, out, err) = setup(&home, &dir.0, &empty, &[], &args, "");
+                assert_eq!(code, Some(0), "{config}: {out}{err}");
+                let start = out.contains("Start new chat sessions to load memory.");
+                assert_eq!((start, out.contains("no chat-start hook")), (loads, !loads), "{out}");
+            }
         }
     }
 }
