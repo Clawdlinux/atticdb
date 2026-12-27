@@ -254,6 +254,17 @@ pub(crate) fn prefixes(repo: &str) -> [String; 2] {
     ["user/".into(), format!("repo/{repo}/")]
 }
 
+/// The first-run block for `repo`. The name shows newlines as spaces. The key prefix is a JSON
+/// string, so it stays exact on 1 line.
+pub(crate) fn first_run(repo: &str) -> String {
+    let (name, prefix) = (line(&json!(repo), usize::MAX), json!(format!("repo/{repo}/")));
+    format!(
+        "AtticDB memory for repo {name}: nothing saved yet.\n\
+         When the user states a lasting rule or decision, offer to save it with fact_set \
+         under {prefix}. Personal rules go under \"user/\"."
+    )
+}
+
 /// Up to `want` facts under `prefix`, in key order, leaving out those under `skip`. A page may
 /// stop short at its byte or scan budget, so it follows `next`. A `next` under `skip` jumps
 /// past that subtree. Every read shares the home's deadline, which ends the paging too.
@@ -331,17 +342,30 @@ fn block_in(mut home: HomeReader, lookup: &Lookup) -> Result<Option<String>, Str
     // Last, so it spends no budget the reads above need. The line is a hint, not memory, so
     // a failed read leaves it out and says why on stderr (#220). It shows even with no
     // memory lines, so a chat in a repo with no notes still finds the others.
+    let mut sessions_read = true;
     let hint = match home.session_names() {
         Ok(names) => others(names, repo),
         Err(error) => {
             let _ = writeln!(std::io::stderr(), "atticdb: sessions hint left out: {error}");
+            sessions_read = false;
             None
         }
     };
     // From the cache alone, so the hook never waits on the network.
     let update = lookup.dir().ok().and_then(|dir| crate::update::hook_notice(&dir));
     if lines.is_empty() && hint.is_none() && update.is_none() {
-        return Ok(None);
+        // Other sessions may hold notes, so don't say nothing is saved.
+        if !sessions_read {
+            return Ok(None);
+        }
+        return match facts(&mut home, "", Some(crate::scope::RESERVED), 1) {
+            Ok(facts) if facts.is_empty() => Ok(Some(first_run(repo))),
+            Ok(_) => Ok(None),
+            Err(error) => {
+                let _ = writeln!(std::io::stderr(), "atticdb: first-run facts left out: {error}");
+                Ok(None)
+            }
+        };
     }
     // Codex read the old, shorter header as "this is all the memory there is" (#122). Dates
     // are absolute, so the block stays the same until memory changes (#217).

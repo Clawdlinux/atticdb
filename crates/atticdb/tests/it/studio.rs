@@ -168,6 +168,8 @@ fn studio_forwards_reads_and_refuses_the_rest() {
     std::fs::create_dir_all(home.join("app/.git")).unwrap();
     let data = data_dir(&home);
     let _holders = Holders(vec![data.clone()]);
+    let studio = Studio::start(&home, &["--no-open"], &[]);
+    assert_eq!(studio.get("/api/block?repo=app", true).json()["from"], json!([]));
     seed(&home, &["fact", "set", "--key", "user/style", "--content", "short sentences"]);
     seed(&home, &["fact", "set", "--key", "repo/app/build", "--content", "cargo build"]);
     for agent in ["copilot", "vscode-copilot"] {
@@ -184,7 +186,6 @@ fn studio_forwards_reads_and_refuses_the_rest() {
     let tenants = serde_json::from_slice::<Value>(&std::fs::read(&config).unwrap()).unwrap();
     let token = tenants["tenants"][0]["token"].as_str().unwrap().to_owned();
     let store = Via::Unix(data.join(atticdb::listen::SOCKET_NAME));
-    let studio = Studio::start(&home, &["--no-open"], &[]);
     let linked = json!({"key": "repo/app/build", "content": "cargo build", "agent": "copilot",
                         "idem_key": "studio-graph-link", "meta": {"relates_to": ["user/style"]}});
     let (status, put) =

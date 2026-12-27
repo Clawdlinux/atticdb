@@ -277,15 +277,23 @@ fn setup_asks_and_stops_without_answers() {
     let own = "keep the user's instructions, which mention atticdb";
     let config_dir = [("CLAUDE_CONFIG_DIR", "rel")];
     let codex = ["--yes", "--harness", "codex"];
+    let cursor = ["--harness", "cursor"];
     let dry = ["--dry-run", "--yes", "--harness"];
     let (dry_claude, dry_codex) =
         ([&dry[..], &["claude-code"]].concat(), [&dry[..], &["codex"]].concat());
     let dry_both = [&dry[..], &["claude-code,codex"]].concat();
     let codex_home = [("CODEX_HOME", "rel")];
     let skipped = "\n  SessionStart hook: skipped, ";
-    let rows: [Row<'_>; 19] = [
+    let rows: [Row<'_>; 26] = [
         ("claude-code and codex", &[], &terminal, &path, "claude-code,codex\n\nn\ny\n", 0, ""),
-        ("declined", &[], &terminal, &path, "codex\nn\n\nno\n", 0, "N] Nothing changed.\n"),
+        ("declined", &[], &terminal, &path, "codex\nn\n\nno\n", 0, "n] Nothing changed."),
+        ("Apply empty", &cursor, &terminal, &path, "\n", 0, "Applying:"),
+        ("Apply yes", &cursor, &terminal, &path, "YeS\n", 0, "Applying:"),
+        ("Apply invalid", &cursor, &terminal, &path, "maybe\nn\n", 0, "Nothing changed."),
+        ("Apply no", &cursor, &terminal, &path, "NO\n", 0, "Nothing changed."),
+        ("Apply no on PATH", &cursor, &terminal, &found, "n\n", 0, "Nothing changed."),
+        ("Apply end", &cursor, &terminal, &path, "", 2, "no answer on stdin"),
+        ("Apply invalid limit", &cursor, &terminal, &path, "a\nb\nc\n", 2, "after 3 tries"),
         ("not a terminal", &[], &[], &path, "claude-code\n\n\ny\n", 2, needs),
         ("end of stdin", &[], &terminal, &path, "claude-code\n", 2, "no answer on stdin"),
         ("3 unknown apps", &[], &terminal, &path, "claude\nvs code\ncodex,\n", 2, "after 3 tries"),
@@ -352,6 +360,33 @@ fn setup_asks_and_stops_without_answers() {
         let (code, out, err) = setup(&home, &dir.0, path, env, args, stdin);
         assert_eq!(code, Some(wanted), "{case}: {out}{err}");
         assert!(out.contains(said) || err.contains(said), "{case}: {out}{err}");
+        if case.starts_with("Apply ") {
+            assert!(out.contains("Apply? [Y/n] "), "{case}: {out}");
+            let atticdb = if case.ends_with("on PATH") { "atticdb".into() } else { typed_exe() };
+            let hint = format!("Nothing changed. To set it up later, run: {atticdb} setup\n");
+            if case == "Apply empty" || case == "Apply yes" {
+                assert!(home.join(".cursor/mcp.json").is_file(), "{case}: {out}");
+            } else {
+                assert_eq!(tree(&home), before, "{case}: nothing written");
+                if wanted == 0 {
+                    assert!(out.ends_with(&hint), "{case}: {out}");
+                } else {
+                    assert!(!out.contains("Nothing changed."), "{case}: {out}");
+                    assert_eq!(
+                        err.matches("no answer on stdin").count(),
+                        usize::from(case == "Apply end")
+                    );
+                }
+            }
+            if case == "Apply invalid" {
+                assert_eq!(out.matches("Apply? [Y/n] ").count(), 2, "{out}");
+                assert_eq!(out.matches("Answer y or n.").count(), 1, "{out}");
+            }
+            if case == "Apply invalid limit" {
+                assert_eq!(out.matches("Apply? [Y/n] ").count(), 3, "{out}");
+            }
+            continue;
+        }
         if case == "own guide" {
             let (plan, applying) = out.split_once("Applying:\n").unwrap();
             let user = guides.join("x.instructions.md");
@@ -393,14 +428,32 @@ fn setup_asks_and_stops_without_answers() {
             assert!(out.ends_with(&try_it(&dir.0, &atticdb)), "{case}: {out}");
             continue;
         }
+        if case == "declined" {
+            assert!(
+                out.contains(&format!(
+                    "n] Nothing changed. To set it up later, run: {atticdb} setup\n"
+                )),
+                "{case}: {out}"
+            );
+        }
         if case.starts_with("Codex hook") {
             let (_, next) = out.split_once("\nNext:\n").unwrap();
             assert!(!next.contains("approve"), "{case}: {out}");
-            assert!(next.contains("  Start new chat sessions to load memory.\n"), "{case}: {out}");
+            assert!(!next.contains("Start new chat sessions"), "{case}: {out}");
+            let none = "  Codex: no chat-start hook. Ask your agent to check AtticDB memory.\n";
+            assert_eq!(next.contains(none), case == "Codex hook skipped", "{case}: {out}");
             let off =
                 "  Codex: hooks are off ([features] hooks = false in config.toml), so memory \
                        won't load at chat start. Remove that line to turn them on.\n";
             assert_eq!(next.contains(off), case == "Codex hooks off", "{case}: {out}");
+            if case == "Codex hooks off" {
+                assert!(
+                    next.contains(
+                        "Then open a new chat and ask: check AtticDB memory for this repo's rules."
+                    ),
+                    "{case}: {out}"
+                );
+            }
             assert!(codex_dir.join("config.toml").is_file(), "{case}");
             continue;
         }
@@ -467,7 +520,7 @@ fn setup_asks_and_stops_without_answers() {
                      and save Claude Code's compaction summaries? [Y/n] Save notes without asking? (Claude Code and Codex. Saving \
                      a rule always asks.) [Y/n] Plan:\nClaude Code:\n";
         assert!(out.starts_with(asked), "{case}: {out}");
-        assert!(out.contains("Apply? [y/N] Applying:\n"), "{case}: {out}");
+        assert!(out.contains("Apply? [Y/n] Applying:\n"), "{case}: {out}");
         assert!(out.contains("\n2 connected, 0 with skipped parts.\n"), "{case}: {out}");
         assert!(out.contains("\n  Claude Code: ok\n  Codex: ok\n"), "{case}: {out}");
         let next = format!(
@@ -1155,10 +1208,38 @@ fn setup_detects_new_apps() {
     for (_, title, _) in plain_apps(&home) {
         assert!(out.contains(&format!("\n  {title}: ok\n")), "{title}: {out}");
         assert!(out.contains(&format!("\n  Restart {title} to load it.\n")), "{title}: {out}");
+        assert!(
+            out.contains(&format!(
+                "\n  {title}: no chat-start hook. Ask your agent to check AtticDB memory.\n"
+            )),
+            "{title}: {out}"
+        );
     }
+    assert!(!out.contains("Start new chat sessions to load memory."), "{out}");
+    assert!(
+        out.contains("Then open a new chat and ask: check AtticDB memory for this repo's rules."),
+        "{out}"
+    );
     let (code, out, err) = setup(&home, &dir.0, &empty, &[], &args, "");
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(!out.contains("Restart "), "{out}");
+    for (_, title, _) in plain_apps(&home) {
+        assert!(
+            out.contains(&format!(
+                "\n  {title}: no chat-start hook. Ask your agent to check AtticDB memory.\n"
+            )),
+            "{title}: {out}"
+        );
+    }
+    let args = ["--yes", "--harness", "cursor,vscode"];
+    let (code, out, err) = setup(&home, &dir.0, &empty, &[], &args, "");
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("Start new chat sessions to load memory."), "{out}");
+    assert!(
+        out.contains("Cursor: no chat-start hook. Ask your agent to check AtticDB memory."),
+        "{out}"
+    );
+    assert!(out.contains("Then open a new chat and ask: what are this repo's rules?"), "{out}");
 }
 
 /// Doctor shows each connected new app's entry as ok, and an entry that runs a binary that
@@ -1267,6 +1348,17 @@ fn setup_and_doctor_report_gemini_hooks_off() {
         let note = format!("\n  note: {} {why}, so Gemini CLI", file.display());
         assert!(out.contains(&note), "{case}: {out}");
         assert!(out.contains(&format!("\n  {GEMINI_HOOKS_OFF}\n")), "{case}: {out}");
+        assert!(
+            !out.contains("Start new chat sessions to load memory.")
+                && !out.contains("no chat-start hook"),
+            "{case}: {out}"
+        );
+        assert!(
+            out.contains(
+                "Then open a new chat and ask: check AtticDB memory for this repo's rules."
+            ),
+            "{case}: {out}"
+        );
         let doctor = ["--harness", "gemini"];
         let (code, out, err) = atticdb("doctor", &home, &dir.0, &empty, &[], &doctor, "");
         assert_eq!(code, Some(0), "{case}: {out}{err}");
@@ -1323,6 +1415,23 @@ fn setup_and_doctor_connect_gemini() {
         let (code, out, err) = setup(&home, &dir.0, &empty, &[], &args, "");
         assert_eq!(code, Some(0), "{options:?}: {out}{err}");
         assert!(out.contains("\n  Gemini CLI: ok\n"), "{options:?}: {out}");
+        assert_eq!(
+            out.contains("Start new chat sessions to load memory."),
+            options.is_empty(),
+            "{options:?}: {out}"
+        );
+        assert_eq!(
+            out.contains("Gemini CLI: no chat-start hook. Ask your agent to check AtticDB memory."),
+            !options.is_empty(),
+            "{options:?}: {out}"
+        );
+        assert_eq!(
+            out.contains(
+                "Then open a new chat and ask: check AtticDB memory for this repo's rules."
+            ),
+            !options.is_empty(),
+            "{options:?}: {out}"
+        );
         let settings: Value =
             serde_json::from_slice(&std::fs::read(gemini.join("settings.json")).unwrap()).unwrap();
         assert_eq!(
@@ -1337,6 +1446,35 @@ fn setup_and_doctor_connect_gemini() {
         let hook = if options.is_empty() { "  hook: ok\n" } else { "" };
         let ok = format!("\nGemini CLI:\n  parts: ok\n  binary: ok\n{hook}");
         assert!(out.contains(&ok), "{options:?}: {out}");
+        if options.is_empty() {
+            // --no-hook leaves the hook already installed, so new chats still load memory. An
+            // outdated one may not work, and hooks the config turns off never run.
+            let mut old = settings.clone();
+            old["hooks"]["SessionStart"][0]["hooks"][0]["timeout"] = json!(9_999);
+            let mut off = settings.clone();
+            off["hooksConfig"] = json!({"enabled": false});
+            let start = "Start new chat sessions to load memory.";
+            let outdated = "Gemini CLI: an outdated chat-start hook is still there. Run setup \
+                            without --no-hook to update it.";
+            let none = "Gemini CLI: no chat-start hook.";
+            let mut both = old.clone();
+            both["hooksConfig"] = off["hooksConfig"].clone();
+            let rows: [(Value, &[&str]); 4] = [
+                (settings, &[start]),
+                (old, &[outdated]),
+                (off, &[GEMINI_HOOKS_OFF]),
+                (both, &[GEMINI_HOOKS_OFF, outdated]),
+            ];
+            for (config, said) in rows {
+                std::fs::write(gemini.join("settings.json"), config.to_string()).unwrap();
+                let args = ["--yes", "--harness", "gemini", "--no-hook"];
+                let (code, out, err) = setup(&home, &dir.0, &empty, &[], &args, "");
+                assert_eq!(code, Some(0), "{config}: {out}{err}");
+                for line in [start, outdated, none, GEMINI_HOOKS_OFF] {
+                    assert_eq!(out.contains(line), said.contains(&line), "{line}: {out}");
+                }
+            }
+        }
     }
 }
 
@@ -1419,7 +1557,13 @@ fn setup_imports_repo_files_as_facts() {
     let (code, out, err) = run(&[], &terminal, "\nn\n");
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(out.contains(&format!("{import}Plan:\n")), "{out}");
-    assert!(out.contains(&format!("\n{plan}Apply? [y/N] Nothing changed.\n")), "{out}");
+    assert!(
+        out.contains(&format!(
+            "\n{plan}Apply? [Y/n] Nothing changed. To set it up later, run: {} setup\n",
+            typed_exe()
+        )),
+        "{out}"
+    );
     assert!(tree(&home).values().all(Option::is_none), "a no wrote nothing");
     let (code, out, err) = run(&["--dry-run"], &terminal, "n\n");
     assert_eq!(code, Some(0), "{out}{err}");
