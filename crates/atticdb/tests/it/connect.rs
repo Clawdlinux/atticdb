@@ -1018,19 +1018,28 @@ fn connect_claude_code_adds_its_parts() {
     assert_eq!(*compact, format!("'{path}' hook post-compact --harness claude-code"));
     assert_eq!(read(&home.join(".claude.json"))["mcpServers"]["atticdb"]["command"], path);
     std::fs::write(home.join("stdin"), support::cwd(&home)).unwrap();
+    // Starts the server first. A slow start would spend the hook's 3 s and print `{}`.
+    let mut list = support::command(&hostile);
+    list.args(["fact", "list", "--prefix", "user/"])
+        .current_dir(&home)
+        .env("HOME", &home)
+        .stdin(Stdio::null());
+    let (status, said) = Process::start(&mut list).wait();
+    assert_eq!(status.code(), Some(0), "{said}");
     let mut sh = support::command("sh");
     sh.args(["-c", &format!("{} < stdin", hook.as_str().unwrap())]);
     sh.current_dir(&home).env("HOME", &home).stdin(Stdio::null());
-    let (status, out) = Process::start(&mut sh).wait();
-    assert_eq!(status.code(), Some(0), "{out}");
-    let out: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+    let (status, said) = Process::start(&mut sh).wait();
+    assert_eq!(status.code(), Some(0), "{said}");
+    let out: Value = serde_json::from_str(said.lines().next().unwrap()).unwrap();
     let block = "AtticDB memory for repo q: nothing saved yet.\n\
                  When the user states a lasting rule or decision, offer to save it with fact_set \
                  under repo/q/. Personal rules go under user/.";
     assert_eq!(
         out,
         json!({"hookSpecificOutput":
-        {"hookEventName": "SessionStart", "additionalContext": block}})
+        {"hookEventName": "SessionStart", "additionalContext": block}}),
+        "{said}"
     );
     let (code, out) = run(&home, None, &bin, &[], &["disconnect", "claude-code"]);
     assert_eq!(code, Some(0), "{out}");

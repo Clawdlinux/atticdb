@@ -494,6 +494,8 @@ fn session_start_shows_a_first_run_block_only_when_no_facts_exist() {
     let repo = home.join("my repo");
     std::fs::create_dir_all(&repo).unwrap();
     let _holders = Holders(vec![data_dir(&home)]);
+    // Starts the server first. A slow start would spend the hook's 3 s and print `{}`.
+    seed(&home, &["fact", "list", "--prefix", "user/"]);
     let run = |harness: Option<&str>| {
         let args = ["hook", "session-start"];
         let args = match harness {
@@ -520,11 +522,7 @@ fn session_start_shows_a_first_run_block_only_when_no_facts_exist() {
     ] {
         let (out, err) = run(harness);
         assert_eq!(out, *shape, "{harness:?}: {err}");
-        assert!(
-            err.is_empty()
-                || (harness.is_none() && err.starts_with("atticdb: started server pid ")),
-            "{harness:?}: {err}"
-        );
+        assert!(err.is_empty(), "{harness:?}: {err}");
     }
     let special = home.join("my $`\"\\!\nrepo");
     std::fs::create_dir(&special).unwrap();
