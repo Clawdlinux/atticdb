@@ -187,15 +187,15 @@ pub fn run(flags: Flags) -> u8 {
         return planned;
     }
     if ask {
-        match asker.line("Apply? [y/N] ") {
-            None => {
-                eprintln!("atticdb: no answer on stdin. {NEEDS_TERMINAL}");
-                return 2;
-            }
-            Some(answer) if yes_no(&answer) == Some(true) => {}
-            Some(_) => {
-                println!("Nothing changed.");
+        match asker.ask("Apply? [Y/n] ", true, yes_no, "Answer y or n.") {
+            Ok(true) => {}
+            Ok(false) => {
+                println!("Nothing changed. To set it up later, run: {} setup", typed());
                 return 0;
+            }
+            Err(error) => {
+                eprintln!("atticdb: {error}");
+                return 2;
             }
         }
     }

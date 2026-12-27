@@ -277,15 +277,23 @@ fn setup_asks_and_stops_without_answers() {
     let own = "keep the user's instructions, which mention atticdb";
     let config_dir = [("CLAUDE_CONFIG_DIR", "rel")];
     let codex = ["--yes", "--harness", "codex"];
+    let cursor = ["--harness", "cursor"];
     let dry = ["--dry-run", "--yes", "--harness"];
     let (dry_claude, dry_codex) =
         ([&dry[..], &["claude-code"]].concat(), [&dry[..], &["codex"]].concat());
     let dry_both = [&dry[..], &["claude-code,codex"]].concat();
     let codex_home = [("CODEX_HOME", "rel")];
     let skipped = "\n  SessionStart hook: skipped, ";
-    let rows: [Row<'_>; 19] = [
+    let rows: [Row<'_>; 26] = [
         ("claude-code and codex", &[], &terminal, &path, "claude-code,codex\n\nn\ny\n", 0, ""),
-        ("declined", &[], &terminal, &path, "codex\nn\n\nno\n", 0, "N] Nothing changed.\n"),
+        ("declined", &[], &terminal, &path, "codex\nn\n\nno\n", 0, "n] Nothing changed."),
+        ("Apply empty", &cursor, &terminal, &path, "\n", 0, "Applying:"),
+        ("Apply yes", &cursor, &terminal, &path, "YeS\n", 0, "Applying:"),
+        ("Apply invalid", &cursor, &terminal, &path, "maybe\nn\n", 0, "Nothing changed."),
+        ("Apply no", &cursor, &terminal, &path, "NO\n", 0, "Nothing changed."),
+        ("Apply no on PATH", &cursor, &terminal, &found, "n\n", 0, "Nothing changed."),
+        ("Apply end", &cursor, &terminal, &path, "", 2, "no answer on stdin"),
+        ("Apply invalid limit", &cursor, &terminal, &path, "a\nb\nc\n", 2, "after 3 tries"),
         ("not a terminal", &[], &[], &path, "claude-code\n\n\ny\n", 2, needs),
         ("end of stdin", &[], &terminal, &path, "claude-code\n", 2, "no answer on stdin"),
         ("3 unknown apps", &[], &terminal, &path, "claude\nvs code\ncodex,\n", 2, "after 3 tries"),
@@ -352,6 +360,33 @@ fn setup_asks_and_stops_without_answers() {
         let (code, out, err) = setup(&home, &dir.0, path, env, args, stdin);
         assert_eq!(code, Some(wanted), "{case}: {out}{err}");
         assert!(out.contains(said) || err.contains(said), "{case}: {out}{err}");
+        if case.starts_with("Apply ") {
+            assert!(out.contains("Apply? [Y/n] "), "{case}: {out}");
+            let atticdb = if case.ends_with("on PATH") { "atticdb".into() } else { typed_exe() };
+            let hint = format!("Nothing changed. To set it up later, run: {atticdb} setup\n");
+            if case == "Apply empty" || case == "Apply yes" {
+                assert!(home.join(".cursor/mcp.json").is_file(), "{case}: {out}");
+            } else {
+                assert_eq!(tree(&home), before, "{case}: nothing written");
+                if wanted == 0 {
+                    assert!(out.ends_with(&hint), "{case}: {out}");
+                } else {
+                    assert!(!out.contains("Nothing changed."), "{case}: {out}");
+                    assert_eq!(
+                        err.matches("no answer on stdin").count(),
+                        usize::from(case == "Apply end")
+                    );
+                }
+            }
+            if case == "Apply invalid" {
+                assert_eq!(out.matches("Apply? [Y/n] ").count(), 2, "{out}");
+                assert_eq!(out.matches("Answer y or n.").count(), 1, "{out}");
+            }
+            if case == "Apply invalid limit" {
+                assert_eq!(out.matches("Apply? [Y/n] ").count(), 3, "{out}");
+            }
+            continue;
+        }
         if case == "own guide" {
             let (plan, applying) = out.split_once("Applying:\n").unwrap();
             let user = guides.join("x.instructions.md");
@@ -392,6 +427,14 @@ fn setup_asks_and_stops_without_answers() {
         if case == "VS Code, atticdb on PATH" {
             assert!(out.ends_with(&try_it(&dir.0, &atticdb)), "{case}: {out}");
             continue;
+        }
+        if case == "declined" {
+            assert!(
+                out.contains(&format!(
+                    "n] Nothing changed. To set it up later, run: {atticdb} setup\n"
+                )),
+                "{case}: {out}"
+            );
         }
         if case.starts_with("Codex hook") {
             let (_, next) = out.split_once("\nNext:\n").unwrap();
@@ -467,7 +510,7 @@ fn setup_asks_and_stops_without_answers() {
                      and save Claude Code's compaction summaries? [Y/n] Save notes without asking? (Claude Code and Codex. Saving \
                      a rule always asks.) [Y/n] Plan:\nClaude Code:\n";
         assert!(out.starts_with(asked), "{case}: {out}");
-        assert!(out.contains("Apply? [y/N] Applying:\n"), "{case}: {out}");
+        assert!(out.contains("Apply? [Y/n] Applying:\n"), "{case}: {out}");
         assert!(out.contains("\n2 connected, 0 with skipped parts.\n"), "{case}: {out}");
         assert!(out.contains("\n  Claude Code: ok\n  Codex: ok\n"), "{case}: {out}");
         let next = format!(
@@ -1419,7 +1462,13 @@ fn setup_imports_repo_files_as_facts() {
     let (code, out, err) = run(&[], &terminal, "\nn\n");
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(out.contains(&format!("{import}Plan:\n")), "{out}");
-    assert!(out.contains(&format!("\n{plan}Apply? [y/N] Nothing changed.\n")), "{out}");
+    assert!(
+        out.contains(&format!(
+            "\n{plan}Apply? [Y/n] Nothing changed. To set it up later, run: {} setup\n",
+            typed_exe()
+        )),
+        "{out}"
+    );
     assert!(tree(&home).values().all(Option::is_none), "a no wrote nothing");
     let (code, out, err) = run(&["--dry-run"], &terminal, "n\n");
     assert_eq!(code, Some(0), "{out}{err}");

@@ -191,7 +191,8 @@ The PostCompact line says what it does: `add the PostCompact hook (saves compact
 It comes from the code that writes, run in a mode that writes nothing.
 That mode runs no `claude` or `codex` command that changes anything.
 It checks an existing home as Apply would, so a home Apply refuses shows in the plan.
-Then it asks `Apply? [y/N]`.
+Then it asks `Apply? [Y/n]`. An empty answer, `y` or `yes` applies the plan, in any case.
+`n` or `no` writes nothing and prints how to run setup later. Any other answer asks again.
 It connects Copilot CLI and VS Code first, then Claude Code, then Codex.
 Then it connects Gemini CLI, Antigravity, Claude Desktop, Cursor and Windsurf, in that order.
 Each part prints 1 line, as in `atticdb connect`. An app that fails doesn't stop the others.
