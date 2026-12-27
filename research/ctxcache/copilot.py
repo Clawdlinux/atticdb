@@ -25,9 +25,9 @@ NOT_CONTENT = ("File too large", "Output too large", "Path does not exist", "Err
 TRAILER = re.compile(r"\n?<(?:shellId: [^\n>]+ completed with exit code (-?\d+)|command [^\n]*shellId[^\n]*)>\s*$")
 
 
-def session(path: str, traj: str, salt: str) -> tuple[list[Access], dict, set[str]]:
+def session(path: str, traj: str, salt: str, normalize: bool = False) -> tuple[list[Access], dict, set[str]]:
     """1 session: its accesses, its counts, and the ids of its main-agent tool calls."""
-    b = TraceBuilder(traj, salt)
+    b = TraceBuilder(traj, salt, normalize=normalize)
     requests: dict[str, dict] = {}
     ids: set[str] = set()
     window: list[int] = []  # compactions before each access
@@ -133,7 +133,7 @@ def _shell_result(content: str) -> tuple[str, int | None]:
     return content[: m.start()], (int(m.group(1)) if m.group(1) else None)
 
 
-def traces(root: str = ROOT, salt: str | None = None):
+def traces(root: str = ROOT, salt: str | None = None, normalize: bool = False):
     """Yields (trajectory id, cluster, accesses, info) per session: most tool calls
     first, then by directory name. A skipped fork yields accesses None and info {"fork": 1}."""
     salt = salt or os.urandom(16).hex()
@@ -142,7 +142,7 @@ def traces(root: str = ROOT, salt: str | None = None):
         p = os.path.join(root, d, "events.jsonl")
         if os.path.isfile(p):
             traj = hashlib.sha256(f"{salt}\0{d}".encode()).hexdigest()[:12]
-            acc, info, ids = session(p, traj, salt)
+            acc, info, ids = session(p, traj, salt, normalize)
             found.append((len(ids), d, traj, acc, info, ids))
     # Sort by the directory name, not the salted id, so the order and the kept fork
     # are the same on every run.

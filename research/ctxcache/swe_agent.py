@@ -58,8 +58,9 @@ def window(text: str):
     return m.group("path"), "\n".join(kept), lines, "\n".join(plain)
 
 
-def trajectory(row: dict, traj: str, salt: str = "ctxcache-v1", keep_text: bool = False) -> tuple[list[Access], dict]:
-    b = TraceBuilder(traj, salt, keep_text)
+def trajectory(row: dict, traj: str, salt: str = "ctxcache-v1", keep_text: bool = False,
+               normalize: bool = False) -> tuple[list[Access], dict]:
+    b = TraceBuilder(traj, salt, keep_text, normalize)
     steps = row["trajectory"]
     open_file: str | None = None
     cwd: str | None = None
