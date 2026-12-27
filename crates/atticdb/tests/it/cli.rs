@@ -162,6 +162,37 @@ fn usage_errors() {
     }
 }
 
+/// A missing required flag is named by its shell spelling, not by the MCP field name, and
+/// exits 2 before any server is reached.
+#[test]
+fn missing_flags_are_named_by_the_shell_flag() {
+    for (args, want) in [
+        (&["append"][..], "--content is required"),
+        (&["search"], "--query is required"),
+        (&["fact", "set"], "--key is required"),
+        (&["fact", "set", "--key", "k"], "--content is required, or --delete to remove the key"),
+        (&["fact", "get"], "--key is required"),
+        (&["fact", "history"], "--key is required"),
+        (&["fact", "list"], "--prefix is required"),
+        (&["file", "save"], "--path is required"),
+        (&["file", "save", "--path", "x"], "--about is required"),
+        (&["file", "get"], "--path is required"),
+    ] {
+        let dir = Dir::new();
+        let out = bare()
+            .args(args)
+            .current_dir(&dir.0)
+            .env("HOME", dir.0.join("h"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {err}");
+        assert_eq!(err, format!("atticdb: {want}\n"), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+    }
+}
+
 /// A first `append` on a fresh home starts a server and succeeds. Waiting for it is the
 /// normal path, so stderr has no "no trusted server" line. `portable` covers Windows.
 #[cfg(unix)]

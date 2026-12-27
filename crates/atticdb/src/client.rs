@@ -150,6 +150,15 @@ pub fn command(tool: &str, mut flags: HashMap<String, String>) -> u8 {
     if flags.remove("--versions").is_some() {
         args["versions"] = json!(true);
     }
+    // The MCP tool names its fields, so a missing flag is named here by its shell spelling.
+    if let Some(flag) = required_flags(tool).iter().find(|flag| args.get(&flag[2..]).is_none()) {
+        eprintln!("atticdb: {flag} is required");
+        return 2;
+    }
+    if tool == "fact_set" && args.get("content").is_none() && args.get("delete").is_none() {
+        eprintln!("atticdb: --content is required, or --delete to remove the key");
+        return 2;
+    }
     let result = match Client::new(flags) {
         Ok(mut client) => client.call(tool, &args).unwrap_or_default(),
         Err(message) => tool_error(message),
@@ -172,6 +181,20 @@ pub fn command(tool: &str, mut flags: HashMap<String, String>) -> u8 {
         3
     } else {
         1
+    }
+}
+
+/// The flags a shell verb's tool needs, as the shell spells them. `fact_set` also needs
+/// `--content` or `--delete`, which [`command`] checks itself.
+fn required_flags(tool: &str) -> &'static [&'static str] {
+    match tool {
+        "memory_append" => &["--content"],
+        "memory_search" => &["--query"],
+        "fact_set" | "fact_get" | "fact_history" => &["--key"],
+        "fact_list" => &["--prefix"],
+        "file_ref" => &["--path", "--about"],
+        "file_get" => &["--path"],
+        _ => &[],
     }
 }
 
