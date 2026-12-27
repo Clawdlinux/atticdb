@@ -23,7 +23,9 @@ def normalize(text: str) -> str:
     """The form a key hashes under --normalize: canonical JSON when the text parses as
     JSON, else every run of whitespace as 1 space. See README.md."""
     try:
-        return json.dumps(json.loads(text), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        # Decimals keep their text. A float would round 2 different values to 1.
+        parsed = json.loads(text, parse_float=lambda number: f"\0float {number}")
+        return json.dumps(parsed, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     except (ValueError, RecursionError):
         return " ".join(text.split())
 

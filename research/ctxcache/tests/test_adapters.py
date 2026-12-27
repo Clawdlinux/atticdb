@@ -1,7 +1,7 @@
 import pytest
 
 from research.ctxcache import copilot, openhands, swe_agent
-from research.ctxcache.trace import TraceBuilder, check, tokens
+from research.ctxcache.trace import TraceBuilder, check, normalize, tokens
 
 from .helpers import (copilot_call, copilot_session, oh_bash, oh_cat, oh_row, shape, swe_obs, swe_row,
                       swe_window)
@@ -292,3 +292,9 @@ def test_normalize_matches_reformatted_output():
         assert sum(a.sub == "reread" for a in b.accesses) == rereads, normalize
         # A match keeps the size of the first body shown.
         assert b.accesses[1].tokens == (tokens(pretty) if normalize else tokens(compact))
+
+
+def test_normalize_keeps_distinct_decimals_apart():
+    assert normalize('{"v": 9007199254740992.0}') != normalize('{"v": 9007199254740993.0}')
+    assert normalize("1.5") != normalize('"1.5"')
+    assert normalize('{"v":  1.5}') == normalize('{ "v":1.5 }')
