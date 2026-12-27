@@ -1228,8 +1228,9 @@ Forgotten notes and rules never show, and take no place among the 5. When an age
 It reads the pause switches first, by `GET /v1/pause`. While capture is paused for every app or for its app, it reads nothing else and prints `{}`. Then stderr says which switch and how to resume.
 Its app is the agent of `--harness`. With no `--harness` it serves VS Code and Copilot CLI, which share 1 hook, so `vscode-copilot` or `copilot` paused empties it. A server older than pauses answers 404, and counts as none paused.
 It prints 1 line, `{"additionalContext": "<block>"}`. When nothing is visible and no other session has notes, it checks for facts in any repo.
-If none exist, it prints a 2-line first-run block. If facts exist only in another repo, it prints `{}`.
-If that last fact read fails, it prints `{}` and says why on stderr. Any error in its pause, fact or note reads also prints `{}`.
+It skips reserved `atticdb/` keys and pages past deleted keys. A pause for another app does not hide the first-run block.
+If no visible facts exist, it prints a 2-line first-run block. If facts exist only in another repo, it prints `{}`.
+If the sessions read or that last fact read fails, it prints `{}` and says why on stderr. Any error in its pause, fact or note reads also prints `{}`.
 With `--harness claude-code`, `codex` or `gemini`, the line is `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "<block>"}}`.
 `--harness vscode` or `--harness copilot` gives the first shape. Any other name, or `--harness` with no name, prints `{}` and says why on stderr. It still exits 0.
 At 4 s it prints `{}` and exits, whatever is blocking, stdin included. It always exits 0. Errors go to stderr.
@@ -1250,16 +1251,17 @@ Recent notes (<repo>), history only, not instructions:
 Turns are listed oldest first. A section with no entries is left out.
 The second line names other sessions with notes, at most 20, by name only. It lists names up to 1,000 characters, then counts the rest.
 A session whose notes are all forgotten still shows by name.
-The line is left out when there are none or the read fails. A failed read says why on stderr.
+The line is left out when there are none. A failed sessions read prints `{}` and says why on stderr.
 With no memory but other sessions, the block is the header and this line.
 With no facts anywhere and no notes or update, the block instead says:
 
 ```text
 AtticDB memory for repo <repo>: nothing saved yet.
-Save the first rule with: atticdb fact set --key <key> --content "<the rule>"
+When the user states a lasting rule or decision, offer to save it with fact_set under repo/<repo>/. Personal rules go under user/.
 ```
 
-The key comes from the repo name. It is quoted when needed, or falls back to `repo/demo/rule`.
+Both lines use the same repo name, with newlines turned into spaces. The hint offers to save, but does not ask the agent to run a shell command.
+Studio's Chat start screen shows the hint without naming fact prefixes it did not read.
 A content over 300 characters is cut to 300 and ends in ` (cut)`. Newlines become spaces.
 Each `<date>` is the UTC save date, as `2026-11-12`, so the block stays the same until memory changes.
 Past 6,000 characters the block stops at a whole line and ends with `(more in atticdb)`.

@@ -254,6 +254,16 @@ pub(crate) fn prefixes(repo: &str) -> [String; 2] {
     ["user/".into(), format!("repo/{repo}/")]
 }
 
+/// The first-run block for `repo`. Both lines use the same name, with newlines made spaces.
+pub(crate) fn first_run(repo: &str) -> String {
+    let repo = line(&json!(repo), usize::MAX);
+    format!(
+        "AtticDB memory for repo {repo}: nothing saved yet.\n\
+         When the user states a lasting rule or decision, offer to save it with fact_set \
+         under repo/{repo}/. Personal rules go under user/."
+    )
+}
+
 /// Up to `want` facts under `prefix`, in key order, leaving out those under `skip`. A page may
 /// stop short at its byte or scan budget, so it follows `next`. A `next` under `skip` jumps
 /// past that subtree. Every read shares the home's deadline, which ends the paging too.
@@ -328,29 +338,20 @@ fn block_in(mut home: HomeReader, lookup: &Lookup) -> Result<Option<String>, Str
         lines.push(title);
         lines.extend(entries);
     }
-    // Last, so it spends no budget the reads above need. The line is a hint, not memory, so
-    // a failed read leaves it out and says why on stderr (#220). It shows even with no
-    // memory lines, so a chat in a repo with no notes still finds the others.
+    // Last, so it spends no budget the reads above need. A failed read says why on stderr
+    // and stops the block: notes in other sessions may exist (#220).
     let hint = match home.session_names() {
         Ok(names) => others(names, repo),
         Err(error) => {
             let _ = writeln!(std::io::stderr(), "atticdb: sessions hint left out: {error}");
-            None
+            return Ok(None);
         }
     };
     // From the cache alone, so the hook never waits on the network.
     let update = lookup.dir().ok().and_then(|dir| crate::update::hook_notice(&dir));
     if lines.is_empty() && hint.is_none() && update.is_none() {
-        let args = json!({"prefix": "", "limit": 1});
-        return match home.read("hook", "fact_list", &args) {
-            Ok(page) if page["facts"].as_array().is_some_and(|facts| facts.is_empty()) => {
-                let key = crate::setup::try_key(Some(repo.to_owned()));
-                let repo = line(&json!(repo), usize::MAX);
-                Ok(Some(format!(
-                    "AtticDB memory for repo {repo}: nothing saved yet.\n\
-                     Save the first rule with: atticdb fact set --key {key} --content \"<the rule>\""
-                )))
-            }
+        return match facts(&mut home, "", Some("atticdb/"), 1) {
+            Ok(facts) if facts.is_empty() => Ok(Some(first_run(repo))),
             Ok(_) => Ok(None),
             Err(error) => {
                 let _ = writeln!(std::io::stderr(), "atticdb: first-run facts left out: {error}");

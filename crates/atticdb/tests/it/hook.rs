@@ -5,7 +5,7 @@ use crate::support::{
 use serde_json::{json, Value};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -486,6 +486,7 @@ fn session_start_names_other_sessions_with_no_memory() {
 
 /// An empty home shows a first-run block in each harness's shape. A fact in another repo
 /// suppresses it without making a session hint. A fact in this repo gives the normal block.
+/// A pause for a different app leaves the block alone.
 #[test]
 fn session_start_shows_a_first_run_block_only_when_no_facts_exist() {
     let dir = Dir::new();
@@ -503,11 +504,9 @@ fn session_start_shows_a_first_run_block_only_when_no_facts_exist() {
         assert_eq!(code, Some(0), "{harness:?}: {err}");
         (serde_json::from_str::<Value>(&out).unwrap(), err)
     };
-    let key = "\"repo/my repo/rule\"";
-    let first = format!(
-        "AtticDB memory for repo my repo: nothing saved yet.\n\
-         Save the first rule with: atticdb fact set --key {key} --content \"<the rule>\""
-    );
+    let first = "AtticDB memory for repo my repo: nothing saved yet.\n\
+                 When the user states a lasting rule or decision, offer to save it with fact_set \
+                 under repo/my repo/. Personal rules go under user/.";
     let plain = json!({"additionalContext": first});
     let specific = json!({"hookSpecificOutput": {"hookEventName": "SessionStart",
         "additionalContext": first}});
@@ -527,6 +526,19 @@ fn session_start_shows_a_first_run_block_only_when_no_facts_exist() {
             "{harness:?}: {err}"
         );
     }
+    let special = home.join("my $`\"\\!\nrepo");
+    std::fs::create_dir(&special).unwrap();
+    let (out, err) = hook(&home, &cwd(&special), 0, &[]);
+    assert!(err.is_empty(), "{err}");
+    let special = "AtticDB memory for repo my $`\"\\! repo: nothing saved yet.\n\
+                   When the user states a lasting rule or decision, offer to save it with fact_set \
+                   under repo/my $`\"\\! repo/. Personal rules go under user/.";
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), json!({"additionalContext": special}));
+    seed(&home, &["pause", "codex"]);
+    for (harness, shape) in [(None, &plain), (Some("claude-code"), &specific)] {
+        assert_eq!(run(harness), (shape.clone(), String::new()), "{harness:?}");
+    }
+    seed(&home, &["resume", "codex"]);
     seed(&home, &["fact", "set", "--key", "repo/other/rule", "--content", "other"]);
     assert_eq!(run(None), (json!({}), String::new()));
     seed(&home, &["fact", "set", "--key", "repo/my repo/rule", "--content", "mine"]);
@@ -544,9 +556,8 @@ fn session_start_shows_a_first_run_block_only_when_no_facts_exist() {
     assert!(err.contains("capture is paused for every app"), "{err}");
 }
 
-/// A failed sessions read leaves the line out of the block, says why on stderr, and the
-/// hook still exits 0. The fake server's replies have no `sessions` key. A failed global
-/// fact read leaves out the first-run block too.
+/// A failed sessions read suppresses the block and says why on stderr. The fake store can
+/// also fail the global fact read or leave a page empty after deleted keys.
 #[test]
 fn session_start_leaves_the_line_out_when_the_sessions_read_fails() {
     let dir = Dir::new();
@@ -557,13 +568,37 @@ fn session_start_leaves_the_line_out_when_the_sessions_read_fails() {
     let data = data_dir(&home);
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&data).unwrap();
     let socket = data.join("atticdb.sock");
-    let (global, reads) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
-    let (global_route, reads_route) = (global.clone(), reads.clone());
+    let (mode, reads) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (mode_route, reads_route) = (mode.clone(), reads.clone());
     routed_store(&socket, move |request| {
-        if global_route.load(Ordering::SeqCst) {
-            if request.contains("prefix=&limit=1") {
-                reads_route.fetch_add(1, Ordering::SeqCst);
-                return r#"{"error":"global failed"}"#.to_owned();
+        let mode = mode_route.load(Ordering::SeqCst);
+        if mode > 0 {
+            if request.starts_with("GET /v1/facts/list?prefix=&") {
+                let read = reads_route.fetch_add(1, Ordering::SeqCst);
+                if mode == 1 {
+                    return r#"{"error":"global failed"}"#.to_owned();
+                }
+                if mode == 2 {
+                    if request.contains("after=") {
+                        assert!(request.contains("after=deleted"), "{request}");
+                        return r#"{"facts":[{"key":"repo/other/rule","content":"other"}]}"#
+                            .to_owned();
+                    }
+                    return r#"{"facts":[],"next":"deleted"}"#.to_owned();
+                }
+                if mode == 3 {
+                    if request.contains("after=") {
+                        assert!(request.contains("after=atticdb%2F%F4%8F%BF%BF"), "{request}");
+                        return r#"{"facts":[]}"#.to_owned();
+                    }
+                    return r#"{"facts":[{"key":"atticdb/pause/app/codex","content":"on"}],"next":"atticdb/pause/app/codex"}"#.to_owned();
+                }
+                if mode == 4 {
+                    assert_eq!(read, 0, "{request}");
+                }
+            }
+            if mode == 4 && request.starts_with("GET /v1/sessions?") {
+                return r#"{"error":"sessions failed"}"#.to_owned();
             }
             return r#"{"facts":[],"turns":[],"sessions":[],"apps":[]}"#.to_owned();
         }
@@ -578,12 +613,10 @@ fn session_start_leaves_the_line_out_when_the_sessions_read_fails() {
         format!("pid={} instance=X unix={} tcp=none\n", std::process::id(), socket.display());
     std::fs::write(data.join("LOCK"), lock).unwrap();
     let (out, err) = hook(&home, &cwd(&repo), 0, &[]);
-    let out: Value = serde_json::from_str(&out).unwrap();
-    let block = [header("app"), "Rules:".to_owned(), "- user/x: y".to_owned()].join("\n");
-    assert_eq!(out, json!({"additionalContext": block}), "{err}");
+    assert_eq!(out, "{}\n", "{err}");
     assert!(err.contains("atticdb: sessions hint left out: "), "{err}");
     assert_eq!(reads.load(Ordering::SeqCst), 0);
-    global.store(true, Ordering::SeqCst);
+    mode.store(1, Ordering::SeqCst);
     let (out, err) = hook(&home, &cwd(&repo), 0, &[]);
     assert_eq!(out, "{}\n", "{err}");
     assert_eq!(reads.load(Ordering::SeqCst), 1);
@@ -591,6 +624,31 @@ fn session_start_leaves_the_line_out_when_the_sessions_read_fails() {
         err.contains("atticdb: first-run facts left out: fact_list failed: global failed"),
         "{err}"
     );
+    mode.store(2, Ordering::SeqCst);
+    reads.store(0, Ordering::SeqCst);
+    let (out, err) = hook(&home, &cwd(&repo), 0, &[]);
+    assert_eq!(out, "{}\n", "{err}");
+    assert!(err.is_empty(), "{err}");
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    mode.store(3, Ordering::SeqCst);
+    reads.store(0, Ordering::SeqCst);
+    let (out, err) = hook(&home, &cwd(&repo), 0, &[]);
+    let first = "AtticDB memory for repo app: nothing saved yet.\n\
+                 When the user states a lasting rule or decision, offer to save it with fact_set \
+                 under repo/app/. Personal rules go under user/.";
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap(),
+        json!({"additionalContext": first}),
+        "{err}"
+    );
+    assert!(err.is_empty(), "{err}");
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    mode.store(4, Ordering::SeqCst);
+    reads.store(0, Ordering::SeqCst);
+    let (out, err) = hook(&home, &cwd(&repo), 0, &[]);
+    assert_eq!(out, "{}\n", "{err}");
+    assert!(err.contains("atticdb: sessions hint left out: hook failed: sessions failed"), "{err}");
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
 }
 
 /// The line naming the sessions `list`, after the header.

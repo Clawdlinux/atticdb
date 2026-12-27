@@ -794,9 +794,10 @@ async function showBlock(body, repo, copyInto, more) {
     return b;
   }
   const cut = b.block.endsWith('\n(more in atticdb)');
+  const shown = sections(b.block);
   put(done(body), meter(b.chars, b.max),
-    h('p', { class: 'facts-line' }, sections(b.block).map((x) => h('span', null, x.name.replace(/ \(.*$/, ''), ' ', h('b', null, fig(String(x.items))))),
-      cut ? h('span', null, 'Cut at the cap. The rest stays in atticdb.') : null),
+    shown.length || cut ? h('p', { class: 'facts-line' }, shown.map((x) => h('span', null, x.name.replace(/ \(.*$/, ''), ' ', h('b', null, fig(String(x.items))))),
+      cut ? h('span', null, 'Cut at the cap. The rest stays in atticdb.') : null) : null,
     blockText(b.block),
     more ? h('p', { class: 'block-foot' }, h('a', { class: 'link', href: more }, 'Read it in full')) : null);
   if (copyInto && navigator.clipboard) {
@@ -1741,7 +1742,7 @@ async function treeScreen(main, p) {
     const folders = [...root.kids.values()].filter((k) => !k.fact).length;
     const m = ctx.marks;
     const block = !m ? '' : m.from.length ? [' A new chat in ', h('b', null, m.repo), ' reads facts from ', m.from.map((x, i) => [i ? ' and ' : '', code(x)]), '.']
-      : [' A new chat in ', h('b', null, m.repo), ' starts with no memory block.'];
+      : [' A new chat in ', h('b', null, m.repo), m.hasBlock ? ' starts with a first-run hint.' : ' starts with no memory block.'];
     say(finding, `${count(facts.length, 'fact')} hold a value, in ${count(folders, 'top folder')}.`, next !== null ? ' More keys follow.' : '', block);
   };
   paint();
@@ -1785,7 +1786,7 @@ async function treeScreen(main, p) {
     return;
   }
   if (id !== renderId) return;
-  ctx.marks = { repo, from: Array.isArray(b.from) ? b.from : [], each: b.facts_per_prefix };
+  ctx.marks = { repo, from: Array.isArray(b.from) ? b.from : [], each: b.facts_per_prefix, hasBlock: typeof b.block === 'string' };
   for (const prefix of ctx.marks.from) treeReveal(ctx, prefix);
   for (const path of ctx.folders.keys()) treeMark(ctx, path);
   tell();
