@@ -1222,7 +1222,9 @@ A window cut short by its 8 MiB cap hides older turns, so then it may show fewer
 Forgotten notes and rules never show, and take no place among the 5. When an agent's newest notes are forgotten, the hook reads further back in its session. That takes at most 2 more reads, after its fact and note reads.
 It reads the pause switches first, by `GET /v1/pause`. While capture is paused for every app or for its app, it reads nothing else and prints `{}`. Then stderr says which switch and how to resume.
 Its app is the agent of `--harness`. With no `--harness` it serves VS Code and Copilot CLI, which share 1 hook, so `vscode-copilot` or `copilot` paused empties it. A server older than pauses answers 404, and counts as none paused.
-It prints 1 line, `{"additionalContext": "<block>"}`. With no memory and no other sessions, or on any error in its pause, fact or note reads, it prints `{}`.
+It prints 1 line, `{"additionalContext": "<block>"}`. When nothing is visible and no other session has notes, it checks for facts in any repo.
+If none exist, it prints a 2-line first-run block. If facts exist only in another repo, it prints `{}`.
+If that last fact read fails, it prints `{}` and says why on stderr. Any error in its pause, fact or note reads also prints `{}`.
 With `--harness claude-code`, `codex` or `gemini`, the line is `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "<block>"}}`.
 `--harness vscode` or `--harness copilot` gives the first shape. Any other name, or `--harness` with no name, prints `{}` and says why on stderr. It still exits 0.
 At 4 s it prints `{}` and exits, whatever is blocking, stdin included. It always exits 0. Errors go to stderr.
@@ -1245,6 +1247,14 @@ The second line names other sessions with notes, at most 20, by name only. It li
 A session whose notes are all forgotten still shows by name.
 The line is left out when there are none or the read fails. A failed read says why on stderr.
 With no memory but other sessions, the block is the header and this line.
+With no facts anywhere and no notes or update, the block instead says:
+
+```text
+AtticDB memory for repo <repo>: nothing saved yet.
+Save the first rule with: atticdb fact set --key <key> --content "<the rule>"
+```
+
+The key comes from the repo name. It is quoted when needed, or falls back to `repo/demo/rule`.
 A content over 300 characters is cut to 300 and ends in ` (cut)`. Newlines become spaces.
 Each `<date>` is the UTC save date, as `2026-11-12`, so the block stays the same until memory changes.
 Past 6,000 characters the block stops at a whole line and ends with `(more in atticdb)`.

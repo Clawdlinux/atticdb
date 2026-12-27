@@ -5,6 +5,8 @@ use crate::support::{
 use serde_json::{json, Value};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// A trusted fake server in `home`'s data directory. `/healthz` answers at once, any other
@@ -482,8 +484,69 @@ fn session_start_names_other_sessions_with_no_memory() {
     assert_eq!(out, json!({"additionalContext": header("app") + "\n" + &others("other")}));
 }
 
+/// An empty home shows a first-run block in each harness's shape. A fact in another repo
+/// suppresses it without making a session hint. A fact in this repo gives the normal block.
+#[test]
+fn session_start_shows_a_first_run_block_only_when_no_facts_exist() {
+    let dir = Dir::new();
+    let home = dir.0.join("h");
+    let repo = home.join("my repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let _holders = Holders(vec![data_dir(&home)]);
+    let run = |harness: Option<&str>| {
+        let args = ["hook", "session-start"];
+        let args = match harness {
+            Some(harness) => [&args[..], &["--harness", harness]].concat(),
+            None => args.to_vec(),
+        };
+        let (code, out, err) = atticdb(&home, &home, &args, &[], cwd(&repo).as_bytes(), 0);
+        assert_eq!(code, Some(0), "{harness:?}: {err}");
+        (serde_json::from_str::<Value>(&out).unwrap(), err)
+    };
+    let key = "\"repo/my repo/rule\"";
+    let first = format!(
+        "AtticDB memory for repo my repo: nothing saved yet.\n\
+         Save the first rule with: atticdb fact set --key {key} --content \"<the rule>\""
+    );
+    let plain = json!({"additionalContext": first});
+    let specific = json!({"hookSpecificOutput": {"hookEventName": "SessionStart",
+        "additionalContext": first}});
+    for (harness, shape) in [
+        (None, &plain),
+        (Some("vscode"), &plain),
+        (Some("copilot"), &plain),
+        (Some("claude-code"), &specific),
+        (Some("codex"), &specific),
+        (Some("gemini"), &specific),
+    ] {
+        let (out, err) = run(harness);
+        assert_eq!(out, *shape, "{harness:?}: {err}");
+        assert!(
+            err.is_empty()
+                || (harness.is_none() && err.starts_with("atticdb: started server pid ")),
+            "{harness:?}: {err}"
+        );
+    }
+    seed(&home, &["fact", "set", "--key", "repo/other/rule", "--content", "other"]);
+    assert_eq!(run(None), (json!({}), String::new()));
+    seed(&home, &["fact", "set", "--key", "repo/my repo/rule", "--content", "mine"]);
+    let (out, err) = run(None);
+    let day = fact_date(&home, "repo/my repo/rule");
+    let block =
+        format!("{}\nThis repo (my repo):\n- repo/my repo/rule ({day}): mine", header("my repo"));
+    assert_eq!((out, err.as_str()), (json!({"additionalContext": block}), ""));
+    seed(&home, &["fact", "set", "--key", "repo/my repo/rule", "--delete"]);
+    seed(&home, &["fact", "set", "--key", "repo/other/rule", "--delete"]);
+    assert_eq!(run(None), (plain, String::new()));
+    seed(&home, &["pause"]);
+    let (out, err) = run(None);
+    assert_eq!(out, json!({}));
+    assert!(err.contains("capture is paused for every app"), "{err}");
+}
+
 /// A failed sessions read leaves the line out of the block, says why on stderr, and the
-/// hook still exits 0. The fake server's replies have no `sessions` key.
+/// hook still exits 0. The fake server's replies have no `sessions` key. A failed global
+/// fact read leaves out the first-run block too.
 #[test]
 fn session_start_leaves_the_line_out_when_the_sessions_read_fails() {
     let dir = Dir::new();
@@ -494,7 +557,16 @@ fn session_start_leaves_the_line_out_when_the_sessions_read_fails() {
     let data = data_dir(&home);
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&data).unwrap();
     let socket = data.join("atticdb.sock");
-    routed_store(&socket, |request| {
+    let (global, reads) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+    let (global_route, reads_route) = (global.clone(), reads.clone());
+    routed_store(&socket, move |request| {
+        if global_route.load(Ordering::SeqCst) {
+            if request.contains("prefix=&limit=1") {
+                reads_route.fetch_add(1, Ordering::SeqCst);
+                return r#"{"error":"global failed"}"#.to_owned();
+            }
+            return r#"{"facts":[],"turns":[],"sessions":[],"apps":[]}"#.to_owned();
+        }
         let facts = if request.contains("prefix=user") {
             r#"[{"key":"user/x","content":"y"}]"#
         } else {
@@ -510,6 +582,15 @@ fn session_start_leaves_the_line_out_when_the_sessions_read_fails() {
     let block = [header("app"), "Rules:".to_owned(), "- user/x: y".to_owned()].join("\n");
     assert_eq!(out, json!({"additionalContext": block}), "{err}");
     assert!(err.contains("atticdb: sessions hint left out: "), "{err}");
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    global.store(true, Ordering::SeqCst);
+    let (out, err) = hook(&home, &cwd(&repo), 0, &[]);
+    assert_eq!(out, "{}\n", "{err}");
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    assert!(
+        err.contains("atticdb: first-run facts left out: fact_list failed: global failed"),
+        "{err}"
+    );
 }
 
 /// The line naming the sessions `list`, after the header.
@@ -539,7 +620,6 @@ fn session_start_prints_nothing_on_errors() {
         ("not JSON", &empty, "nope".to_owned(), 0, 0..5_000, ""),
         ("no cwd", &empty, r#"{"dir": "/tmp"}"#.to_owned(), 0, 0..5_000, ""),
         ("over 1 MiB", &empty, too_long, 0, 0..5_000, ""),
-        ("no memory", &empty, cwd(&empty.join("repo")), 0, 0..5_000, ""),
         (relative, &empty, cwd(&empty.join("repo")), 0, 0..5_000, "must be an absolute path"),
         ("data directory mode 0755", &refused, cwd(&refused.join("repo")), 0, 0..5_000, ""),
         ("1.5 s per read", &slow, cwd(&slow.join("repo")), 0, 1_400..5_000, late),

@@ -341,7 +341,22 @@ fn block_in(mut home: HomeReader, lookup: &Lookup) -> Result<Option<String>, Str
     // From the cache alone, so the hook never waits on the network.
     let update = lookup.dir().ok().and_then(|dir| crate::update::hook_notice(&dir));
     if lines.is_empty() && hint.is_none() && update.is_none() {
-        return Ok(None);
+        let args = json!({"prefix": "", "limit": 1});
+        return match home.read("hook", "fact_list", &args) {
+            Ok(page) if page["facts"].as_array().is_some_and(|facts| facts.is_empty()) => {
+                let key = crate::setup::try_key(Some(repo.to_owned()));
+                let repo = line(&json!(repo), usize::MAX);
+                Ok(Some(format!(
+                    "AtticDB memory for repo {repo}: nothing saved yet.\n\
+                     Save the first rule with: atticdb fact set --key {key} --content \"<the rule>\""
+                )))
+            }
+            Ok(_) => Ok(None),
+            Err(error) => {
+                let _ = writeln!(std::io::stderr(), "atticdb: first-run facts left out: {error}");
+                Ok(None)
+            }
+        };
     }
     // Codex read the old, shorter header as "this is all the memory there is" (#122). Dates
     // are absolute, so the block stays the same until memory changes (#217).

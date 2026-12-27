@@ -511,7 +511,7 @@ fn apply(chosen: &[(Harness, Options)], seed: Option<&seed::Plan>) -> u8 {
 /// The `--key` for the "Try it" step: `repo/<repo>/rule`, under the repo the session-start
 /// hook reads for this dir, else `demo`. A name with spaces or other shell characters is
 /// double-quoted. One that double quotes can't hold as typed uses `demo`.
-fn try_key(repo: Option<String>) -> String {
+pub(crate) fn try_key(repo: Option<String>) -> String {
     let repo = repo.unwrap_or_else(|| "demo".into());
     let key = format!("repo/{repo}/rule");
     if repo.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {

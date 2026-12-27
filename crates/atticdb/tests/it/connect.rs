@@ -1022,7 +1022,15 @@ fn connect_claude_code_adds_its_parts() {
     sh.args(["-c", &format!("{} < stdin", hook.as_str().unwrap())]);
     sh.current_dir(&home).env("HOME", &home).stdin(Stdio::null());
     let (status, out) = Process::start(&mut sh).wait();
-    assert_eq!((status.code(), out.lines().next()), (Some(0), Some("{}")), "{out}");
+    assert_eq!(status.code(), Some(0), "{out}");
+    let out: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+    let block = "AtticDB memory for repo q: nothing saved yet.\n\
+                 Save the first rule with: atticdb fact set --key repo/q/rule --content \"<the rule>\"";
+    assert_eq!(
+        out,
+        json!({"hookSpecificOutput":
+        {"hookEventName": "SessionStart", "additionalContext": block}})
+    );
     let (code, out) = run(&home, None, &bin, &[], &["disconnect", "claude-code"]);
     assert_eq!(code, Some(0), "{out}");
     let emptied = json!({"hooks": {"SessionStart": []}, "permissions": {"allow": []}});
