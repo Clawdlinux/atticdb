@@ -173,6 +173,9 @@ def test_default_dir_is_home_local_bin(server, dirs):
     result = install(dirs, base, ATTICDB_INSTALL_DIR=None)
     assert result.returncode == 0, result.stderr
     assert (home / ".local/bin/atticdb").read_bytes() == FAKE
+    readme = (INSTALL.parent / "README.md").read_text()
+    line = 'export PATH="$HOME/.local/bin:$PATH"   # also add this line to ~/.zshrc or ~/.bashrc'
+    assert line in readme.splitlines()
 
 
 def test_checksum_mismatch_installs_nothing(server, dirs):

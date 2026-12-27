@@ -31,7 +31,7 @@ Or with the release installer on macOS and Linux:
 
 ```sh
 curl -fsSL https://github.com/Clawdlinux/atticdb/releases/latest/download/install.sh | sh
-export PATH="$HOME/.local/bin:$PATH"   # needed only if the installer said it isn't on PATH
+export PATH="$HOME/.local/bin:$PATH"   # also add this line to ~/.zshrc or ~/.bashrc
 ```
 
 The installer puts `atticdb` in `~/.local/bin` and checks the download against the release's `SHA256SUMS`. It never uses sudo or edits your shell files.
