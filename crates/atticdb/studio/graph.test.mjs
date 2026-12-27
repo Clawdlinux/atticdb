@@ -44,6 +44,52 @@ test('whole keys, punctuation and separate issue folders', () => {
   assert.equal(edges(g, 'ref').filter(([, to]) => to === 'ref:repo/x/#12').length, 3);
 });
 
+test('issues are capped by citations, ties by id, and dropped links are counted', () => {
+  const facts = Array.from({ length: 6 }, (_, i) => {
+    const start = Math.floor(i / 2) * 50;
+    const issues = Array.from({ length: 50 }, (_, j) => '#' + (start + j)).join(' ');
+    return fact(`repo/x/${i}`, issues);
+  });
+  facts.push(fact('repo/x/6', facts[0].content));
+  const g = buildGraph(facts);
+  const refs = g.nodes.filter((n) => n.type === 'ref').map((n) => n.id);
+  assert.equal(refs.length, 100);
+  assert.equal(g.refsLeft, 50);
+  assert.equal(g.edges.filter((e) => e.type === 'ref').length, 250);
+  assert.equal(g.links.filter((e) => e.type === 'ref').length, 250);
+  assert.equal(layoutGraph(g).size, g.nodes.length);
+  assert.ok(refs.includes('ref:repo/x/#0'));
+  assert.ok(refs.includes('ref:repo/x/#149'));
+  assert.ok(refs.includes('ref:repo/x/#49'));
+  assert.ok(!refs.includes('ref:repo/x/#50'));
+});
+
+test('two facts citing 5,000 issues only read 50 distinct issues each', () => {
+  const issues = Array.from({ length: 5000 }, (_, i) => '#' + i);
+  const facts = [fact('repo/x/a', issues.join(' ')), fact('repo/x/b', issues.join(' '))];
+  const g = buildGraph(facts);
+  assert.equal(g.nodes.filter((n) => n.type === 'ref').length, 50);
+  assert.equal(g.edges.filter((e) => e.type === 'ref').length, 100);
+  assert.equal(g.links.filter((e) => e.type === 'ref').length, 100);
+  assert.equal(g.refsLeft, 0);
+  assert.equal(layoutGraph(g).size, 53);
+});
+
+test('directed links are kept for text while each pair draws only once', () => {
+  const g = buildGraph([
+    fact('repo/x/a', 'repo/x/b repo/x/c', { relates_to: ['repo/x/b', 'repo/x/b'] }),
+    fact('repo/x/b', 'repo/x/a', { relates_to: ['repo/x/a'] }),
+    fact('repo/x/c', 'repo/x/a'),
+  ]);
+  assert.deepEqual(edges(g, 'relates'), [['fact:repo/x/a', 'fact:repo/x/b']]);
+  assert.deepEqual(edges(g, 'mentions'), [['fact:repo/x/a', 'fact:repo/x/c']]);
+  assert.deepEqual(g.links.filter((e) => e.type === 'relates').map((e) => [e.from, e.to]),
+    [['fact:repo/x/a', 'fact:repo/x/b'], ['fact:repo/x/b', 'fact:repo/x/a']]);
+  assert.deepEqual(g.links.filter((e) => e.type === 'mentions').map((e) => [e.from, e.to]),
+    [['fact:repo/x/a', 'fact:repo/x/c'], ['fact:repo/x/c', 'fact:repo/x/a']]);
+  assert.equal(g.links.length, 4);
+});
+
 test('folder filters keep no-prefix and repo keys apart', () => {
   const facts = [fact('plain', '', { relates_to: ['repo/x/a', 'gone'] }), fact('repo/x', '', { relates_to: ['repo/x/a'] }),
     fact('repo/x/a'), fact('repo/y/b')];

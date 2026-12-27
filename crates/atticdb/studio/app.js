@@ -1787,33 +1787,56 @@ async function treeScreen(main, p) {
 
 // Graph: facts and their links, with a text list for keyboards and screen readers.
 const GRAPH_WIDTH = 640;
-const GRAPH_HEIGHT = 480;
-function graphLabel(node) {
-  if (node.type !== 'fact') return node.label;
-  const key = node.key.slice(node.group.length) || node.key;
-  return key.length > 22 ? key.slice(0, 20) + '\u2026' : key;
+const GRAPH_HEIGHT = 640;
+function graphLabel(node, limit = 22) {
+  const key = node.type === 'fact' ? node.key.slice(node.group.length) || node.key : node.label;
+  return key.length > limit ? key.slice(0, limit - 1) + '\u2026' : key;
 }
 function graphRoute(folder, key) {
   return href('graph', { ...(folder ? { folder } : {}), ...(key ? { key } : {}) });
 }
-function graphLabelPositions(nodes, pos, show) {
+function graphLabelPositions(nodes, pos, show, fontSize) {
   const placed = [], labels = new Map();
+  const gap = 12, margin = 4, height = fontSize * 1.15;
+  const limit = Math.min(fontSize >= 20 ? (nodes.length > 12 ? 14 : 18) : 22,
+    Math.floor((GRAPH_WIDTH / 2 - gap - margin) / (fontSize * 0.61)));
   for (const node of nodes) {
+    if (node.type !== 'ref') continue;
+    const at = pos.get(node.id), width = node.label.length * fontSize * 0.61;
+    placed.push({ x: at.x - width / 2, y: at.y - fontSize * 0.9, width, height });
+  }
+  const ordered = [...nodes].sort((a, b) => {
+    const ay = pos.get(a.id).y, by = pos.get(b.id).y;
+    return Math.min(ay, GRAPH_HEIGHT - ay) - Math.min(by, GRAPH_HEIGHT - by);
+  });
+  for (const node of ordered) {
     if (!show(node) || node.type === 'ref') continue;
-    const at = pos.get(node.id), text = graphLabel(node);
-    const width = text.length * 10;
-    const left = at.x + 10 + width > GRAPH_WIDTH - 8 && at.x - 10 - width >= 8;
-    const x = left ? at.x - 10 - width : at.x + 10;
-    for (const offset of [4, -18, 26, -40, 48, -62, 70, -84, 92, -106, 114]) {
+    const at = pos.get(node.id), text = graphLabel(node, limit);
+    const width = text.length * fontSize * 0.61;
+    const sides = [at.x >= GRAPH_WIDTH / 2, at.x < GRAPH_WIDTH / 2];
+    const available = sides.filter((side) => side ? at.x - gap - width >= margin : at.x + gap + width <= GRAPH_WIDTH - margin);
+    for (let i = 0; i < 71; i++) {
+      const offset = 4 + (i % 2 ? -1 : 1) * Math.ceil(i / 2) * 8;
       const y = at.y + offset;
-      const rect = { x, y: y - 11, width, height: 15 };
-      if (placed.some((p) => rect.x < p.x + p.width + 3 && p.x < rect.x + rect.width + 3 &&
-        rect.y < p.y + p.height + 3 && p.y < rect.y + rect.height + 3)) continue;
+      if (y - fontSize * 0.9 < margin || y + fontSize * 0.25 > GRAPH_HEIGHT - margin) continue;
+      let rect, left;
+      for (const side of available) {
+        const x = side ? at.x - gap - width : at.x + gap;
+        const candidate = { x, y: y - fontSize * 0.9, width, height };
+        if (placed.some((p) => candidate.x < p.x + p.width + 1 && p.x < candidate.x + candidate.width + 1 &&
+          candidate.y < p.y + p.height + 1 && p.y < candidate.y + candidate.height + 1)) continue;
+        rect = candidate; left = side; break;
+      }
+      if (!rect) continue;
       placed.push(rect);
-      labels.set(node.id, { x: left ? -10 : 10, y: offset, anchor: left ? 'end' : 'start' });
+      labels.set(node.id, { x: left ? -gap : gap, y: offset, anchor: left ? 'end' : 'start', text });
       break;
     }
-    if (!labels.has(node.id)) labels.set(node.id, { x: left ? -10 : 10, y: 4, anchor: left ? 'end' : 'start' });
+    if (!labels.has(node.id) && available.length) {
+      const left = available[0];
+      const y = Math.max(fontSize * 0.9 + margin, Math.min(GRAPH_HEIGHT - fontSize * 0.25 - margin, at.y + 4));
+      labels.set(node.id, { x: left ? -gap : gap, y: y - at.y, anchor: left ? 'end' : 'start', text });
+    }
   }
   return labels;
 }
@@ -1829,13 +1852,13 @@ function graphNode(node, pos, selected, neighbours, label, folder) {
   const shape = node.type === 'folder' ? svg('rect', { x: '-6', y: '-6', width: '12', height: '12', rx: '2' })
     : node.type === 'ref' ? svg('text', { class: 'graph-issue', 'text-anchor': 'middle', y: '4' }, node.label)
       : svg('circle', { r: '5' });
-  const text = label ? svg('text', { class: 'graph-label', x: label.x, y: label.y, 'text-anchor': label.anchor }, graphLabel(node)) : null;
+  const text = label ? svg('text', { class: 'graph-label', x: label.x, y: label.y, 'text-anchor': label.anchor }, label.text) : null;
   return svg(linked ? 'a' : 'g', attrs, svg('title', null, node.type === 'fact' ? node.key : node.label), shape, text);
 }
 function graphLinks(g, folder, selected) {
   const nodes = new Map(g.nodes.map((node) => [node.id, node]));
   const factLink = (node) => h('a', { href: graphRoute(folder, node.key), class: 'graph-key' }, node.key);
-  const list = g.edges.filter((e) => e.type !== 'in');
+  const list = g.links;
   if (!list.length) return h('p', { class: 'muted' }, 'No links between facts yet. An agent adds one with ', code('relates_to'), ' in ', code('fact_set'), "'s meta.");
   const type = { relates: 'relates to', mentions: 'mentions', ref: 'cites' };
   return h('ul', { class: 'graph-links' }, list.map((e) => {
@@ -1851,7 +1874,7 @@ function graphDetails(g, facts, folder, key) {
   if (!fact) return h('p', { class: 'muted' }, 'Select a fact to see its value and links.');
   const nodes = new Map(g.nodes.map((node) => [node.id, node]));
   const outgoing = [], incoming = [];
-  for (const e of g.edges) {
+  for (const e of g.links) {
     if (e.type === 'in' || e.type === 'ref') continue;
     if (e.from === 'fact:' + key) outgoing.push([e.type, nodes.get(e.to).key]);
     if (e.to === 'fact:' + key) incoming.push([e.type, nodes.get(e.from).key]);
@@ -1900,7 +1923,7 @@ async function graphScreen(main, p) {
       h('span', null, h('i', { class: 'legend-folder', 'aria-hidden': 'true' }), 'folder'),
       h('span', null, h('i', { class: 'legend-link', 'aria-hidden': 'true' }), 'link')));
   const g = filterGraph(facts, folder);
-  const linksCount = g.edges.filter((e) => e.type !== 'in').length;
+  const linksCount = g.links.length;
   const selected = key && g.nodes.some((n) => n.id === 'fact:' + key) ? 'fact:' + key : '';
   const neighbours = new Set(selected ? [selected] : []);
   if (selected) for (const e of g.edges) {
@@ -1909,7 +1932,8 @@ async function graphScreen(main, p) {
   }
   say(finding, `${count(g.facts, 'fact')}, ${count(linksCount, 'link')}.`,
     g.missing && data.next === null ? ` ${count(g.missing, 'link')} ${g.missing === 1 ? 'points' : 'point'} to facts that are gone.` : '',
-    data.next !== null ? ' Read the first 50,000 facts only.' : '',
+    data.next !== null ? ` Read the first ${count(facts.length, 'fact')} only.` : '',
+    g.refsLeft ? ` Left out ${count(g.refsLeft, 'less-cited issue')}.` : '',
     g.left ? ` Showing the newest ${n(g.facts)} of ${n(g.facts + g.left)} facts. Pick a folder to see fewer.` : '');
   if (!g.facts) {
     empty(chart.body, ['No facts in this folder.']);
@@ -1918,8 +1942,9 @@ async function graphScreen(main, p) {
     return;
   }
   const pos = layoutGraph(g, { width: GRAPH_WIDTH, height: GRAPH_HEIGHT });
-  const labels = graphLabelPositions(g.nodes, pos, (node) => g.facts <= 40 || node.type === 'folder' || neighbours.has(node.id));
-  const canvas = svg('svg', { viewBox: `0 0 ${GRAPH_WIDTH} ${GRAPH_HEIGHT}`, role: 'img', 'aria-label': 'Fact graph', class: 'graph-svg' },
+  const fontSize = parseFloat(getComputedStyle(main).getPropertyValue('--graph-label-size'));
+  const labels = graphLabelPositions(g.nodes, pos, (node) => g.facts <= 40 || node.type === 'folder' || neighbours.has(node.id), fontSize);
+  const canvas = svg('svg', { viewBox: `0 0 ${GRAPH_WIDTH} ${GRAPH_HEIGHT}`, role: 'group', 'aria-label': 'Fact graph', class: 'graph-svg' },
     g.edges.map((e) => {
       const a = pos.get(e.from), b = pos.get(e.to);
       return svg('line', { x1: a.x, y1: a.y, x2: b.x, y2: b.y,
@@ -2178,5 +2203,8 @@ addEventListener('hashchange', () => {
   takeSecret();
   render();
   focusTitle();
+});
+matchMedia('(max-width: 640px)').addEventListener('change', () => {
+  if (byId('main').querySelector('.graph-svg')) render(false);
 });
 render();

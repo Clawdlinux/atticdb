@@ -239,6 +239,22 @@ fn studio_forwards_reads_and_refuses_the_rest() {
             }
         }
     }
+    let app = file("app.js");
+    assert!(app.contains("role: 'group', 'aria-label': 'Fact graph'"), "graph hides node links");
+    assert!(
+        app.contains(
+            "node.type === 'fact' ? node.key.slice(node.group.length) || node.key : node.label"
+        ),
+        "folder labels bypass truncation"
+    );
+    assert!(
+        app.contains("node.type === 'fact' ? node.key : node.label"),
+        "graph titles omit the full key"
+    );
+    assert!(
+        app.contains("Read the first ${count(facts.length, 'fact')} only."),
+        "partial reads report a fixed fact count"
+    );
     let lower = html.to_ascii_lowercase();
     for (at, _) in lower.match_indices("<script") {
         let tag = &lower[at..at + lower[at..].find('>').unwrap()];

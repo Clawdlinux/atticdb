@@ -32,8 +32,10 @@
     const keys = new Set(drawn.map((f) => f.key));
     const nodes = [];
     const edges = [];
+    const links = [];
     const nodeMap = new Map();
     const pairs = new Set();
+    const directed = new Set();
     const refs = new Map();
     const addNode = (id, type, label, group, extra = {}) => {
       if (!nodeMap.has(id)) {
@@ -44,7 +46,14 @@
       return nodeMap.get(id);
     };
     const addEdge = (from, to, type) => {
-      edges.push({ from, to, type });
+      const edge = { from, to, type };
+      if (type !== 'in') links.push(edge);
+      if (type !== 'in' && type !== 'ref') {
+        const id = pair(from, to);
+        if (pairs.has(id)) return;
+        pairs.add(id);
+      }
+      edges.push(edge);
       nodeMap.get(from).degree++;
       nodeMap.get(to).degree++;
     };
@@ -64,32 +73,35 @@
         seen.add(key);
         if (!input.has(key)) { missing++; continue; }
         if (!keys.has(key)) continue;
-        const id = pair(f.key, key);
-        if (pairs.has(id)) continue;
-        pairs.add(id);
+        directed.add(f.key + '\0' + key);
         addEdge('fact:' + f.key, 'fact:' + key, 'relates');
       }
     }
     for (const f of drawn) {
       for (const target of drawn) {
-        if (f.key === target.key || !target.key || pairs.has(pair(f.key, target.key))) continue;
+        if (f.key === target.key || !target.key || directed.has(f.key + '\0' + target.key)) continue;
         if (!wholeKey(f.content, target.key)) continue;
-        pairs.add(pair(f.key, target.key));
         addEdge('fact:' + f.key, 'fact:' + target.key, 'mentions');
       }
       const group = groupOf(f.key);
+      const seen = new Set();
       for (const match of f.content.matchAll(/(?<![\w/])#(\d{1,5})(?!\d)/g)) {
+        if (seen.has(match[1])) continue;
+        if (seen.size === 50) break;
+        seen.add(match[1]);
         const id = 'ref:' + group + '#' + match[1];
         if (!refs.has(id)) refs.set(id, { group, number: match[1], facts: new Set() });
         refs.get(id).facts.add(f.key);
       }
     }
-    for (const [id, ref] of refs) {
-      if (ref.facts.size < 2) continue;
+    const shared = [...refs].filter(([, ref]) => ref.facts.size >= 2)
+      .sort(([a, x], [b, y]) => y.facts.size - x.facts.size || (a < b ? -1 : a > b ? 1 : 0));
+    const refsLeft = Math.max(0, shared.length - 100);
+    for (const [id, ref] of shared.slice(0, 100)) {
       addNode(id, 'ref', '#' + ref.number, ref.group);
       for (const key of ref.facts) addEdge('fact:' + key, id, 'ref');
     }
-    return { nodes, edges, facts: drawn.length, left: matched.length - drawn.length, missing };
+    return { nodes, edges, links, facts: drawn.length, left: matched.length - drawn.length, missing, refsLeft };
   }
 
   function filterGraph(facts, folder) {
