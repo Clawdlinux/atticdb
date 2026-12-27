@@ -433,9 +433,12 @@ fn apply(chosen: &[(Harness, Options)], seed: Option<&seed::Plan>) -> u8 {
             failed.push(format!("not in place: {}", line.text));
         }
         failed.extend(plan.stopped.map(|(_, error)| error));
+        // What is installed, not what was asked for: --no-hook keeps an older hook, and a
+        // hook that was asked for may have been skipped.
+        let installed = connect::connect(harness, Options { hook: true, ..options }, Mode::Plan);
         if harness == Harness::Codex {
             failed.extend(connect::verify_codex().err());
-            if plan.hooks_off {
+            if installed.hooks_off {
                 next.push(CODEX_HOOKS_OFF.into());
             } else if plan.hook.is_some_and(State::in_place) {
                 // Codex's own steps name the approval, and say when others moved. A rerun
@@ -446,7 +449,7 @@ fn apply(chosen: &[(Harness, Options)], seed: Option<&seed::Plan>) -> u8 {
                 }
             }
         }
-        if harness == Harness::Gemini && plan.hooks_off {
+        if harness == Harness::Gemini && installed.hooks_off {
             next.push(GEMINI_HOOKS_OFF.into());
         }
         // Codex on Windows has no hook to check. The entry-only apps have none.
@@ -465,9 +468,6 @@ fn apply(chosen: &[(Harness, Options)], seed: Option<&seed::Plan>) -> u8 {
         ) {
             next.extend(report.next.iter().cloned());
         }
-        // What is installed, not what was asked for: --no-hook keeps an older hook, and a
-        // hook that was asked for may have been skipped.
-        let installed = connect::connect(harness, Options { hook: true, ..options }, Mode::Plan);
         let hook = installed.hook.is_some_and(State::in_place) && !installed.hooks_off;
         has_hook |= hook;
         if !options.hook && installed.hook == Some(State::Updated) {
@@ -476,7 +476,7 @@ fn apply(chosen: &[(Harness, Options)], seed: Option<&seed::Plan>) -> u8 {
                  update it.",
                 title(harness)
             ));
-        } else if !hook && !plan.hooks_off {
+        } else if !hook && !installed.hooks_off {
             next.push(format!(
                 "{}: no chat-start hook. Ask your agent to check AtticDB memory.",
                 title(harness)

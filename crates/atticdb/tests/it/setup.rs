@@ -1448,7 +1448,7 @@ fn setup_and_doctor_connect_gemini() {
         assert!(out.contains(&ok), "{options:?}: {out}");
         if options.is_empty() {
             // --no-hook leaves the hook already installed, so new chats still load memory. An
-            // outdated one may not work, and one the config turns off never runs.
+            // outdated one may not work, and hooks the config turns off never run.
             let mut old = settings.clone();
             old["hooks"]["SessionStart"][0]["hooks"][0]["timeout"] = json!(9_999);
             let mut off = settings.clone();
@@ -1457,13 +1457,21 @@ fn setup_and_doctor_connect_gemini() {
             let outdated = "Gemini CLI: an outdated chat-start hook is still there. Run setup \
                             without --no-hook to update it.";
             let none = "Gemini CLI: no chat-start hook.";
-            for (config, said) in [(settings, start), (old, outdated), (off, none)] {
+            let mut both = old.clone();
+            both["hooksConfig"] = off["hooksConfig"].clone();
+            let rows: [(Value, &[&str]); 4] = [
+                (settings, &[start]),
+                (old, &[outdated]),
+                (off, &[GEMINI_HOOKS_OFF]),
+                (both, &[GEMINI_HOOKS_OFF, outdated]),
+            ];
+            for (config, said) in rows {
                 std::fs::write(gemini.join("settings.json"), config.to_string()).unwrap();
                 let args = ["--yes", "--harness", "gemini", "--no-hook"];
                 let (code, out, err) = setup(&home, &dir.0, &empty, &[], &args, "");
                 assert_eq!(code, Some(0), "{config}: {out}{err}");
-                for line in [start, outdated, none] {
-                    assert_eq!(out.contains(line), line == said, "{line}: {out}");
+                for line in [start, outdated, none, GEMINI_HOOKS_OFF] {
+                    assert_eq!(out.contains(line), said.contains(&line), "{line}: {out}");
                 }
             }
         }
