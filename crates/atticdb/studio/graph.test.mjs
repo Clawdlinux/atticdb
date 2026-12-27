@@ -195,3 +195,13 @@ test('layout of 300 facts stays under 500 ms', () => {
     assert.ok(elapsed < 500, `${kind}: ${elapsed.toFixed(1)} ms`);
   }
 });
+
+test('a key or issue number cut at the scan limit makes no link', () => {
+  const at = (text, kept) => ' '.repeat(20000 - kept) + text;
+  const g = buildGraph([
+    fact('repo/x/a', at('repo/x/b/more', 8)), fact('repo/x/b', '#12345'),
+    fact('repo/x/c', at('#123456', 6)),
+  ]);
+  assert.deepEqual(g.links, []);
+  assert.equal(g.partial, 2);
+});

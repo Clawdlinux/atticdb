@@ -88,8 +88,11 @@
       }
     }
     for (const f of drawn) {
-      const content = f.content.slice(0, 20000);
       let cut = f.content.length > 20000;
+      let end = Math.min(f.content.length, 20000);
+      // Back to a space, so a key or issue number cut in half can't match a shorter one.
+      if (cut) while (end > 0 && !/\s/.test(f.content[end])) end--;
+      const content = f.content.slice(0, end);
       for (const target of drawn) {
         if (f.key === target.key || !target.key || directed.has(f.key + '\0' + target.key)) continue;
         if (!wholeKey(content, target.key)) continue;
