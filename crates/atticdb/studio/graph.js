@@ -151,6 +151,10 @@
     });
     const indexes = new Map(nodes.map((node, i) => [node.id, i]));
     const edges = graph.edges.map((e) => [indexes.get(e.from), indexes.get(e.to), e.type === 'in' ? 0.15 : 1]);
+    // A node with many links takes a smaller step for each, or it overshoots and never settles.
+    const degree = nodes.map(() => 0);
+    for (const [i, j] of edges) { degree[i]++; degree[j]++; }
+    const share = degree.map((d) => Math.min(1, 20 / d));
     const frame = (v, size) => Math.max(20, Math.min(size - 20, v));
     if (positions.length > 1) {
       const iterations = Math.min(steps, Math.ceil(200 * (190 / Math.max(190, positions.length)) ** 2));
@@ -179,10 +183,10 @@
           const d = Math.hypot(dx, dy);
           if (!d) continue;
           const force = (d - 32) * 0.025 * strength;
-          moves[i].x += dx / d * force;
-          moves[i].y += dy / d * force;
-          moves[j].x -= dx / d * force;
-          moves[j].y -= dy / d * force;
+          moves[i].x += dx / d * force * share[i];
+          moves[i].y += dy / d * force * share[i];
+          moves[j].x -= dx / d * force * share[j];
+          moves[j].y -= dy / d * force * share[j];
         }
         for (let i = 0; i < positions.length; i++) {
           positions[i].x += moves[i].x * cooling;

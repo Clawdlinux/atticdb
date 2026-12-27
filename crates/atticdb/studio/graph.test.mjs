@@ -210,3 +210,10 @@ test('long text with no spaces keeps the links before the scan limit', () => {
   const g = buildGraph([fact('repo/x/a', '{"see":"repo/x/b","blob":"' + 'x'.repeat(21000) + '"}'), fact('repo/x/b')]);
   assert.deepEqual(edges(g, 'mentions'), [['fact:repo/x/a', 'fact:repo/x/b']]);
 });
+
+test('a fact with hundreds of links does not pile the graph onto 1 spot', () => {
+  const keys = [...Array(300)].map((_, i) => 'repo/x/' + i);
+  const g = buildGraph(keys.map((key, i) => fact(key, '', i ? null : { relates_to: keys })));
+  const spots = [...layoutGraph(g, { width: 640, height: 640 }).values()].map((p) => Math.round(p.x) + ',' + Math.round(p.y));
+  assert.ok(new Set(spots).size > 290, `${new Set(spots).size} spots`);
+});

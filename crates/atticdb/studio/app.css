@@ -234,7 +234,7 @@ summary .tree-name { font-weight: 500; }
 .graph-node > circle, .graph-node > rect { fill: var(--surface); stroke: var(--muted); stroke-width: 1.5; }
 .graph-node.folder > rect { fill: var(--well); }
 .graph-node.selected > circle, .graph-node.selected > rect { fill: var(--hue); stroke: var(--hue); }
-.graph-node.dim { opacity: .48; }
+.graph-node.dim { opacity: .7; }
 .graph-edge.dim { opacity: .22; }
 .graph-node:focus-visible { outline: 0; }
 .graph-node:focus-visible > circle, .graph-node:focus-visible > rect { stroke: var(--text); stroke-width: 3; }
