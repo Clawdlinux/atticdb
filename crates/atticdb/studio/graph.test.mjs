@@ -205,3 +205,8 @@ test('a key or issue number cut at the scan limit makes no link', () => {
   assert.deepEqual(g.links, []);
   assert.equal(g.partial, 2);
 });
+
+test('long text with no spaces keeps the links before the scan limit', () => {
+  const g = buildGraph([fact('repo/x/a', '{"see":"repo/x/b","blob":"' + 'x'.repeat(21000) + '"}'), fact('repo/x/b')]);
+  assert.deepEqual(edges(g, 'mentions'), [['fact:repo/x/a', 'fact:repo/x/b']]);
+});
