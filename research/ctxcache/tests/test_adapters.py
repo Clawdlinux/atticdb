@@ -297,4 +297,5 @@ def test_normalize_matches_reformatted_output():
 def test_normalize_keeps_distinct_decimals_apart():
     assert normalize('{"v": 9007199254740992.0}') != normalize('{"v": 9007199254740993.0}')
     assert normalize("1.5") != normalize('"1.5"')
+    assert normalize("1.5") != normalize(r'"\u0000float 1.5"')
     assert normalize('{"v":  1.5}') == normalize('{ "v":1.5 }')

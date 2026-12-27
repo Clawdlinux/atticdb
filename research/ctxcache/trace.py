@@ -22,6 +22,10 @@ def tokens(text: str) -> int:
 def normalize(text: str) -> str:
     """The form a key hashes under --normalize: canonical JSON when the text parses as
     JSON, else every run of whitespace as 1 space. See README.md."""
+    if "\\u0000" in text:
+        # A string with an escaped NUL could pass for a decimal below. The raw NUL here keeps
+        # them apart, since json.dumps never writes one.
+        return "\0" + " ".join(text.split())
     try:
         # Decimals keep their text. A float would round 2 different values to 1.
         parsed = json.loads(text, parse_float=lambda number: f"\0float {number}")
