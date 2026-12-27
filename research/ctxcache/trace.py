@@ -19,17 +19,24 @@ def tokens(text: str) -> int:
     return max(1, len(text) // 4)
 
 
+class Decimal(str):
+    """A JSON decimal as it was written. A float would round 2 different values to 1."""
+
+
+def canonical(value) -> str:
+    """`value` as JSON with sorted keys and no spaces, and each decimal as written."""
+    if isinstance(value, dict):
+        return "{" + ",".join(f"{json.dumps(k)}:{canonical(value[k])}" for k in sorted(value)) + "}"
+    if isinstance(value, list):
+        return "[" + ",".join(map(canonical, value)) + "]"
+    return str(value) if isinstance(value, Decimal) else json.dumps(value)
+
+
 def normalize(text: str) -> str:
     """The form a key hashes under --normalize: canonical JSON when the text parses as
     JSON, else every run of whitespace as 1 space. See README.md."""
-    if "\\u0000" in text:
-        # A string with an escaped NUL could pass for a decimal below. The raw NUL here keeps
-        # them apart, since json.dumps never writes one.
-        return "\0" + " ".join(text.split())
     try:
-        # Decimals keep their text. A float would round 2 different values to 1.
-        parsed = json.loads(text, parse_float=lambda number: f"\0float {number}")
-        return json.dumps(parsed, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return canonical(json.loads(text, parse_float=Decimal))
     except (ValueError, RecursionError):
         return " ".join(text.split())
 
