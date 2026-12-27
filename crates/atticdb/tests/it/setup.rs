@@ -439,11 +439,25 @@ fn setup_asks_and_stops_without_answers() {
         if case.starts_with("Codex hook") {
             let (_, next) = out.split_once("\nNext:\n").unwrap();
             assert!(!next.contains("approve"), "{case}: {out}");
-            assert!(next.contains("  Start new chat sessions to load memory.\n"), "{case}: {out}");
+            assert_eq!(
+                next.contains("  Start new chat sessions to load memory.\n"),
+                case != "Codex hooks off",
+                "{case}: {out}"
+            );
+            assert!(!next.contains("no chat-start hook"), "{case}: {out}");
             let off =
                 "  Codex: hooks are off ([features] hooks = false in config.toml), so memory \
                        won't load at chat start. Remove that line to turn them on.\n";
             assert_eq!(next.contains(off), case == "Codex hooks off", "{case}: {out}");
+            if case == "Codex hooks off" {
+                assert!(!next.contains("no chat-start hook"), "{case}: {out}");
+                assert!(
+                    next.contains(
+                        "Then open a new chat and ask: check AtticDB memory for this repo's rules."
+                    ),
+                    "{case}: {out}"
+                );
+            }
             assert!(codex_dir.join("config.toml").is_file(), "{case}");
             continue;
         }
@@ -1198,10 +1212,38 @@ fn setup_detects_new_apps() {
     for (_, title, _) in plain_apps(&home) {
         assert!(out.contains(&format!("\n  {title}: ok\n")), "{title}: {out}");
         assert!(out.contains(&format!("\n  Restart {title} to load it.\n")), "{title}: {out}");
+        assert!(
+            out.contains(&format!(
+                "\n  {title}: no chat-start hook. Ask your agent to check AtticDB memory.\n"
+            )),
+            "{title}: {out}"
+        );
     }
+    assert!(!out.contains("Start new chat sessions to load memory."), "{out}");
+    assert!(
+        out.contains("Then open a new chat and ask: check AtticDB memory for this repo's rules."),
+        "{out}"
+    );
     let (code, out, err) = setup(&home, &dir.0, &empty, &[], &args, "");
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(!out.contains("Restart "), "{out}");
+    for (_, title, _) in plain_apps(&home) {
+        assert!(
+            out.contains(&format!(
+                "\n  {title}: no chat-start hook. Ask your agent to check AtticDB memory.\n"
+            )),
+            "{title}: {out}"
+        );
+    }
+    let args = ["--yes", "--harness", "cursor,vscode"];
+    let (code, out, err) = setup(&home, &dir.0, &empty, &[], &args, "");
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("Start new chat sessions to load memory."), "{out}");
+    assert!(
+        out.contains("Cursor: no chat-start hook. Ask your agent to check AtticDB memory."),
+        "{out}"
+    );
+    assert!(out.contains("Then open a new chat and ask: what are this repo's rules?"), "{out}");
 }
 
 /// Doctor shows each connected new app's entry as ok, and an entry that runs a binary that
@@ -1310,6 +1352,17 @@ fn setup_and_doctor_report_gemini_hooks_off() {
         let note = format!("\n  note: {} {why}, so Gemini CLI", file.display());
         assert!(out.contains(&note), "{case}: {out}");
         assert!(out.contains(&format!("\n  {GEMINI_HOOKS_OFF}\n")), "{case}: {out}");
+        assert!(
+            !out.contains("Start new chat sessions to load memory.")
+                && !out.contains("no chat-start hook"),
+            "{case}: {out}"
+        );
+        assert!(
+            out.contains(
+                "Then open a new chat and ask: check AtticDB memory for this repo's rules."
+            ),
+            "{case}: {out}"
+        );
         let doctor = ["--harness", "gemini"];
         let (code, out, err) = atticdb("doctor", &home, &dir.0, &empty, &[], &doctor, "");
         assert_eq!(code, Some(0), "{case}: {out}{err}");
@@ -1366,6 +1419,23 @@ fn setup_and_doctor_connect_gemini() {
         let (code, out, err) = setup(&home, &dir.0, &empty, &[], &args, "");
         assert_eq!(code, Some(0), "{options:?}: {out}{err}");
         assert!(out.contains("\n  Gemini CLI: ok\n"), "{options:?}: {out}");
+        assert_eq!(
+            out.contains("Start new chat sessions to load memory."),
+            options.is_empty(),
+            "{options:?}: {out}"
+        );
+        assert_eq!(
+            out.contains("Gemini CLI: no chat-start hook. Ask your agent to check AtticDB memory."),
+            !options.is_empty(),
+            "{options:?}: {out}"
+        );
+        assert_eq!(
+            out.contains(
+                "Then open a new chat and ask: check AtticDB memory for this repo's rules."
+            ),
+            !options.is_empty(),
+            "{options:?}: {out}"
+        );
         let settings: Value =
             serde_json::from_slice(&std::fs::read(gemini.join("settings.json")).unwrap()).unwrap();
         assert_eq!(

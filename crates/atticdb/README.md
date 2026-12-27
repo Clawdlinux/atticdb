@@ -204,8 +204,12 @@ The entry-only apps have no hook, so only their parts and the store are checked.
 For Codex, `codex mcp get atticdb --json` must show the entry.
 Last, it prints what to do next.
 That can be: approve the AtticDB hook in Codex once, start new chat sessions, and reload VS Code.
+It says to start new chats to load memory only when a connected app has a chat-start hook.
+For each connected app without a hook, it says to ask the agent to check AtticDB memory.
+If none has a hook, it gives that same prompt for the next chat.
 After their entry is added or updated, it also says to restart the app.
 If `hooks = false` turns Codex's hooks off, it says memory won't load at chat start instead.
+Gemini CLI's disabled hooks get the same treatment. These warnings replace the per-app no-hook line.
 
 Flags replace the questions. `--harness <list>` takes a comma list of app names.
 The names are `copilot`, `vscode`, `claude-code`, `codex`, `gemini`, `antigravity`, `claude-desktop`, `cursor` and `windsurf`.
