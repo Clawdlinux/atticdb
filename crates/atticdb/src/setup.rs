@@ -452,10 +452,9 @@ fn apply(chosen: &[(Harness, Options)], seed: Option<&seed::Plan>) -> u8 {
         // Codex on Windows has no hook to check. The entry-only apps have none.
         let codex_hook = !(cfg!(windows) && harness == Harness::Codex);
         let own_hook = matches!(harness, Harness::ClaudeCode | Harness::Codex | Harness::Gemini);
-        let hook = (options.hook && codex_hook && own_hook && !plan.hooks_off)
-            || matches!(harness, Harness::Vscode | Harness::Copilot);
-        has_hook |= hook;
-        if hook {
+        if (options.hook && codex_hook && own_hook)
+            || matches!(harness, Harness::Vscode | Harness::Copilot)
+        {
             let hook = cwd.clone().and_then(|cwd| check_hook(harness, &cwd));
             failed.extend(hook.err().map(|why| format!("hook: {why}")));
         }
@@ -466,7 +465,12 @@ fn apply(chosen: &[(Harness, Options)], seed: Option<&seed::Plan>) -> u8 {
         ) {
             next.extend(report.next.iter().cloned());
         }
-        if !hook && !plan.hooks_off {
+        // What is installed, not what was asked for: --no-hook keeps an older hook, and a
+        // hook that was asked for may have been skipped.
+        let installed = connect::connect(harness, Options { hook: true, ..options }, Mode::Plan);
+        let hook = installed.hook.is_some_and(State::in_place) && !installed.hooks_off;
+        has_hook |= hook;
+        if !hook && !installed.hooks_off {
             next.push(format!(
                 "{}: no chat-start hook. Ask your agent to check AtticDB memory.",
                 title(harness)

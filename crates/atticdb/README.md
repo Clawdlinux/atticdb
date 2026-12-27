@@ -1257,10 +1257,10 @@ With no facts anywhere and no notes or update, the block instead says:
 
 ```text
 AtticDB memory for repo <repo>: nothing saved yet.
-When the user states a lasting rule or decision, offer to save it with fact_set under repo/<repo>/. Personal rules go under user/.
+When the user states a lasting rule or decision, offer to save it with fact_set under "repo/<repo>/". Personal rules go under "user/".
 ```
 
-Both lines use the same repo name, with newlines turned into spaces. The hint offers to save, but does not ask the agent to run a shell command.
+The name shows newlines as spaces. The key prefix is a JSON string, so it stays exact. The hint offers to save, but does not ask the agent to run a shell command.
 Studio's Chat start screen shows the hint without naming fact prefixes it did not read.
 A content over 300 characters is cut to 300 and ends in ` (cut)`. Newlines become spaces.
 Each `<date>` is the UTC save date, as `2026-11-12`, so the block stays the same until memory changes.

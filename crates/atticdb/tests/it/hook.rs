@@ -508,7 +508,7 @@ fn session_start_shows_a_first_run_block_only_when_no_facts_exist() {
     };
     let first = "AtticDB memory for repo my repo: nothing saved yet.\n\
                  When the user states a lasting rule or decision, offer to save it with fact_set \
-                 under repo/my repo/. Personal rules go under user/.";
+                 under \"repo/my repo/\". Personal rules go under \"user/\".";
     let plain = json!({"additionalContext": first});
     let specific = json!({"hookSpecificOutput": {"hookEventName": "SessionStart",
         "additionalContext": first}});
@@ -530,7 +530,7 @@ fn session_start_shows_a_first_run_block_only_when_no_facts_exist() {
     assert!(err.is_empty(), "{err}");
     let special = "AtticDB memory for repo my $`\"\\! repo: nothing saved yet.\n\
                    When the user states a lasting rule or decision, offer to save it with fact_set \
-                   under repo/my $`\"\\! repo/. Personal rules go under user/.";
+                   under \"repo/my $`\\\"\\\\!\\nrepo/\". Personal rules go under \"user/\".";
     assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), json!({"additionalContext": special}));
     seed(&home, &["pause", "codex"]);
     for (harness, shape) in [(None, &plain), (Some("claude-code"), &specific)] {
@@ -636,7 +636,7 @@ fn session_start_leaves_the_line_out_when_the_sessions_read_fails() {
     let (out, err) = hook(&home, &cwd(&repo), 0, &[]);
     let first = "AtticDB memory for repo app: nothing saved yet.\n\
                  When the user states a lasting rule or decision, offer to save it with fact_set \
-                 under repo/app/. Personal rules go under user/.";
+                 under \"repo/app/\". Personal rules go under \"user/\".";
     assert_eq!(
         serde_json::from_str::<Value>(&out).unwrap(),
         json!({"additionalContext": first}),

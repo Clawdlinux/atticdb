@@ -439,18 +439,14 @@ fn setup_asks_and_stops_without_answers() {
         if case.starts_with("Codex hook") {
             let (_, next) = out.split_once("\nNext:\n").unwrap();
             assert!(!next.contains("approve"), "{case}: {out}");
-            assert_eq!(
-                next.contains("  Start new chat sessions to load memory.\n"),
-                case != "Codex hooks off",
-                "{case}: {out}"
-            );
-            assert!(!next.contains("no chat-start hook"), "{case}: {out}");
+            assert!(!next.contains("Start new chat sessions"), "{case}: {out}");
+            let none = "  Codex: no chat-start hook. Ask your agent to check AtticDB memory.\n";
+            assert_eq!(next.contains(none), case == "Codex hook skipped", "{case}: {out}");
             let off =
                 "  Codex: hooks are off ([features] hooks = false in config.toml), so memory \
                        won't load at chat start. Remove that line to turn them on.\n";
             assert_eq!(next.contains(off), case == "Codex hooks off", "{case}: {out}");
             if case == "Codex hooks off" {
-                assert!(!next.contains("no chat-start hook"), "{case}: {out}");
                 assert!(
                     next.contains(
                         "Then open a new chat and ask: check AtticDB memory for this repo's rules."
@@ -1450,6 +1446,14 @@ fn setup_and_doctor_connect_gemini() {
         let hook = if options.is_empty() { "  hook: ok\n" } else { "" };
         let ok = format!("\nGemini CLI:\n  parts: ok\n  binary: ok\n{hook}");
         assert!(out.contains(&ok), "{options:?}: {out}");
+        if options.is_empty() {
+            // --no-hook leaves the hook already installed, so new chats still load memory.
+            let args = ["--yes", "--harness", "gemini", "--no-hook"];
+            let (code, out, err) = setup(&home, &dir.0, &empty, &[], &args, "");
+            assert_eq!(code, Some(0), "{out}{err}");
+            assert!(out.contains("Start new chat sessions to load memory."), "{out}");
+            assert!(!out.contains("no chat-start hook"), "{out}");
+        }
     }
 }
 

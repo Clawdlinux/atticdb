@@ -1034,7 +1034,7 @@ fn connect_claude_code_adds_its_parts() {
     let out: Value = serde_json::from_str(said.lines().next().unwrap()).unwrap();
     let block = "AtticDB memory for repo q: nothing saved yet.\n\
                  When the user states a lasting rule or decision, offer to save it with fact_set \
-                 under repo/q/. Personal rules go under user/.";
+                 under \"repo/q/\". Personal rules go under \"user/\".";
     assert_eq!(
         out,
         json!({"hookSpecificOutput":

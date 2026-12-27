@@ -254,13 +254,14 @@ pub(crate) fn prefixes(repo: &str) -> [String; 2] {
     ["user/".into(), format!("repo/{repo}/")]
 }
 
-/// The first-run block for `repo`. Both lines use the same name, with newlines made spaces.
+/// The first-run block for `repo`. The name shows newlines as spaces. The key prefix is a JSON
+/// string, so it stays exact on 1 line.
 pub(crate) fn first_run(repo: &str) -> String {
-    let repo = line(&json!(repo), usize::MAX);
+    let (name, prefix) = (line(&json!(repo), usize::MAX), json!(format!("repo/{repo}/")));
     format!(
-        "AtticDB memory for repo {repo}: nothing saved yet.\n\
+        "AtticDB memory for repo {name}: nothing saved yet.\n\
          When the user states a lasting rule or decision, offer to save it with fact_set \
-         under repo/{repo}/. Personal rules go under user/."
+         under {prefix}. Personal rules go under \"user/\"."
     )
 }
 
