@@ -21,6 +21,8 @@ cargo test --locked -p atticdb-tape        # or atticdb-core, or atticdb
 cargo fmt --all && cargo clippy --locked -p atticdb-tape --all-targets -- -D warnings
 ```
 
+On an Apple M4, a fresh clone builds the `atticdb` tests in 12 s and runs them in 45 s, once the crates are downloaded.
+
 Run the full list under [Build and test](#build-and-test) once, before you open the pull request.
 
 Where the code lives, bottom up:
@@ -33,6 +35,31 @@ Where the code lives, bottom up:
 | `atticdb` | The server, the CLI and the MCP adapter. | [README](crates/atticdb/README.md), `src/client.rs`, `src/mcp.rs` |
 
 The why behind the design is in [docs/design](docs/design). Start with [0001](docs/design/0001-architecture.md) and the [decision log](docs/design/0002-decision-log.md).
+
+## Add an app
+
+`atticdb connect <app>` writes AtticDB's MCP entry into an app's config. An app you use every day is a good first change, because you can test it for real.
+
+It's a small change when the app keeps its servers under `mcpServers` in 1 strict JSON file. Cursor, Windsurf, Antigravity and Claude Desktop work that way. [#251](https://github.com/Clawdlinux/atticdb/pull/251) added 2 of them, so copy its shape. 1 app is about 55 changed lines, plus the READMEs.
+
+1. Open an issue, or claim one. Link the app's own docs for the config path and format.
+2. In `crates/atticdb/src/connect.rs`, add a `Harness` variant beside `Cursor`. The compiler then lists every `match` that needs it. It misses 6 places, so add it there too: `Harness::ALL` and `Harness::parse`, `ORDER` and the `matches!` for Cursor in `setup.rs`, `NEWER` in `doctor.rs`, and `APPS` in `cli.rs`.
+3. In `detect`, name the app's config folder and its program on `PATH`.
+4. Add the name to the usage text in `cli.rs`, and to both READMEs.
+5. Add rows to the tables in `tests/it/connect.rs` and `tests/it/setup.rs`. No new test functions. Give `Plain::config` in `connect.rs` the app's path too, as its fallback is Claude Desktop's.
+6. Run `cargo test --locked -p atticdb`. A few tests spell out the app list, in `src/cli.rs`, `src/connect.rs`, `tests/it/cli.rs` and `tests/it/studio.rs`. Add the app where they fail.
+7. Try it on your machine: `connect`, restart the app, save a fact from a chat, then `disconnect`. Say in the pull request which app version and OS you used.
+
+While you develop, keep your own config out of reach. On macOS and Linux:
+
+```sh
+env -u COPILOT_HOME -u CODEX_HOME -u CLAUDE_CONFIG_DIR -u GEMINI_CLI_HOME -u XDG_CONFIG_HOME \
+  HOME=/tmp/attic-dev ATTICDB_HOME=/tmp/attic-dev/attic target/debug/atticdb connect <app>
+```
+
+This doesn't work on Windows, where apps are found through `USERPROFILE` and `APPDATA`. Point both at a temp folder there.
+
+An app with another format takes more work. `jsonedit.rs` refuses comments, so AtticDB never rewrites such a file. Ask on the issue first.
 
 ## Setup
 

@@ -15,6 +15,8 @@ It wires into Copilot CLI, VS Code, Claude Code, Codex, Gemini CLI, Antigravity,
 
 Status: early. Fine for your laptop. Not for production yet.
 
+Want to help? Pick a [good first issue](https://github.com/Clawdlinux/atticdb/labels/good%20first%20issue), or [add the app you use](CONTRIBUTING.md#add-an-app).
+
 - MCP Registry name: `mcp-name: io.github.Clawdlinux/atticdb`
 
 ![2 MCP agents sharing 1 AtticDB store: agent A saves a correction, and agent B's stale write is refused](docs/launch/demo-correction.gif)
@@ -674,6 +676,7 @@ The charts come from `python3 research/charts.py`, which reads the numbers from 
 
 ## Contributing
 
+Start with a [good first issue](https://github.com/Clawdlinux/atticdb/labels/good%20first%20issue), or [add the app you use](CONTRIBUTING.md#add-an-app). Comment on the issue to claim it.
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request. It has the build and test commands.
 Follow the [code of conduct](CODE_OF_CONDUCT.md), and report vulnerabilities as [SECURITY.md](SECURITY.md) says.
 
