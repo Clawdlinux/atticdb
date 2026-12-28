@@ -73,9 +73,10 @@ class _MCP:
             self.lines.put(None)
 
     def kill(self):
-        # The whole group: a wrapper script's child could keep the stdin pipe open.
+        # The whole group: a wrapper script's child could keep the stdin pipe open,
+        # even after the script itself exits.
         # AtticDB's shared server runs in a group of its own.
-        if os.name == "posix" and self.process.poll() is None:
+        if os.name == "posix":
             with suppress(ProcessLookupError):
                 os.killpg(self.process.pid, signal.SIGKILL)
         else:

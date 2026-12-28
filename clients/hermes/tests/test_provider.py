@@ -565,8 +565,9 @@ def test_failed_child_that_ignores_sigterm_is_killed_at_once(home, tmp_path, mon
 
 
 @pytest.mark.skipif(os.name != "posix", reason="process groups are POSIX")
-def test_stalled_wrapper_child_cannot_hold_the_pipe(home, tmp_path, monkeypatch):
-    binary = shell(tmp_path, monkeypatch, "/bin/sleep 30 <&0 &\nwait")
+@pytest.mark.parametrize("end", ["wait", "/bin/sleep 0.4"])
+def test_stalled_wrapper_child_cannot_hold_the_pipe(home, tmp_path, monkeypatch, end):
+    binary = shell(tmp_path, monkeypatch, f"/bin/sleep 30 <&0 &\n{end}")
     child = hermes._MCP(str(binary), str(tmp_path))
     time.sleep(0.3)
     start = time.monotonic()
