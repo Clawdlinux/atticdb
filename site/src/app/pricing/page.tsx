@@ -32,7 +32,7 @@ export default function PricingPage() {
           </span>
         </h1>
         <p className={styles.lead}>
-          Local stays free. Hosted Team and a self-hosted pilot are open now, with no per-memory or per-call fees.
+          Local stays free. A self-hosted pilot is open now. Hosted plans are next, with no per-memory or per-call fees.
         </p>
       </section>
 
