@@ -19,6 +19,7 @@ Describe model: gpt-6.1-sol. Answer model: gpt-6.1-sol. Images: 8. Synthetic ima
 | form | 362 | 124 | 3/3 | 3/3 |
 
 Sessions: 24. Premium requests: 24. Errors: 0.
+Skipped: 0. Note sessions not run: 0. Errored answer sessions excluded from scoring: 0.
 
 ## Read before quoting (hand audit, 2026-12-12)
 
@@ -28,4 +29,18 @@ Every answer and every note was read. No grade changed.
 - **Accuracy didn't separate the arms.** Both got 24 of 24. The questions are too easy to show what a note loses.
 - **The describe prompt helped the note.** It asks to keep "every number, name, id, color, highlight and arrow", which is what the visual questions ask. A harder test needs questions the note's writer didn't know about.
 - **Small share of a whole session.** Copilot's system prompt is about 15K tokens per model call, so a single session's input barely moves (243,460 vs 241,141 over 8 sessions). The saving matters when images pile up in a long chat, where each turn bills them again, or when many agents read the same image.
-- The describe sessions cost the image once, plus about 200 output tokens per note. A note pays for itself from its second read.
+- The describe sessions paid the image cost once, plus 158-274 output tokens to write each note.
+- Break-even took 2-4 note reads across images, using input tokens only.
+  It is the describe image cost divided by the saving per note read, rounded up.
+  It excludes note-writing output, fixed prompt input and other session overhead.
+
+| Image | Describe image tokens | Saving per note read | Break-even note reads |
+|---|---:|---:|---:|
+| whiteboard | 954 | 822 | 2 |
+| slack | 217 | 62 | 4 |
+| chart | 476 | 370 | 2 |
+| arch | 503 | 364 | 2 |
+| receipt | 304 | 166 | 2 |
+| error | 304 | 147 | 3 |
+| oncall | 253 | 131 | 2 |
+| form | 362 | 238 | 2 |

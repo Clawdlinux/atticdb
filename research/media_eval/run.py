@@ -26,6 +26,7 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 
+from ..setup_eval.proc import _kill_group
 from .questions import IMAGES, Question
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -102,12 +103,27 @@ def run_session(prompt: str, files: dict[str, bytes], model: str, timeout: float
         argv = ["copilot", "-p", prompt, "--output-format", "json", "--allow-all-tools", "--no-auto-update",
                 "--model", model]
         start = datetime.datetime.now()
+        p = subprocess.Popen(argv, cwd=work, env=child_env(dict(os.environ), home), start_new_session=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            r = subprocess.run(argv, cwd=work, env=child_env(dict(os.environ), home), capture_output=True,
-                               text=True, timeout=timeout)
-            code = r.returncode
+            p.communicate(timeout=timeout)
+            code = p.returncode
         except subprocess.TimeoutExpired:
             code = -1
+            _kill_group(p.pid)
+            try:
+                p.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                for pipe in (p.stdout, p.stderr):
+                    if pipe:
+                        pipe.close()
+                p.wait(timeout=10)
+        except BaseException:
+            _kill_group(p.pid)
+            p.wait()
+            raise
+        finally:
+            _kill_group(p.pid)
         lines = []
         state = os.path.join(home, "session-state")
         for d in sorted(os.listdir(state)) if os.path.isdir(state) else []:
@@ -186,25 +202,31 @@ def main(argv=None) -> int:
         with open(os.path.join(IMAGE_DIR, img + ".png"), "rb") as f:
             png = f.read()
         d = run_session(DESCRIBE.format(file=img + ".png"), {img + ".png": png}, a.describe_model, a.timeout)
-        note = d.reply.strip()
-        with open(os.path.join(a.out, name, img + ".md"), "w") as f:
-            f.write(note + "\n")
         srows.append(session_row(img, "describe", d))
+        answers = [("image", img + ".png", png)]
+        if not d.error:
+            note = d.reply.strip() + "\n"
+            with open(os.path.join(a.out, name, img + ".md"), "w") as f:
+                f.write(note)
+            answers.append(("note", img + ".md", note.encode()))
         qs = IMAGES[img]
-        for arm, file, data in (("image", img + ".png", png), ("note", img + ".md", (note + "\n").encode())):
+        for arm, file, data in answers:
             s = run_session(answer_prompt(file, qs), {file: data}, a.model, a.timeout)
             srows.append(session_row(img, arm, s))
+            if s.error:
+                continue
             got = numbered(s.reply)
             for i, q in enumerate(qs, 1):
                 qrows.append({"image": img, "arm": arm, "q": i, "visual": int(q.visual),
                               "correct": int(right(got.get(i, ""), q)), "answer": got.get(i, "")})
         print(f"{img}: done", file=sys.stderr)
-    write_csv(os.path.join(a.out, name, "answers.csv"), qrows)
+    write_csv(os.path.join(a.out, name, "answers.csv"), qrows,
+              ["image", "arm", "q", "visual", "correct", "answer"])
     write_csv(os.path.join(a.out, name, "sessions.csv"), srows)
     with open(os.path.join(a.out, name, "README.md"), "w") as f:
         f.write(summary(name, a, qrows, srows))
     print(f"wrote {os.path.relpath(os.path.join(a.out, name))}")
-    return 0
+    return 1 if any(r["error"] for r in srows) else 0
 
 
 def session_row(img: str, arm: str, s: Session) -> dict:
@@ -214,9 +236,9 @@ def session_row(img: str, arm: str, s: Session) -> dict:
             "viewed": len(s.viewed), "premium": s.premium, "seconds": round(s.seconds, 1), "error": s.error}
 
 
-def write_csv(path: str, rows: list[dict]) -> None:
+def write_csv(path: str, rows: list[dict], fieldnames: list[str] | None = None) -> None:
     with open(path, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0]) if rows else ["empty"])
+        w = csv.DictWriter(f, fieldnames=list(rows[0]) if rows else (fieldnames or ["empty"]))
         w.writeheader()
         w.writerows(rows)
 
@@ -224,6 +246,22 @@ def write_csv(path: str, rows: list[dict]) -> None:
 def _share(rows, **match) -> str:
     sel = [r for r in rows if all(r[k] == v for k, v in match.items())]
     return f"{sum(r['correct'] for r in sel)}/{len(sel)}" if sel else "n/a"
+
+
+def _break_even(srows: list[dict]) -> list[int]:
+    costs = {}
+    for r in srows:
+        if r["arm"] in ("describe", "image", "note") and r["content_tokens"] not in ("", None):
+            costs.setdefault(r["image"], {})[r["arm"]] = int(r["content_tokens"])
+    reads = []
+    for c in costs.values():
+        if "image" not in c or "note" not in c:
+            continue
+        initial = c.get("describe", c["image"])
+        saving = c["image"] - c["note"]
+        if saving > 0:
+            reads.append((initial + saving - 1) // saving)
+    return reads
 
 
 def summary(name: str, a: argparse.Namespace, qrows: list[dict], srows: list[dict]) -> str:
@@ -240,8 +278,16 @@ def summary(name: str, a: argparse.Namespace, qrows: list[dict], srows: list[dic
         lines.append(f"| {img} | {tok.get('image', '')} | {tok.get('note', '')} | "
                      f"{_share(qrows, image=img, arm='image')} | {_share(qrows, image=img, arm='note')} |")
     errs = [f"{r['image']} {r['arm']}: {r['error']}" for r in srows if r["error"]]
+    skipped = sum(r["arm"] == "describe" and bool(r["error"]) for r in srows)
+    excluded = sum(r["arm"] in ("image", "note") and bool(r["error"]) for r in srows)
     lines += ["", f"Sessions: {len(srows)}. Premium requests: {sum(r['premium'] for r in srows):g}. "
-              f"Errors: {len(errs)}."] + [f"- {e}" for e in errs]
+              f"Errors: {len(errs)}.", f"Skipped: {skipped + excluded}. Note sessions not run: {skipped}. "
+              f"Errored answer sessions excluded from scoring: {excluded}."] + [f"- {e}" for e in errs]
+    reads = _break_even(srows)
+    if reads:
+        span = str(min(reads)) if min(reads) == max(reads) else f"{min(reads)}-{max(reads)}"
+        lines += ["", f"Break-even: {span} note reads (input tokens only; "
+                  "excludes note-writing output and session overhead)."]
     return "\n".join(lines) + "\n"
 
 
