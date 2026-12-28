@@ -3,7 +3,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import PricingPage, { metadata } from "@/app/pricing/page";
 import { PRICING_FAQ } from "@/content/faq";
 import { PLAN_FEATURES, PLANS } from "@/content/pricing";
-import { BOOKING_URL, INSTALL_CMD, TEAM_CHECKOUT_URL, waitlistUrl } from "@/lib/site";
+import { BOOKING_URL, INSTALL_CMD, waitlistUrl } from "@/lib/site";
 
 beforeAll(() => {
   globalThis.IntersectionObserver ??= class {
@@ -59,9 +59,9 @@ describe("pricing page", () => {
     expect(planHeadings).toEqual(["Local", "Cloud Pro", "Cloud Team", "Self-hosted pilot"]);
 
     const planned = within(plansRegion).getAllByText("Planned.");
-    expect(planned).toHaveLength(1);
+    expect(planned).toHaveLength(2);
     const available = within(plansRegion).getAllByText("Available.");
-    expect(available).toHaveLength(3);
+    expect(available).toHaveLength(2);
     // Status reads inline, in one sentence with the terms.
     expect(planned[0].parentElement).toHaveTextContent("$15 per month. Planned.");
     expect(available[0].parentElement).toHaveTextContent("$0 forever. Available.");
@@ -69,9 +69,8 @@ describe("pricing page", () => {
     expect(within(plansRegion).getByText(INSTALL_CMD).tagName).toBe("CODE");
     expect(within(plansRegion).getByRole("button", { name: /Install AtticDB/i })).toBeInTheDocument();
 
-    expect(within(plansRegion).getByRole("link", { name: "Join the cloud waitlist" }))
-      .toHaveAttribute("href", waitlistUrl("pro"));
-    expect(within(plansRegion).getByRole("link", { name: "Start Team" })).toHaveAttribute("href", TEAM_CHECKOUT_URL);
+    const waitlist = within(plansRegion).getAllByRole("link", { name: "Join the cloud waitlist" });
+    expect(waitlist.map((link) => link.getAttribute("href"))).toEqual([waitlistUrl("pro"), waitlistUrl("team")]);
     expect(within(plansRegion).getByRole("link", { name: "Book a call" })).toHaveAttribute("href", BOOKING_URL);
   });
 
@@ -109,7 +108,7 @@ describe("pricing page", () => {
     expect(bodyRows).toHaveLength(PLAN_FEATURES.length);
     expect(within(bodyRows[0] as HTMLElement).getByRole("rowheader")).toHaveTextContent("Status");
     expect(within(bodyRows[0] as HTMLElement).getAllByRole("cell").map((cell) => cell.textContent))
-      .toEqual(["Available", "Planned", "Available", "Available"]);
+      .toEqual(["Available", "Planned", "Planned", "Available"]);
     for (const row of PLAN_FEATURES) {
       for (const value of Object.values(row.values)) {
         expect(value).not.toBe("Not specified");

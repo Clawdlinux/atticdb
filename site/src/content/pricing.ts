@@ -1,4 +1,4 @@
-import { BOOKING_URL, TEAM_CHECKOUT_URL, waitlistUrl } from "@/lib/site";
+import { BOOKING_URL, waitlistUrl } from "@/lib/site";
 
 export type Plan = {
   name: string;
@@ -19,7 +19,7 @@ export const PLANS: Plan[] = [
     unit: "forever",
     status: "Available",
     includes: [
-      "Everything in the binary: sessions, facts, search, MCP, setup for 4 apps, secret redaction, studio.",
+      "Everything in the binary: sessions, facts, search, MCP, setup for 9 apps, secret redaction, studio.",
       "Apache-2.0 or MIT",
     ],
     cta: { label: "Install AtticDB" },
@@ -42,13 +42,13 @@ export const PLANS: Plan[] = [
     name: "Cloud Team",
     price: "$29",
     unit: "per seat per month",
-    status: "Available",
+    status: "Planned",
     includes: [
       "Shared team memory, hosted by us.",
       "Scoped tokens per agent.",
-      "25 GB per seat. Set up within 1 business day.",
+      "25 GB per seat.",
     ],
-    cta: { label: "Start Team", href: TEAM_CHECKOUT_URL },
+    cta: { label: "Join the cloud waitlist", href: waitlistUrl("team") },
   },
   {
     id: "vpc",

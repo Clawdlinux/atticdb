@@ -21,7 +21,7 @@ export default function PricingTeaser() {
       <div className={styles.foot}>
         <Reveal delay={0.075} className={styles.support}>
           <p>
-            Hosted Team is open at $29 per seat. Local stays free.
+            Hosted Team is planned at $29 per seat. Local stays free.
           </p>
         </Reveal>
         <Reveal delay={0.15} className={styles.actions}>
