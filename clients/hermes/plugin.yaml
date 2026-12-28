@@ -1,0 +1,18 @@
+name: atticdb
+version: 0.1.0
+description: Local, shared facts and notes from the separately installed AtticDB binary.
+requires_hermes: ">=1.1.0"
+external_dependencies:
+  - name: atticdb
+    install: "brew install clawdlinux/tap/atticdb"
+    check: "atticdb --version"
+provides_tools:
+  - fact_get
+  - fact_history
+  - fact_list
+  - fact_set
+  - file_get
+  - file_ref
+  - memory_append
+  - memory_recent
+  - memory_search

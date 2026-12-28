@@ -676,7 +676,7 @@ The charts come from `python3 research/charts.py`, which reads the numbers from 
 - [Memory tree](docs/memory-tree.md): the top-level folders for facts, and what chat start loads.
 - [Sandboxed agents](docs/deploy/sandboxes.md): who holds memory, and how sandboxed code can reach it.
 - [Hosting](docs/hosting.md): 1 VM, Caddy and `atticdb serve`, so remote agents reach 1 store at `POST /mcp`.
-- [Python client](clients/python/README.md), [TESTING.md](TESTING.md) and the [decision log](docs/design/0002-decision-log.md).
+- [Python client](clients/python/README.md), [Hermes Agent plugin](clients/hermes/README.md), [TESTING.md](TESTING.md) and the [decision log](docs/design/0002-decision-log.md).
 - Benchmarks: [head-to-head tables](bench/H2H.md), [macOS engine runs](bench/RESULTS.md) and [launch facts](docs/launch/facts.md). History: [0001 (historical)](docs/design/0001-architecture.md).
 
 ## Contributing
