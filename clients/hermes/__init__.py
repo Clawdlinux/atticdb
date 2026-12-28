@@ -77,7 +77,7 @@ class _MCP:
         # even after the script itself exits.
         # AtticDB's shared server runs in a group of its own.
         if os.name == "posix":
-            with suppress(ProcessLookupError):
+            with suppress(ProcessLookupError, PermissionError):  # macOS says EPERM for a zombie group.
                 os.killpg(self.process.pid, signal.SIGKILL)
         else:
             self.process.kill()
