@@ -185,10 +185,14 @@ class AtticDBProvider(MemoryProvider):
             elif kwargs.get("reason") == "resume":
                 # The CLI restores the target directory after this hook.
                 self._disconnect()
-                self._workspace = None
+                self._workspace = self._block = None
 
     def system_prompt_block(self):
-        return self._block
+        with self._lock:
+            # None defers the hook until resume finishes. An empty string caches a failed start.
+            if self._block is None and not self._closed:
+                self._start(self._workspace)
+            return self._block or ""
 
     def _connect(self, deadline):
         if self._child is not None:

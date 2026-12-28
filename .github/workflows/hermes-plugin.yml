@@ -4,10 +4,16 @@ on:
     paths:
       - "clients/hermes/**"
       - ".github/workflows/hermes-plugin.yml"
+      - "crates/atticdb/src/mcp.rs"
+      - "crates/atticdb/src/hook.rs"
+      - "crates/atticdb/src/client.rs"
   pull_request:
     paths:
       - "clients/hermes/**"
       - ".github/workflows/hermes-plugin.yml"
+      - "crates/atticdb/src/mcp.rs"
+      - "crates/atticdb/src/hook.rs"
+      - "crates/atticdb/src/client.rs"
 permissions:
   contents: read
 jobs:

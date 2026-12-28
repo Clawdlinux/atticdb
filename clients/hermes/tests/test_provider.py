@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import os
@@ -205,7 +206,7 @@ def test_failed_hook_is_quiet(home, tmp_path, monkeypatch, caplog, body):
     p = AtticDBProvider()
     assert p.is_available()
     p.initialize("session", cwd=str(tmp_path))
-    assert p.system_prompt_block() == ""
+    assert [p.system_prompt_block() for _ in range(2)] == ["", ""]
     assert len([r for r in caplog.records if r.levelname in {"DEBUG", "WARNING"}]) == 1
     p.shutdown()
 
@@ -332,6 +333,58 @@ def test_new_refreshes_block_but_branch_and_compression_do_not(home, tmp_path):
             assert p._child is child
         p.on_session_switch("next", parent_session_id="other", reset=True, reason="new_session")
         assert "fresh fact" in p.system_prompt_block()
+    finally:
+        p.shutdown()
+
+
+def test_prompt_waits_for_slow_new_session(home, tmp_path, monkeypatch):
+    shell(tmp_path, monkeypatch, """printf '%s\\n' '{"additionalContext":"old block"}'""")
+    p = provider(home, tmp_path)
+    shell(tmp_path, monkeypatch, """printf '%s\\n' '{"additionalContext":"full block"}'""")
+    started = threading.Event()
+    release = threading.Event()
+    run = subprocess.run
+
+    def slow_hook(*args, **kwargs):
+        started.set()
+        assert release.wait(3)
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", slow_hook)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            switch = pool.submit(p.on_session_switch, "next", reset=True, reason="new_session")
+            try:
+                assert started.wait(2)
+                block = pool.submit(p.system_prompt_block)
+                with pytest.raises(TimeoutError):
+                    block.result(timeout=0.1)
+            finally:
+                release.set()
+            switch.result(timeout=2)
+            assert block.result(timeout=2) == "full block"
+    finally:
+        p.shutdown()
+
+
+def test_resume_rebuilds_prompt_for_target_repo(home, tmp_path, monkeypatch):
+    real_binary()
+    a, b = repo(tmp_path, "alpha"), repo(tmp_path, "beta")
+    for path in (a, b):
+        subprocess.run([str(BIN), "fact", "set", "--key", f"repo/{path.name}/x",
+                        "--content", f"{path.name}-only"], cwd=path, check=True, capture_output=True)
+    monkeypatch.chdir(a)
+    monkeypatch.setenv("TERMINAL_CWD", str(a))
+    p = provider(home, a)
+    try:
+        assert "alpha-only" in p.system_prompt_block()
+        p.on_session_switch("next", parent_session_id="session", reason="resume")
+        monkeypatch.chdir(b)
+        monkeypatch.setenv("TERMINAL_CWD", str(b))
+        p.on_session_switch("next", parent_session_id="next", reason="compression")
+        block = p.system_prompt_block()
+        assert "beta-only" in block
+        assert "alpha-only" not in block
     finally:
         p.shutdown()
 
