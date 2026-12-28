@@ -1,0 +1,1 @@
+Bar chart titled “p95 latency by region, last 7 days (ms)” on a white background. Left to right: us-east, 120 ms, blue bar; eu-west, 340 ms, orange bar (highlighted and tallest); ap-south, 210 ms, blue bar. Each value appears in black above its bar, with region names below. Black axes have no numeric ticks or gridlines. No IDs, legend, or arrows are shown.
