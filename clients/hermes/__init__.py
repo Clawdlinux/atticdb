@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import queue
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -57,7 +58,7 @@ class _MCP:
         self.process = subprocess.Popen(
             command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-            creationflags=_CREATE_NO_WINDOW,
+            creationflags=_CREATE_NO_WINDOW, start_new_session=os.name == "posix",
         )
         self.lines = queue.Queue()
         self.id = 0
@@ -70,6 +71,15 @@ class _MCP:
                     self.lines.put(line)
         finally:
             self.lines.put(None)
+
+    def kill(self):
+        # The whole group: a wrapper script's child could keep the stdin pipe open.
+        # AtticDB's shared server runs in a group of its own.
+        if os.name == "posix" and self.process.poll() is None:
+            with suppress(ProcessLookupError):
+                os.killpg(self.process.pid, signal.SIGKILL)
+        else:
+            self.process.kill()
 
     def send(self, message):
         if self.process.poll() is not None:
@@ -84,7 +94,7 @@ class _MCP:
         if remaining <= 0:
             raise TimeoutError("AtticDB MCP timed out")
         # A full stdin pipe can block before we start waiting for the reply.
-        timer = threading.Timer(remaining, self.process.kill)
+        timer = threading.Timer(remaining, self.kill)
         timer.start()
         try:
             self.send({"jsonrpc": "2.0", "id": self.id, "method": method, "params": params})
@@ -129,11 +139,11 @@ class _MCP:
             if grace:
                 self.process.terminate()
             else:
-                self.process.kill()
+                self.kill()
             try:
                 self.process.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                self.process.kill()
+                self.kill()
                 self.process.wait()
 
 
@@ -271,6 +281,9 @@ class AtticDBProvider(MemoryProvider):
             child = None
             try:
                 child = self._connect(deadline)
+                if tool_name.startswith("file_") and not Path(self._workspace).is_dir():
+                    # The child runs outside the workspace then, so a path could name another file.
+                    return json.dumps({"error": "File tools need the workspace to be on this machine."})
                 result = child.request("tools/call", {"name": tool_name, "arguments": args}, deadline)
                 if not isinstance(result, dict):
                     raise RuntimeError("invalid AtticDB tool response")
@@ -299,7 +312,7 @@ class AtticDBProvider(MemoryProvider):
         while not self._lock.acquire(timeout=2):
             child = self._child
             if child is not None:
-                child.process.kill()
+                child.kill()
         try:
             self._disconnect()
         finally:

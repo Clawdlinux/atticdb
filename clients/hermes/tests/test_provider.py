@@ -468,6 +468,8 @@ def test_missing_workspace_uses_remote_session(home, tmp_path):
         assert {tool["name"] for tool in p.get_tool_schemas()} == NAMES
         assert "result" in call(p, "memory_append", content="remote note")
         assert "remote note" in call(p, "memory_recent", session="remote")["result"]
+        for tool in ("file_ref", "file_get"):
+            assert "this machine" in call(p, tool, path="README.md", about="x")["error"]
         assert not workspace.exists()
     finally:
         p.shutdown()
@@ -560,3 +562,15 @@ def test_failed_child_that_ignores_sigterm_is_killed_at_once(home, tmp_path, mon
     child.close(0)
     assert time.monotonic() - start < 1
     assert child.process.poll() is not None
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups are POSIX")
+def test_stalled_wrapper_child_cannot_hold_the_pipe(home, tmp_path, monkeypatch):
+    binary = shell(tmp_path, monkeypatch, "/bin/sleep 30 <&0 &\nwait")
+    child = hermes._MCP(str(binary), str(tmp_path))
+    time.sleep(0.3)
+    start = time.monotonic()
+    with pytest.raises((OSError, RuntimeError)):
+        child.request("tools/call", {"text": "x" * 1_000_000}, start + 0.5)
+    child.close(0)
+    assert time.monotonic() - start < 3
