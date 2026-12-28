@@ -21,7 +21,7 @@ The images are synthetic, rendered from HTML with headless Chrome: a whiteboard 
 ## Measures
 
 - **Right answers**, per arm, split into text and visual questions. An answer is right when 1 of the question's `accept` regexes matches its numbered line.
-- **Content tokens**: what the file costs as model input. Copilot logs a `session.usage_record` per model call. The file's cost is the input tokens of the call after the view, minus the first call's input and output tokens. It is empty unless the session viewed exactly 1 file in its first turn.
+- **Content tokens**: what the file costs as model input. Copilot logs a `session.usage_record` per model call. The cost is the input tokens after the view, minus the first call's input and output tokens. It is empty unless the first turn's only tool was a view of 1 file.
 - Premium requests, seconds and errors per session.
 
 ## Isolation
@@ -42,6 +42,7 @@ A run needs 3 sessions per image. `--max-sessions` is required, and a run that n
 Each session costs 1 Copilot premium request on `gpt-6.1-sol`.
 
 Results go to `results/<date>-<describe model>-to-<answer model>/`: `answers.csv`, `sessions.csv`, the notes and a `README.md` summary.
+A run refuses to overwrite an existing result directory.
 
 ## Limits
 

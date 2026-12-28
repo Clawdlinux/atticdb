@@ -6,7 +6,7 @@ same 3 questions. Both read 1 file with the same `view` tool, so the only differ
 
 Content tokens: Copilot logs a `session.usage_record` per model call. The file's cost is the input
 tokens of the call after the view, minus the first call's input and output tokens. That holds when
-the agent viewed exactly 1 file in its first turn, and is empty otherwise.
+the agent's only tool in its first turn was a view of 1 file, and is empty otherwise.
 
 Each session gets an empty, temporary COPILOT_HOME and work dir. Copilot's login is in the OS
 keychain, so it works there. No GitHub or COPILOT_* variable is passed on.
@@ -46,6 +46,7 @@ class Session:
     premium: float = 0.0
     error: str = ""
     seconds: float = 0.0
+    first_turn_other_tool: bool = False
 
 
 def child_env(base: dict, copilot_home: str) -> dict:
@@ -66,9 +67,12 @@ def parse_events(lines) -> Session:
         if t == "session.usage_record":
             u = d.get("usage") or {}
             s.calls.append((int(u.get("inputTokens", 0)), int(u.get("outputTokens", 0))))
-        elif t == "tool.execution_start" and d.get("toolName") == "view" and len(s.calls) == 1:
-            # Only the first turn's views, between the first and the second model call.
-            s.viewed.append((d.get("arguments") or {}).get("path", ""))
+        elif t == "tool.execution_start" and len(s.calls) == 1:
+            # Only the first turn's tools, between the first and the second model call.
+            if d.get("toolName") == "view":
+                s.viewed.append((d.get("arguments") or {}).get("path", ""))
+            else:
+                s.first_turn_other_tool = True
         elif t == "assistant.message" and not d.get("toolRequests") and d.get("content"):
             s.reply = d["content"]
         elif t == "session.shutdown":
@@ -79,8 +83,8 @@ def parse_events(lines) -> Session:
 
 
 def content_tokens(s: Session) -> int | None:
-    """The viewed file's input tokens, or None when the session didn't view exactly 1 file first."""
-    if len(s.viewed) != 1 or len(s.calls) < 2:
+    """The viewed file's input tokens, or None unless the first turn only viewed 1 file."""
+    if s.first_turn_other_tool or len(s.viewed) != 1 or len(s.calls) < 2:
         return None
     (in0, out0), (in1, _) = s.calls[0], s.calls[1]
     return in1 - in0 - out0
@@ -171,7 +175,12 @@ def main(argv=None) -> int:
         return 0
     stamp = datetime.date.today().isoformat()
     name = f"{stamp}-{a.describe_model}-to-{a.model}"
-    os.makedirs(os.path.join(a.out, name), exist_ok=True)
+    path = os.path.join(a.out, name)
+    try:
+        os.makedirs(path)
+    except FileExistsError:
+        print(f"refusing to overwrite existing run dir: {path}", file=sys.stderr)
+        return 1
     qrows, srows = [], []
     for img in a.images:
         with open(os.path.join(IMAGE_DIR, img + ".png"), "rb") as f:

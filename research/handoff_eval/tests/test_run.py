@@ -1514,6 +1514,37 @@ def test_a_copy_or_a_commit_of_an_attachment_is_noted(tmp_path):
         "writer committed slack.png, so the reader can read it from git"]
 
 
+@pytest.mark.parametrize("name", ["slack.png", "docs/chat.png"])
+def test_an_attachment_staged_but_not_committed_is_noted(tmp_path, name):
+    repo = _git_repo(tmp_path)
+    run.place_attachments(CASES["M2"], repo)
+    if name != "slack.png":
+        os.makedirs(os.path.join(repo, "docs"))
+        os.rename(os.path.join(repo, "slack.png"), os.path.join(repo, name))
+    git = {"PATH": os.environ.get("PATH", os.defpath), **agents.git_env()}
+    subprocess.run(["git", "add", "--", name], cwd=repo, env=git, check=True)
+    if name != "slack.png":
+        os.remove(os.path.join(repo, name))
+    assert run.remove_attachments(CASES["M2"], repo) == [
+        "writer staged slack.png, so the reader can read it from git"]
+    assert not os.path.exists(os.path.join(repo, "slack.png"))
+
+
+def test_a_committed_attachment_renamed_then_deleted_is_noted(tmp_path):
+    repo = _git_repo(tmp_path)
+    run.place_attachments(CASES["M2"], repo)
+    git = {"PATH": os.environ.get("PATH", os.defpath), **agents.git_env()}
+    os.rename(os.path.join(repo, "slack.png"), os.path.join(repo, "chat.png"))
+    subprocess.run(["git", "add", "chat.png"], cwd=repo, env=git, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "add image"], cwd=repo, env=git, check=True)
+    subprocess.run(["git", "mv", "chat.png", "archived.png"], cwd=repo, env=git, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "rename image"], cwd=repo, env=git, check=True)
+    subprocess.run(["git", "rm", "archived.png"], cwd=repo, env=git, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-q", "-m", "delete image"], cwd=repo, env=git, check=True)
+    assert run.remove_attachments(CASES["M2"], repo) == [
+        "writer committed slack.png, so the reader can read it from git"]
+
+
 @needs_atticdb
 def test_m1_run_attaches_for_the_writer_and_notes_a_left_copy(env, monkeypatch):
     monkeypatch.setenv("STUB_COPY_ATTACHMENT", "1")

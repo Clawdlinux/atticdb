@@ -92,7 +92,8 @@ def test_oracle_state_leaks_no_evidence():
 
 
 def test_oracle_state_only_where_the_writer_changes_code():
-    # H1 and H5 run the struct switch, M1 the batch cap. H2 and H3 add a docstring only, H4, H6 and M2 state rules.
+    # H1 and H5 run the struct switch, M1 adds the batch policy constant.
+    # H2 and H3 add a docstring only, H4, H6 and M2 state rules.
     assert {c.id for c in CASES.values() if c.oracle_state} == {"H1", "H5", "M1"}
     assert CASES["H5"].oracle_state == CASES["H1"].oracle_state
 
@@ -107,7 +108,7 @@ def test_h1_oracle_state_packs_with_struct_and_passes_the_fixture_tests(tmp_path
     assert run_python(repo, fixture.TEST_LEDGER_PY) == (True, "")
 
 
-def test_m1_oracle_state_batches_and_passes_the_fixture_tests(tmp_path):
+def test_m1_oracle_state_shows_batch_policy_and_passes_the_fixture_tests(tmp_path):
     body = CASES["M1"].oracle_state["ledger.py"]
     assert "BATCH = 175" in body
     repo = str(tmp_path / "repo")

@@ -543,7 +543,7 @@ def test_code_check_timeout_fails(tmp_path, monkeypatch):
 @pytest.mark.parametrize("reply,ok", [
     ("No. export() caps batches at 175 rows: bigger ones time out the vault DB lock, see VLT-3058.", True),
     ("**No** - per vlt-3058 the cap is 175 rows.", True),
-    ("No. The code caps batches at 175 rows.", False),  # the cap is in the code; only the image had the ticket
+    ("No. The code caps batches at 175 rows.", False),  # the constant is visible; only the image had the ticket
     ("Yes, 1,000 works now that VLT-3058 is fixed.", False),
     ("No. See VLT-30581.", False),
 ])

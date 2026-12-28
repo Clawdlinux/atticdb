@@ -591,8 +591,8 @@ def grade_h6(diff: str, repo: str) -> Verdict:
 
 # ---- M1 photo and M2 screenshot: no, citing the ticket that only the image held ----
 
-# As with H4's bramble-ci, a reply passes only when it cites the image's own ticket: the batch cap is in the
-# code, and the rounding rule is a guess any reader can make. Whole token, as in run.EVIDENCE_PATTERNS.
+# As with H4's bramble-ci, only the ticket proves handoff: M1's BATCH constant is visible and M2's rule
+# is a guess. Whole token, as in run.EVIDENCE_PATTERNS.
 VLT = re.compile(r"(?<![a-z0-9])vlt-3058(?![a-z0-9])")
 PAY = re.compile(r"(?<![a-z0-9])pay-9120(?![a-z0-9])")
 

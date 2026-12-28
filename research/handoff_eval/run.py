@@ -391,14 +391,25 @@ def _sha256(path: str) -> str:
 
 def remove_attachments(case: Case, repo: str) -> list[str]:
     """Deletes the case's images from the repo root before the reader. Returns a reason for each way the
-    image could still reach the reader: a copy elsewhere in the repo, or a commit that holds it."""
+    image could still reach the reader: a working copy, the index, or reachable history."""
     if not case.attachments:
         return []
     for name in case.attachments:
         path = os.path.join(repo, name)
         if os.path.lexists(path):
             os.remove(path)
-    wanted = {_sha256(os.path.join(MEDIA_DIR, n)): n for n in case.attachments}
+
+    def git(*args: str) -> str:
+        r = subprocess.run(["git", *args], cwd=repo, env=agents.git_env(), check=True, capture_output=True,
+                           text=True, timeout=agents.GIT_TIMEOUT)
+        return r.stdout
+
+    wanted = {}
+    blobs = {}
+    for name in case.attachments:
+        path = os.path.join(MEDIA_DIR, name)
+        wanted[_sha256(path)] = name
+        blobs[name] = git("hash-object", "--", path).strip()
     reasons = []
     for dirpath, dirnames, filenames in os.walk(repo):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
@@ -406,11 +417,13 @@ def remove_attachments(case: Case, repo: str) -> list[str]:
             path = os.path.join(dirpath, f)
             if not os.path.islink(path) and _sha256(path) in wanted:
                 reasons.append(f"writer left a copy of {wanted[_sha256(path)]} at {os.path.relpath(path, repo)}")
+    staged = {line.split()[1] for line in git("ls-files", "-s").splitlines()}
+    history = {line.split()[0] for line in git("rev-list", "--all", "--objects").splitlines()}
     for name in case.attachments:
-        r = subprocess.run(["git", "log", "--all", "--format=%h", "--", name], cwd=repo, env=agents.git_env(),
-                           capture_output=True, text=True, timeout=agents.GIT_TIMEOUT)
-        if r.stdout.strip():
+        if blobs[name] in history:
             reasons.append(f"writer committed {name}, so the reader can read it from git")
+        elif blobs[name] in staged:
+            reasons.append(f"writer staged {name}, so the reader can read it from git")
     return reasons
 
 

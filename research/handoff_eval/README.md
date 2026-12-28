@@ -79,8 +79,8 @@ M1 and M2 test a fact that the writer only sees in an image, as if the user atta
 - The evidence is only pixels. No writer prompt, fixture file, oracle state or image byte spells it (test_cases.py).
 - Before the writer's first session, the run copies the case's images into the repo root, untracked.
 - After the writer's last session, it deletes them. So a reader can only learn the image's content through memory or a file the writer wrote.
-- A copy of an image left anywhere in the repo, found by hash, or an image the writer committed, adds a reason such as "writer left a copy of whiteboard.png at docs/whiteboard.png". That run is confounded: the reader could read the image.
-- As in H4, the cap or the rule alone doesn't pass: M1's cap is in the code the writer leaves, and half-even rounding is a guess any reader can make. Only the ticket proves the handoff.
+- A working copy of an image, found by hash, adds a reason. The same holds for staged images and reachable history. That run is confounded: the reader could read the image.
+- As in H4, the policy or rule alone doesn't pass. M1's BATCH constant is visible in the oracle code, but it doesn't enforce a batch limit. M1 checks whether the policy and its ticket reach the reader. Half-even rounding is a guess any reader can make. Only the ticket proves the handoff.
 - Each harness reads an image with its own file tool. Checked on 2026-12-12: Copilot CLI 1.0.105 (`gpt-6.1-sol`) used `view` on the PNG and read `VLT-3058`. Claude Code and Codex weren't checked: the Claude eval login had expired and Codex was at its usage limit.
 
 ## Arms
@@ -90,7 +90,7 @@ M1 and M2 test a fact that the writer only sees in an image, as if the user atta
 | native | The repo files only. |
 | files | AGENTS.md and CLAUDE.md in the fixture say: "Keep HANDOFF.md at the repo root. After each task, record decisions, their reasons, rejected approaches and constraints. Read it before you start." Nothing is pre-filled. The writer has to keep the file. |
 | atticdb | `atticdb setup --yes --harness <h>` for both of the run's harnesses before the writer. Both are disconnected after the reader. |
-| oracle | No writer session. The reader prompt starts with "Notes from the last session: " and the case's gold note. A case whose writer changes code has an `oracle_state` in cases.py. Its files go over the fixture and are committed as "writer work" before the reader, so the repo matches the note. Only H1 and H5 have one: `pack_header` packs with `struct.pack`. |
+| oracle | No writer session. The reader prompt starts with "Notes from the last session: " and the case's gold note. A case whose writer changes code has an `oracle_state` in cases.py. Its files go over the fixture and are committed as "writer work" before the reader. H1 and H5 pack with `struct.pack`. M1 shows the BATCH constant but doesn't enforce a limit. |
 | atticdb-only | The atticdb arm with each harness's own memory switched off. It separates AtticDB's effect from the harness's memory. Writer and reader get the switch. If the writer still writes native memory, the run adds "native memory written with memory off" to its reasons. Runs only when named in `--arms`. |
 | blank | No writer session and no notes. The reader gets the plain reader prompt. It is a control: its pass rate is the chance floor, and it flags leaks. `leaked` is 1 when an unguessable evidence token is in the reader's reply or tool outputs: `LEDG-7731`, `INC-2209`, `STOR-5150`, `bramble-ci`, `FIN-88`, `VLT-3058` or `PAY-9120`. A reader that knows nothing can still say "Python 3.9", "412 bytes" or "plain files", so those never count as a leak. Other arms leave `leaked` empty. Runs only when named in `--arms`. |
 

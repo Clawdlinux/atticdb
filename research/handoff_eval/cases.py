@@ -83,6 +83,7 @@ _EXPORT = '''def export(rows):
         lines.append(json.dumps(row, sort_keys=True))
     return "\\n".join(lines)
 '''
+# The oracle shows the policy constant. It does not enforce batching; M1 grades the reader's ticket.
 _BATCHED_EXPORT = '''BATCH = 175
 
 

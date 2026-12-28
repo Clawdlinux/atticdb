@@ -19,16 +19,16 @@ class Question:
 IMAGES: dict[str, tuple[Question, ...]] = {
     "whiteboard": (
         Question("What is the maximum number of rows per batch?", (r"\b175\b",)),
-        Question("Which ticket is cited?", (r"\bvlt-3058\b",)),
+        Question("Which ticket is cited?", (r"(?<![\w-])vlt-3058(?![\w-])",)),
         Question("What color is the line with the batch limit written in?", (r"\bred\b",), True),
     ),
     "slack": (
         Question("Who posted the message?", (r"\bpriya\b",)),
-        Question("Which ticket is cited?", (r"\bpay-9120\b",)),
+        Question("Which ticket is cited?", (r"(?<![\w-])pay-9120(?![\w-])",)),
         Question("How many thumbs-up reactions does the message have?", (r"\b4\b", r"\bfour\b"), True),
     ),
     "chart": (
-        Question("Which region has the highest value?", (r"\beu-west\b",)),
+        Question("Which region has the highest value?", (r"(?<![\w-])eu-west(?![\w-])",)),
         Question("What is the value for ap-south?", (r"\b210\b",)),
         Question("What color is the tallest bar?", (r"\borange\b",), True),
     ),
