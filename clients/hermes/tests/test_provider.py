@@ -17,6 +17,7 @@ except ImportError:
     hermes_sdk = None
 
 if hermes_sdk is not None:
+    from clients import hermes
     from clients.hermes import AtticDBProvider, plugin
 
 pytestmark = pytest.mark.skipif(hermes_sdk is None, reason="Hermes Agent 1.1+ SDK is not importable")
@@ -45,6 +46,8 @@ def home(monkeypatch):
     else:
         pytest.fail("no short temporary HOME available")
     monkeypatch.setenv("HOME", str(path))
+    monkeypatch.setenv("HERMES_HOME", str(path / ".hermes"))
+    monkeypatch.setenv("ATTICDB_NO_UPDATE_CHECK", "1")
     monkeypatch.setenv("USERPROFILE", str(path))
     monkeypatch.setenv("LOCALAPPDATA", str(path))
     monkeypatch.delenv("ATTICDB_HOME", raising=False)
@@ -183,7 +186,8 @@ def test_killed_child_errors_once_and_shutdown_reaps(home, tmp_path):
         first = p._child.process
         first.kill()
         first.wait(timeout=2)
-        assert "error" in call(p, "fact_get", key="repo/killed/x")
+        failed = call(p, "fact_set", key="repo/killed/x", content="never sent")
+        assert failed["error"] == "AtticDB MCP child exited"
         assert "saved" in call(p, "fact_get", key="repo/killed/x")["result"]
         second = p._child.process
         assert second.pid != first.pid
@@ -225,8 +229,157 @@ def test_workspace_fallback_and_explicit_precedence(home, tmp_path, monkeypatch)
         reset_session_cwd(token)
     p.initialize("session", cwd=str(a))
     assert json.loads(path.read_text()) == {"cwd": str(a)}
+    remote = tmp_path / "missing"
+    p.initialize("session", cwd=str(remote))
+    assert json.loads(path.read_text()) == {"cwd": str(remote)}
     assert binary.is_file()
     p.shutdown()
+
+
+def stalled_provider(home, tmp_path, monkeypatch, after_list):
+    shell(tmp_path, monkeypatch, """
+if [ "$1" = hook ]; then
+    exit 0
+fi
+read -r init
+printf '%s\\n' '{"id":1,"result":{}}'
+read -r initialized
+read -r list
+printf '%s\\n' '{"id":2,"result":{"tools":[]}}'
+""" + after_list)
+    p = provider(home, tmp_path)
+    p.get_tool_schemas()
+    return p
+
+
+def test_stalled_stdin_bounds_large_note(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(hermes, "_CALL_TIMEOUT", 0.5, raising=False)
+    p = stalled_provider(home, tmp_path, monkeypatch, "exec /bin/sleep 6")
+    try:
+        child = p._child.process
+        start = time.monotonic()
+        result = call(p, "memory_append", content="a" * 1_000_000)
+        assert time.monotonic() - start < 3
+        assert "error" in result
+        assert child.poll() is not None
+    finally:
+        p.shutdown()
+
+
+def test_shutdown_interrupts_active_and_queued_calls(home, tmp_path, monkeypatch):
+    p = stalled_provider(home, tmp_path, monkeypatch, """
+read -r call
+echo called >> calls
+exec /bin/sleep 6
+""")
+    child = p._child.process
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(call(p, "memory_recent")))
+               for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    try:
+        marker = tmp_path / "calls"
+        deadline = time.monotonic() + 3
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert marker.exists()
+        start = time.monotonic()
+        p.shutdown()
+        for thread in threads:
+            thread.join(1)
+        assert time.monotonic() - start < 5
+        assert len(results) == 3 and all("error" in r for r in results)
+        assert marker.read_text().splitlines() == ["called"]
+        assert child.poll() is not None and p._child is None
+    finally:
+        p.shutdown()
+
+
+def test_no_calls_after_shutdown(home, tmp_path):
+    real_binary()
+    p = provider(home, tmp_path)
+    p.shutdown()
+    try:
+        assert "error" in call(p, "memory_recent")
+        assert p.get_tool_schemas() == []
+        assert p._child is None
+    finally:
+        p.shutdown()
+
+
+@pytest.mark.parametrize("name", ["memory_append", "fact_set", "file_ref"])
+def test_only_sent_writes_are_unknown(home, tmp_path, monkeypatch, name):
+    p = stalled_provider(home, tmp_path, monkeypatch, "read -r call\nexit 1")
+    try:
+        assert call(p, name)["error"] == "unknown: the write may be saved. Check before repeating it."
+        monkeypatch.setenv("PATH", str(home))
+        assert call(p, name)["error"] == "atticdb not found"
+    finally:
+        p.shutdown()
+
+
+def test_new_refreshes_block_but_branch_and_compression_do_not(home, tmp_path):
+    real_binary()
+    p = provider(home, repo(tmp_path, "fresh"))
+    try:
+        original = p.system_prompt_block()
+        assert "result" in call(p, "fact_set", key="repo/fresh/x", content="fresh fact")
+        child = p._child
+        for reason in ("branch", "compression"):
+            p.on_session_switch("other", parent_session_id="session", reset=False, reason=reason)
+            assert p.system_prompt_block() == original
+            assert p._child is child
+        p.on_session_switch("next", parent_session_id="other", reset=True, reason="new_session")
+        assert "fresh fact" in p.system_prompt_block()
+    finally:
+        p.shutdown()
+
+
+def test_resume_resolves_workspace_after_switch(home, tmp_path, monkeypatch):
+    real_binary()
+    a, b = repo(tmp_path, "before"), repo(tmp_path, "after")
+    monkeypatch.chdir(a)
+    monkeypatch.setenv("TERMINAL_CWD", str(a))
+    p = provider(home, a)
+    try:
+        assert p.get_tool_schemas()
+        child = p._child.process
+        p.on_session_switch("next", parent_session_id="session", reset=False, reason="resume")
+        monkeypatch.chdir(b)
+        monkeypatch.setenv("TERMINAL_CWD", str(b))
+        assert "result" in call(p, "memory_append", content="after resume")
+        assert "after resume" in call(p, "memory_recent", session="after")["result"]
+        assert "after resume" not in call(p, "memory_recent", session="before")["result"]
+        assert child.poll() is not None
+    finally:
+        p.shutdown()
+
+
+def test_missing_workspace_uses_remote_session(home, tmp_path):
+    real_binary()
+    workspace = tmp_path / "ssh" / "remote"
+    p = provider(home, workspace)
+    try:
+        assert {tool["name"] for tool in p.get_tool_schemas()} == NAMES
+        assert "result" in call(p, "memory_append", content="remote note")
+        assert "remote note" in call(p, "memory_recent", session="remote")["result"]
+        assert not workspace.exists()
+    finally:
+        p.shutdown()
+
+
+def test_silent_child_bounds_chat_start(home, tmp_path, monkeypatch, caplog):
+    shell(tmp_path, monkeypatch, "exec /bin/sleep 14")
+    start = time.monotonic()
+    p = provider(home, tmp_path)
+    try:
+        assert not p.get_tool_schemas()
+        assert time.monotonic() - start < 12
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1 and "tools/list" in warnings[0].message
+    finally:
+        p.shutdown()
 
 
 def test_stderr_is_drained_and_killed_write_is_not_resent(home, tmp_path, monkeypatch):
@@ -239,22 +392,28 @@ def test_stderr_is_drained_and_killed_write_is_not_resent(home, tmp_path, monkey
     fake.write_text(f"""#!{sys.executable}
 import json, os, subprocess, sys, time
 if sys.argv[1:] == ["hook", "session-start"]:
-    print('{{}}'); sys.exit()
+    print('{{}}')
+    sys.exit()
 child = subprocess.Popen([{str(BIN)!r}, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 for line in sys.stdin:
     request = json.loads(line)
     method = request.get("method")
     if method == "tools/call" and request["params"]["name"] == "memory_append":
-        with open({str(calls)!r}, "a") as log: log.write("write\\n")
-        child.stdin.write(line.encode()); child.stdin.flush()
+        with open({str(calls)!r}, "a") as log:
+            log.write("write\\n")
+        child.stdin.write(line.encode())
+        child.stdin.flush()
         response = child.stdout.readline()
-        with open({str(saved)!r}, "w") as mark: mark.write("saved")
+        with open({str(saved)!r}, "w") as mark:
+            mark.write("saved")
         time.sleep(10)
         print(response.decode(), end="", flush=True)
         continue
     if method == "tools/list":
-        sys.stderr.write("x" * 200000); sys.stderr.flush()
-    child.stdin.write(line.encode()); child.stdin.flush()
+        sys.stderr.write("x" * 200000)
+        sys.stderr.flush()
+    child.stdin.write(line.encode())
+    child.stdin.flush()
     if "id" in request:
         print(child.stdout.readline().decode(), end="", flush=True)
 """)
@@ -273,7 +432,8 @@ for line in sys.stdin:
         assert saved.exists()
         p._child.process.kill()
         thread.join(5)
-        assert not thread.is_alive() and "error" in result[0]
+        assert not thread.is_alive()
+        assert result[0]["error"] == "unknown: the write may be saved. Check before repeating it."
         assert calls.read_text().splitlines() == ["write"]
         assert "killed write" in call(p, "memory_recent", session="once")["result"]
         assert calls.read_text().splitlines() == ["write"]

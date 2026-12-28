@@ -19,11 +19,15 @@ They are shared across all Hermes profiles too.
 The plugin runs the separately installed `atticdb` binary.
 It starts a local background server when needed; the server outlives the chat.
 Stop it with `kill <pid>`, using the pid in the store's `data/LOCK`.
-Nothing leaves the machine except what Hermes sends to your model.
+Hermes can send the memory block and tool results to your model.
+The local AtticDB server normally asks GitHub for new releases at most once a day.
+If a check fails, it can retry after 1 hour.
+Set `ATTICDB_NO_UPDATE_CHECK=1` before starting the server to turn that off.
 The plugin does not read Hermes credentials.
 
 This plugin does not save turns by itself. It does not mirror Hermes's built-in memory.
 Use `memory_append` to save a note explicitly.
+`file_ref` stores metadata including the path, size and hash, not the file's bytes.
 The built-in `MEMORY.md` and `USER.md` stay active.
 
 ## Tests

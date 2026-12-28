@@ -1,6 +1,5 @@
 """AtticDB's local memory provider for Hermes Agent."""
 
-import contextvars
 from contextlib import suppress
 import json
 import logging
@@ -16,9 +15,16 @@ from hermes_sdk import Plugin
 from hermes_sdk.memory import MemoryProvider
 
 _LOG = logging.getLogger(__name__)
+_VERSION = "0.1.0"
+_HOOK_TIMEOUT = 5
+_LIST_TIMEOUT = 5
+_CALL_TIMEOUT = 15
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_WRITES = {"memory_append", "fact_set", "file_ref"}
 _NAMES = ("fact_get", "fact_history", "fact_list", "fact_set", "file_get",
           "file_ref", "memory_append", "memory_recent", "memory_search")
 _INSTALL = "Install AtticDB: https://github.com/Clawdlinux/atticdb#install"
+
 
 def _binary():
     found = shutil.which("atticdb")
@@ -29,44 +35,40 @@ def _binary():
         local = local.with_suffix(".exe")
     return str(local) if local.is_file() and os.access(local, os.X_OK) else None
 
+
 def _workspace():
-    context = {var.name: value for var, value in contextvars.copy_context().items()}
-    session = context.get("HERMES_SESSION_CWD")
-    if isinstance(session, str) and session.strip():
-        candidate = Path(session.strip()).expanduser()
-        if candidate.is_dir():
-            return str(candidate)
-    state = context.get("hermes_scope_state")
-    policy = getattr(getattr(state, "state", None), "terminal", None)
-    if policy is not None and not isinstance(policy, dict):
-        policy = policy.resolve() if callable(getattr(policy, "resolve", None)) else None
-    terminal = os.environ.get("TERMINAL_CWD", "") if policy is None else policy.get("TERMINAL_CWD", "")
-    if isinstance(terminal, str) and terminal.strip():
-        candidate = Path(terminal.strip()).expanduser()
-        if candidate.is_dir():
-            return str(candidate)
-    return os.getcwd()
+    # Hermes documents this resolver for memory providers but doesn't expose it through the SDK.
+    from agent.runtime_cwd import resolve_agent_cwd
 
-def _read(pipe, output=None):
-    try:
-        for line in iter(pipe.readline if output is not None else lambda: pipe.read(65536), ""):
-            if output is not None: output.put(line)
-    finally:
-        if output is not None: output.put(None)
-        pipe.close()
+    return str(resolve_agent_cwd())
 
-class _RPCError(RuntimeError): pass
+
+class _RPCError(RuntimeError):
+    pass
+
 
 class _MCP:
     def __init__(self, binary, cwd):
+        command = [binary, "mcp", "--retry-deadline", "10s"]
+        if not Path(cwd).is_dir():
+            command.extend(["--session", Path(cwd).name])
+            cwd = None
         self.process = subprocess.Popen(
-            [binary, "mcp"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", bufsize=1,
+            command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+            creationflags=_CREATE_NO_WINDOW,
         )
         self.lines = queue.Queue()
         self.id = 0
-        threading.Thread(target=_read, args=(self.process.stdout, self.lines), daemon=True).start()
-        threading.Thread(target=_read, args=(self.process.stderr,), daemon=True).start()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        try:
+            with self.process.stdout as stream:
+                for line in stream:
+                    self.lines.put(line)
+        finally:
+            self.lines.put(None)
 
     def send(self, message):
         if self.process.poll() is not None:
@@ -75,9 +77,25 @@ class _MCP:
         self.process.stdin.flush()
 
     def request(self, method, params, deadline):
+        self.sent = False
         self.id += 1
-        ident = self.id
-        self.send({"jsonrpc": "2.0", "id": ident, "method": method, "params": params})
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("AtticDB MCP timed out")
+        # A full stdin pipe can block before we start waiting for the reply.
+        timer = threading.Timer(remaining, self.process.kill)
+        timer.start()
+        try:
+            self.send({"jsonrpc": "2.0", "id": self.id, "method": method, "params": params})
+            self.sent = True
+            result = self._receive(deadline)
+            if method == "initialize":
+                self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            return result
+        finally:
+            timer.cancel()
+
+    def _receive(self, deadline):
         while True:
             left = deadline - time.monotonic()
             if left <= 0:
@@ -89,13 +107,15 @@ class _MCP:
             if line is None:
                 raise RuntimeError("AtticDB MCP child exited")
             message = json.loads(line)
-            if not isinstance(message, dict): raise RuntimeError("invalid AtticDB MCP response")
-            if message.get("id") != ident or "method" in message:
+            if not isinstance(message, dict):
+                raise RuntimeError("invalid AtticDB MCP response")
+            if message.get("id") != self.id or "method" in message:
                 continue
             if "error" in message:
                 error = message["error"]
                 raise _RPCError(error.get("message", str(error)) if isinstance(error, dict) else str(error))
-            if "result" not in message: raise RuntimeError("invalid AtticDB MCP response")
+            if "result" not in message:
+                raise RuntimeError("invalid AtticDB MCP response")
             return message["result"]
 
     def close(self, grace=2):
@@ -112,6 +132,7 @@ class _MCP:
                 self.process.kill()
                 self.process.wait()
 
+
 class AtticDBProvider(MemoryProvider):
     name = "atticdb"
 
@@ -126,58 +147,83 @@ class AtticDBProvider(MemoryProvider):
         return _INSTALL
 
     def initialize(self, session_id, **kwargs):
-        if self._child is not None: self.shutdown()
-        self._closed = False
+        with self._lock:
+            if not self._closed:
+                self._start(kwargs.get("cwd"))
+
+    def _start(self, cwd):
+        self._disconnect()
         self._initialized = True
         self._block = ""
         try:
-            self._workspace = str(kwargs.get("cwd") or _workspace())
+            self._workspace = str(cwd or _workspace())
             binary = _binary()
-            if not binary: raise RuntimeError("atticdb not found")
+            if not binary:
+                raise RuntimeError("atticdb not found")
             hook = subprocess.run(
                 [binary, "hook", "session-start"], input=json.dumps({"cwd": self._workspace}),
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=_HOOK_TIMEOUT, creationflags=_CREATE_NO_WINDOW,
             )
-            if hook.returncode: raise RuntimeError("session-start exited nonzero")
+            if hook.returncode:
+                raise RuntimeError("session-start exited nonzero")
             line = next((line for line in hook.stdout.splitlines() if line.strip()), "")
             data = json.loads(line)
             block = data.get("additionalContext") if isinstance(data, dict) else None
-            if not isinstance(block, str) or not block: raise RuntimeError("session-start returned no block")
+            if not isinstance(block, str) or not block:
+                raise RuntimeError("session-start returned no block")
             self._block = block
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             _LOG.debug("AtticDB session-start: %s", exc)
+
+    def on_session_switch(self, new_session_id, *, parent_session_id="", reset=False, rewound=False, **kwargs):
+        with self._lock:
+            if self._closed:
+                return
+            if reset:
+                self._start(kwargs.get("cwd") or self._workspace)
+            elif kwargs.get("reason") == "resume":
+                # The CLI restores the target directory after this hook.
+                self._disconnect()
+                self._workspace = None
 
     def system_prompt_block(self):
         return self._block
 
     def _connect(self, deadline):
         if self._child is not None:
-            if self._child.process.poll() is not None: raise RuntimeError("AtticDB MCP child exited")
+            if self._child.process.poll() is not None:
+                raise RuntimeError("AtticDB MCP child exited")
             return self._child
         binary = _binary()
-        if not binary: raise RuntimeError("atticdb not found")
-        self._child = _MCP(binary, self._workspace or _workspace())
+        if not binary:
+            raise RuntimeError("atticdb not found")
+        if self._workspace is None:
+            self._workspace = _workspace()
+        if self._closed:
+            raise RuntimeError("AtticDB provider closed")
+        self._child = _MCP(binary, self._workspace)
         self._child.request("initialize", {
             "protocolVersion": "2025-11-25", "capabilities": {},
-            "clientInfo": {"name": "hermes", "version": "1.1.2"},
+            "clientInfo": {"name": "hermes", "version": _VERSION},
         }, deadline)
-        self._child.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         return self._child
 
-    def _failed(self, grace=0):
+    def _disconnect(self, grace=2):
         if self._child is not None:
             self._child.close(grace)
             self._child = None
 
     def get_tool_schemas(self):
-        if not self._initialized:
-            # Hermes discovers capability names before it initializes a session.
-            return [{"name": n, "description": n.replace("_", " "),
-                     "parameters": {"type": "object", "properties": {}}} for n in _NAMES]
-        if self._closed: return []
         with self._lock:
+            if self._closed:
+                return []
+            if not self._initialized:
+                # Hermes discovers capability names before it initializes a session.
+                return [{"name": n, "description": n.replace("_", " "),
+                         "parameters": {"type": "object", "properties": {}}} for n in _NAMES]
             try:
-                deadline = time.monotonic() + 30
+                deadline = time.monotonic() + _LIST_TIMEOUT
                 child = self._connect(deadline)
                 result = child.request("tools/list", {}, deadline)
                 if not isinstance(result, dict) or not isinstance(result.get("tools"), list):
@@ -185,27 +231,36 @@ class AtticDBProvider(MemoryProvider):
                 return [{"name": tool["name"], "description": tool.get("description", ""),
                          "parameters": tool.get("inputSchema", {})} for tool in result["tools"]]
             except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
-                _LOG.debug("AtticDB tools/list: %s", exc)
-                self._failed()
+                _LOG.warning("AtticDB tools/list: %s", exc)
+                self._disconnect(0)
                 return []
 
     def handle_tool_call(self, tool_name, args, **kwargs):
         with self._lock:
+            if self._closed:
+                return json.dumps({"error": "AtticDB provider closed"})
+            child = None
             try:
-                deadline = time.monotonic() + 30
+                deadline = time.monotonic() + _CALL_TIMEOUT
                 child = self._connect(deadline)
                 result = child.request("tools/call", {"name": tool_name, "arguments": args}, deadline)
-                if not isinstance(result, dict): raise RuntimeError("invalid AtticDB tool response")
+                if not isinstance(result, dict):
+                    raise RuntimeError("invalid AtticDB tool response")
                 content = result.get("content", [])
                 text = "\n".join(part["text"] for part in content
                                  if isinstance(part, dict) and isinstance(part.get("text"), str))
-                if not text and "structuredContent" in result: text = json.dumps(result["structuredContent"])
+                if not text and "structuredContent" in result:
+                    text = json.dumps(result["structuredContent"])
                 return json.dumps({("error" if result.get("isError") else "result"): text})
             except _RPCError as exc:
+                if child is None:
+                    self._disconnect(0)
                 return json.dumps({"error": str(exc)})
             except (OSError, ValueError, RuntimeError, TypeError) as exc:
                 _LOG.debug("AtticDB tool %s: %s", tool_name, exc)
-                self._failed()
+                self._disconnect(0)
+                if child is not None and child.sent and tool_name in _WRITES:
+                    return json.dumps({"error": "unknown: the write may be saved. Check before repeating it."})
                 return json.dumps({"error": str(exc)})
 
     def get_config_schema(self):
@@ -213,7 +268,15 @@ class AtticDBProvider(MemoryProvider):
 
     def shutdown(self):
         self._closed = True
-        with self._lock:
-            self._failed(2)
+        while not self._lock.acquire(timeout=2):
+            child = self._child
+            if child is not None:
+                child.process.kill()
+        try:
+            self._disconnect()
+        finally:
+            self._lock.release()
+
+
 plugin = Plugin()
 plugin.memory(AtticDBProvider)
