@@ -35,6 +35,6 @@ export const PRICING_FAQ: Qa[] = [
   },
   {
     q: "When does cloud launch?",
-    a: "When enough people ask. Join the waitlist from the buttons above and we'll email you when it opens.",
+    a: "Team opens first. We'll host your store and set it up for you. Pro for 1 person comes later. Join the waitlist and we'll email you.",
   },
 ];

@@ -29,6 +29,9 @@ export function waitlistUrl(plan?: WaitlistPlan): string {
 
 export const WAITLIST_URL = waitlistUrl();
 export const VPC_URL = waitlistUrl("vpc");
+// A call with the maintainer, to scope a self-hosted pilot or a design partnership.
+export const BOOKING_URL =
+  "https://calendar.google.com/calendar/appointments/schedules/AcZssZ3uxWh531sNXRmjKBX8rrl2m-QJQKh-prNID2cQYxZhQVDqgHLgbZhXoPha3g1CNzcNhbtda6wN";
 
 // No trailing slash anywhere, the root included, so every canonical and sitemap <loc> agree.
 export function absoluteUrl(path: string): string {

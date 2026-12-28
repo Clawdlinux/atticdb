@@ -17,6 +17,7 @@
     "build:docs": "npm run build && node scripts/build-docs-out.mjs"
   },
   "dependencies": {
+    "@vercel/analytics": "^2.0.1",
     "marked": "^18.1.2",
     "motion": "^14.9.0",
     "next": "16.4.6",
