@@ -267,6 +267,57 @@ def test_stalled_stdin_bounds_large_note(home, tmp_path, monkeypatch):
         p.shutdown()
 
 
+def test_concurrent_calls_share_time_with_lock_wait(home, tmp_path, monkeypatch):
+    timeout = 0.6
+    monkeypatch.setattr(hermes, "_CALL_TIMEOUT", timeout)
+    shell(tmp_path, monkeypatch, """
+if [ "$1" = hook ]; then
+    exit 0
+fi
+read -r init
+printf '%s\\n' '{"id":1,"result":{}}'
+read -r initialized
+read -r call || exit 1
+printf '%s\\n' "$call" >> calls
+exec /bin/sleep 6
+""")
+    p = provider(home, tmp_path)
+    ready = threading.Barrier(3)
+
+    def request():
+        ready.wait(timeout=2)
+        return call(p, "memory_recent")
+
+    try:
+        start = time.monotonic()
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futures = [pool.submit(request) for _ in range(3)]
+        assert time.monotonic() - start < timeout + 0.4
+        calls = (tmp_path / "calls").read_text().splitlines()
+        assert [json.loads(line)["method"] for line in calls] == ["tools/call"]
+        assert all("error" in future.result() for future in futures)
+    finally:
+        p.shutdown()
+
+
+def test_busy_provider_rejects_calls_and_discovery(home, tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(hermes, "_CALL_TIMEOUT", 0.1)
+    monkeypatch.setattr(hermes, "_LIST_TIMEOUT", 0.1)
+    p = provider(home, tmp_path)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            with p._lock:
+                tools = pool.submit(p.get_tool_schemas)
+                note = pool.submit(call, p, "memory_append", content="not sent")
+                assert tools.result(timeout=1) == []
+                assert note.result(timeout=1) == {"error": "AtticDB is busy with another call. Nothing was sent."}
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1 and "tools/list" in warnings[0].message
+        assert p._child is None
+    finally:
+        p.shutdown()
+
+
 def test_shutdown_interrupts_active_and_queued_calls(home, tmp_path, monkeypatch):
     p = stalled_provider(home, tmp_path, monkeypatch, """
 read -r call

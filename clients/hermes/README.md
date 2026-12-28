@@ -30,6 +30,9 @@ Use `memory_append` to save a note explicitly.
 `file_ref` stores metadata including the path, size and hash, not the file's bytes.
 The built-in `MEMORY.md` and `USER.md` stay active.
 
+`atticdb pause vscode` (VS Code) or `atticdb pause copilot` (Copilot CLI) empties the chat-start block.
+`atticdb pause mcp` blocks saves from Hermes.
+
 ## Tests
 
 ```sh

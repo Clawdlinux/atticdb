@@ -1,6 +1,6 @@
 """AtticDB's local memory provider for Hermes Agent."""
 
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import json
 import logging
 import os
@@ -218,16 +218,34 @@ class AtticDBProvider(MemoryProvider):
             self._child.close(grace)
             self._child = None
 
+    @contextmanager
+    def _request_lock(self, deadline):
+        # Check for shutdown while another call still holds the lock.
+        while not self._closed:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if self._lock.acquire(timeout=min(remaining, 0.1)):
+                try:
+                    yield time.monotonic() < deadline
+                finally:
+                    self._lock.release()
+                return
+        yield False
+
     def get_tool_schemas(self):
-        with self._lock:
+        deadline = time.monotonic() + _LIST_TIMEOUT
+        with self._request_lock(deadline) as acquired:
             if self._closed:
+                return []
+            if not acquired:
+                _LOG.warning("AtticDB tools/list: busy with another call. Nothing was sent.")
                 return []
             if not self._initialized:
                 # Hermes discovers capability names before it initializes a session.
                 return [{"name": n, "description": n.replace("_", " "),
                          "parameters": {"type": "object", "properties": {}}} for n in _NAMES]
             try:
-                deadline = time.monotonic() + _LIST_TIMEOUT
                 child = self._connect(deadline)
                 result = child.request("tools/list", {}, deadline)
                 if not isinstance(result, dict) or not isinstance(result.get("tools"), list):
@@ -240,12 +258,14 @@ class AtticDBProvider(MemoryProvider):
                 return []
 
     def handle_tool_call(self, tool_name, args, **kwargs):
-        with self._lock:
+        deadline = time.monotonic() + _CALL_TIMEOUT
+        with self._request_lock(deadline) as acquired:
             if self._closed:
                 return json.dumps({"error": "AtticDB provider closed"})
+            if not acquired:
+                return json.dumps({"error": "AtticDB is busy with another call. Nothing was sent."})
             child = None
             try:
-                deadline = time.monotonic() + _CALL_TIMEOUT
                 child = self._connect(deadline)
                 result = child.request("tools/call", {"name": tool_name, "arguments": args}, deadline)
                 if not isinstance(result, dict):
