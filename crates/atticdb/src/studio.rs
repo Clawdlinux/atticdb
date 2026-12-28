@@ -55,8 +55,9 @@ const HEADERS: &[(&str, &str)] = &[
 ];
 
 /// The page files, served without the secret. They hold no data.
-const PAGES: [(&str, &str, &str); 3] = [
+const PAGES: [(&str, &str, &str); 4] = [
     ("/", "text/html; charset=utf-8", include_str!("../studio/index.html")),
+    ("/graph.js", "text/javascript; charset=utf-8", include_str!("../studio/graph.js")),
     ("/app.js", "text/javascript; charset=utf-8", include_str!("../studio/app.js")),
     ("/app.css", "text/css; charset=utf-8", include_str!("../studio/app.css")),
 ];
@@ -621,8 +622,8 @@ impl Studio {
 
     /// The chat-start block for `?repo=`, built by the hook's own code. The hook reads only
     /// the home, so this answers only when the studio uses the home too. `from` names the key
-    /// prefixes the block read facts from, at most `facts_per_prefix` each. It is empty when
-    /// there is no block.
+    /// prefixes the block read facts from, at most `facts_per_prefix` each. It is empty for
+    /// the first-run hint and when there is no block.
     fn block(&self, target: &str) -> Response {
         if self.kind != StoreKind::Home {
             return error(404, "not_home");
@@ -644,7 +645,12 @@ impl Studio {
             Ok(block) => {
                 let chars = block.as_ref().map_or(0, |block| block.chars().count());
                 let (max, each) = (crate::hook::MAX_BLOCK, crate::hook::FACTS);
-                let from = block.as_ref().map_or(vec![], |_| crate::hook::prefixes(&repo).to_vec());
+                let from = match &block {
+                    Some(block) if *block != crate::hook::first_run(&repo) => {
+                        crate::hook::prefixes(&repo).to_vec()
+                    }
+                    _ => vec![],
+                };
                 let reply = json!({"repo": repo, "block": block, "chars": chars, "max": max,
                                    "from": from, "facts_per_prefix": each});
                 json(200, &reply)

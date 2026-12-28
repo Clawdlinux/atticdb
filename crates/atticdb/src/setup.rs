@@ -187,15 +187,15 @@ pub fn run(flags: Flags) -> u8 {
         return planned;
     }
     if ask {
-        match asker.line("Apply? [y/N] ") {
-            None => {
-                eprintln!("atticdb: no answer on stdin. {NEEDS_TERMINAL}");
-                return 2;
-            }
-            Some(answer) if yes_no(&answer) == Some(true) => {}
-            Some(_) => {
-                println!("Nothing changed.");
+        match asker.ask("Apply? [Y/n] ", true, yes_no, "Answer y or n.") {
+            Ok(true) => {}
+            Ok(false) => {
+                println!("Nothing changed. To set it up later, run: {} setup", typed());
                 return 0;
+            }
+            Err(error) => {
+                eprintln!("atticdb: {error}");
+                return 2;
             }
         }
     }
@@ -424,6 +424,7 @@ fn apply(chosen: &[(Harness, Options)], seed: Option<&seed::Plan>) -> u8 {
     let cwd = std::env::current_dir().map_err(|error| format!("no current dir: {error}"));
     let mut store = None;
     let mut next = Vec::new();
+    let mut has_hook = false;
     for (harness, options, report) in reports.iter().filter(|(.., r)| r.stopped.is_none()) {
         let (harness, options, mut failed) = (*harness, *options, Vec::new());
         // The parts are in place when a plan now finds nothing to change.
@@ -432,9 +433,12 @@ fn apply(chosen: &[(Harness, Options)], seed: Option<&seed::Plan>) -> u8 {
             failed.push(format!("not in place: {}", line.text));
         }
         failed.extend(plan.stopped.map(|(_, error)| error));
+        // What is installed, not what was asked for: --no-hook keeps an older hook, and a
+        // hook that was asked for may have been skipped.
+        let installed = connect::connect(harness, Options { hook: true, ..options }, Mode::Plan);
         if harness == Harness::Codex {
             failed.extend(connect::verify_codex().err());
-            if plan.hooks_off {
+            if installed.hooks_off {
                 next.push(CODEX_HOOKS_OFF.into());
             } else if plan.hook.is_some_and(State::in_place) {
                 // Codex's own steps name the approval, and say when others moved. A rerun
@@ -445,7 +449,7 @@ fn apply(chosen: &[(Harness, Options)], seed: Option<&seed::Plan>) -> u8 {
                 }
             }
         }
-        if harness == Harness::Gemini && plan.hooks_off {
+        if harness == Harness::Gemini && installed.hooks_off {
             next.push(GEMINI_HOOKS_OFF.into());
         }
         // Codex on Windows has no hook to check. The entry-only apps have none.
@@ -464,6 +468,20 @@ fn apply(chosen: &[(Harness, Options)], seed: Option<&seed::Plan>) -> u8 {
         ) {
             next.extend(report.next.iter().cloned());
         }
+        let hook = installed.hook.is_some_and(State::in_place) && !installed.hooks_off;
+        has_hook |= hook;
+        if !options.hook && installed.hook == Some(State::Updated) {
+            next.push(format!(
+                "{}: an outdated chat-start hook is still there. Run setup without --no-hook to \
+                 update it.",
+                title(harness)
+            ));
+        } else if !hook && !installed.hooks_off {
+            next.push(format!(
+                "{}: no chat-start hook. Ask your agent to check AtticDB memory.",
+                title(harness)
+            ));
+        }
         let checked = || cwd.clone().and_then(|cwd| check_store(&cwd));
         let store = store.get_or_insert_with(checked);
         failed.extend(store.clone().err().map(|why| format!("store: {why}")));
@@ -479,7 +497,7 @@ fn apply(chosen: &[(Harness, Options)], seed: Option<&seed::Plan>) -> u8 {
     }
     let connected: Vec<Harness> =
         reports.iter().filter(|(.., report)| report.stopped.is_none()).map(|(h, ..)| *h).collect();
-    if !connected.is_empty() {
+    if has_hook {
         next.push("Start new chat sessions to load memory.".into());
     }
     if connected.contains(&Harness::Vscode) {
@@ -497,7 +515,11 @@ fn apply(chosen: &[(Harness, Options)], seed: Option<&seed::Plan>) -> u8 {
         let key = try_key(cwd.ok().as_deref().and_then(crate::home::repo));
         let atticdb = typed();
         println!("Try it: {atticdb} fact set --key {key} --content \"Use pnpm, not npm\"");
-        println!("Then open a new chat and ask: what are this repo's rules?");
+        if has_hook {
+            println!("Then open a new chat and ask: what are this repo's rules?");
+        } else {
+            println!("Then open a new chat and ask: check AtticDB memory for this repo's rules.");
+        }
         println!("See what your agent gets at chat start: {atticdb} studio");
         println!("Tell us what broke or what you need: {ISSUES_URL} or {DISCORD_URL}");
     }

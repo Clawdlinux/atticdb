@@ -15,6 +15,8 @@ It wires into Copilot CLI, VS Code, Claude Code, Codex, Gemini CLI, Antigravity,
 
 Status: early. Fine for your laptop. Not for production yet.
 
+Want to help? Pick a [good first issue](https://github.com/Clawdlinux/atticdb/labels/good%20first%20issue), or [add the app you use](CONTRIBUTING.md#add-an-app).
+
 - MCP Registry name: `mcp-name: io.github.Clawdlinux/atticdb`
 
 ![2 MCP agents sharing 1 AtticDB store: agent A saves a correction, and agent B's stale write is refused](docs/launch/demo-correction.gif)
@@ -31,7 +33,7 @@ Or with the release installer on macOS and Linux:
 
 ```sh
 curl -fsSL https://github.com/Clawdlinux/atticdb/releases/latest/download/install.sh | sh
-export PATH="$HOME/.local/bin:$PATH"   # needed only if the installer said it isn't on PATH
+export PATH="$HOME/.local/bin:$PATH"   # also add this line to ~/.zshrc or ~/.bashrc
 ```
 
 The installer puts `atticdb` in `~/.local/bin` and checks the download against the release's `SHA256SUMS`. It never uses sudo or edits your shell files.
@@ -181,6 +183,11 @@ With no prefix it shows 2 levels. `atticdb tree repo/myrepo/` shows 1 folder, al
 Deleted and forgotten keys never show. [`atticdb tree`](crates/atticdb/README.md#atticdb-tree) has the details.
 Studio's Tree screen draws the same tree and marks the folders a chat starts with.
 [docs/memory-tree.md](docs/memory-tree.md) says what goes in each folder.
+
+Studio's Graph screen shows facts and their links. Pick a folder or fact to see what connects.
+It draws explicit links, whole-key mentions and issues shared in 1 folder. The text list gives keyboard users the same links.
+
+![Studio Graph with seeded facts and links](docs/studio-graph.png)
 
 ## See and pause what each app saves
 
@@ -674,6 +681,7 @@ The charts come from `python3 research/charts.py`, which reads the numbers from 
 
 ## Contributing
 
+Start with a [good first issue](https://github.com/Clawdlinux/atticdb/labels/good%20first%20issue), or [add the app you use](CONTRIBUTING.md#add-an-app). Comment on the issue to claim it.
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request. It has the build and test commands.
 Follow the [code of conduct](CODE_OF_CONDUCT.md), and report vulnerabilities as [SECURITY.md](SECURITY.md) says.
 

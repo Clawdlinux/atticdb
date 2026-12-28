@@ -1,4 +1,5 @@
 'use strict';
+const { groupOf, filterGraph, layoutGraph, pickLinks } = globalThis.atticGraph;
 // AtticDB studio: a read-only page over the studio bridge on 127.0.0.1. Started with --allow-forget, it can also
 // forget sessions and fact keys, after a confirm step, edit a fact's value as a new revision, and flip the switches
 // that pause an app's capture.
@@ -667,13 +668,6 @@ async function newestRecords(limit) {
   }
   return null;
 }
-function groupOf(key) {
-  if (key.startsWith('user/')) return 'user/';
-  const m = /^repo\/[^/]+\//.exec(key);
-  if (m) return m[0];
-  const i = key.indexOf('/');
-  return i > 0 ? key.slice(0, i + 1) : '';
-}
 // Reads a list page by page, at most 50 pages at a time: about 50 MiB of facts, or 50,000 sessions. Returns the
 // items and the cursor to go on from, which is null once the list is complete. A caller left with a cursor says
 // the list is incomplete and offers the rest. Once the user leaves the screen the reads stop, and the caller,
@@ -794,9 +788,10 @@ async function showBlock(body, repo, copyInto, more) {
     return b;
   }
   const cut = b.block.endsWith('\n(more in atticdb)');
+  const shown = sections(b.block);
   put(done(body), meter(b.chars, b.max),
-    h('p', { class: 'facts-line' }, sections(b.block).map((x) => h('span', null, x.name.replace(/ \(.*$/, ''), ' ', h('b', null, fig(String(x.items))))),
-      cut ? h('span', null, 'Cut at the cap. The rest stays in atticdb.') : null),
+    shown.length || cut ? h('p', { class: 'facts-line' }, shown.map((x) => h('span', null, x.name.replace(/ \(.*$/, ''), ' ', h('b', null, fig(String(x.items))))),
+      cut ? h('span', null, 'Cut at the cap. The rest stays in atticdb.') : null) : null,
     blockText(b.block),
     more ? h('p', { class: 'block-foot' }, h('a', { class: 'link', href: more }, 'Read it in full')) : null);
   if (copyInto && navigator.clipboard) {
@@ -1741,7 +1736,7 @@ async function treeScreen(main, p) {
     const folders = [...root.kids.values()].filter((k) => !k.fact).length;
     const m = ctx.marks;
     const block = !m ? '' : m.from.length ? [' A new chat in ', h('b', null, m.repo), ' reads facts from ', m.from.map((x, i) => [i ? ' and ' : '', code(x)]), '.']
-      : [' A new chat in ', h('b', null, m.repo), ' starts with no memory block.'];
+      : [' A new chat in ', h('b', null, m.repo), m.hasBlock ? ' starts with a first-run hint.' : ' starts with no memory block.'];
     say(finding, `${count(facts.length, 'fact')} hold a value, in ${count(folders, 'top folder')}.`, next !== null ? ' More keys follow.' : '', block);
   };
   paint();
@@ -1785,10 +1780,195 @@ async function treeScreen(main, p) {
     return;
   }
   if (id !== renderId) return;
-  ctx.marks = { repo, from: Array.isArray(b.from) ? b.from : [], each: b.facts_per_prefix };
+  ctx.marks = { repo, from: Array.isArray(b.from) ? b.from : [], each: b.facts_per_prefix, hasBlock: typeof b.block === 'string' };
   for (const prefix of ctx.marks.from) treeReveal(ctx, prefix);
   for (const path of ctx.folders.keys()) treeMark(ctx, path);
   tell();
+}
+
+// Graph: facts and their links, with a text list for keyboards and screen readers.
+const GRAPH_WIDTH = 640;
+const GRAPH_HEIGHT = 640;
+let graphCache = null;
+function graphLabel(node, limit = 22) {
+  const key = node.type === 'fact' ? node.key.slice(node.group.length) || node.key : node.label;
+  return key.length > limit ? key.slice(0, limit - 1) + '\u2026' : key;
+}
+function graphRoute(folder, key) {
+  return href('graph', { ...(folder ? { folder } : {}), ...(key ? { key } : {}) });
+}
+function graphLabelPositions(nodes, pos, show, fontSize) {
+  const placed = [], labels = new Map();
+  const gap = 12, margin = 4, height = fontSize * 1.15;
+  const limit = Math.min(fontSize >= 20 ? (nodes.length > 12 ? 14 : 18) : 22,
+    Math.floor((GRAPH_WIDTH / 2 - gap - margin) / (fontSize * 0.61)));
+  for (const node of nodes) {
+    if (node.type !== 'ref') continue;
+    const at = pos.get(node.id), width = node.label.length * fontSize * 0.61;
+    placed.push({ x: at.x - width / 2, y: at.y - fontSize * 0.9, width, height });
+  }
+  const ordered = [...nodes].sort((a, b) => {
+    const ay = pos.get(a.id).y, by = pos.get(b.id).y;
+    return Math.min(ay, GRAPH_HEIGHT - ay) - Math.min(by, GRAPH_HEIGHT - by);
+  });
+  for (const node of ordered) {
+    if (!show(node) || node.type === 'ref') continue;
+    const at = pos.get(node.id), text = graphLabel(node, limit);
+    const width = text.length * fontSize * 0.61;
+    const sides = [at.x >= GRAPH_WIDTH / 2, at.x < GRAPH_WIDTH / 2];
+    const available = sides.filter((side) => side ? at.x - gap - width >= margin : at.x + gap + width <= GRAPH_WIDTH - margin);
+    for (let i = 0; i < 71; i++) {
+      const offset = 4 + (i % 2 ? -1 : 1) * Math.ceil(i / 2) * 8;
+      const y = at.y + offset;
+      if (y - fontSize * 0.9 < margin || y + fontSize * 0.25 > GRAPH_HEIGHT - margin) continue;
+      let rect, left;
+      for (const side of available) {
+        const x = side ? at.x - gap - width : at.x + gap;
+        const candidate = { x, y: y - fontSize * 0.9, width, height };
+        if (placed.some((p) => candidate.x < p.x + p.width + 1 && p.x < candidate.x + candidate.width + 1 &&
+          candidate.y < p.y + p.height + 1 && p.y < candidate.y + candidate.height + 1)) continue;
+        rect = candidate; left = side; break;
+      }
+      if (!rect) continue;
+      placed.push(rect);
+      labels.set(node.id, { x: left ? -gap : gap, y: offset, anchor: left ? 'end' : 'start', text });
+      break;
+    }
+    if (!labels.has(node.id) && available.length) {
+      const left = available[0];
+      const y = Math.max(fontSize * 0.9 + margin, Math.min(GRAPH_HEIGHT - fontSize * 0.25 - margin, at.y + 4));
+      labels.set(node.id, { x: left ? -gap : gap, y: y - at.y, anchor: left ? 'end' : 'start', text });
+    }
+  }
+  return labels;
+}
+function graphNode(node, pos, selected, neighbours, label, folder) {
+  const active = selected === node.id;
+  const dim = selected && !active && !neighbours.has(node.id);
+  const linked = node.type !== 'ref';
+  const attrs = { class: 'graph-node ' + node.type + (active ? ' selected' : '') + (dim ? ' dim' : ''), transform: `translate(${pos.x} ${pos.y})` };
+  if (linked) {
+    attrs.href = node.type === 'folder' ? graphRoute(node.group || ':') : graphRoute(folder, node.key);
+    if (active) attrs['aria-current'] = 'true';
+  }
+  const shape = node.type === 'folder' ? svg('rect', { x: '-6', y: '-6', width: '12', height: '12', rx: '2' })
+    : node.type === 'ref' ? svg('text', { class: 'graph-issue', 'text-anchor': 'middle', y: '4' }, node.label)
+      : svg('circle', { r: '5' });
+  const text = label ? svg('text', { class: 'graph-label', x: label.x, y: label.y, 'text-anchor': label.anchor }, label.text) : null;
+  return svg(linked ? 'a' : 'g', attrs, svg('title', null, node.type === 'fact' ? node.key : node.label), shape, text);
+}
+function graphLinks(g, folder, selected) {
+  const nodes = new Map(g.nodes.map((node) => [node.id, node]));
+  const factLink = (node) => h('a', { href: graphRoute(folder, node.key), class: 'graph-key' }, node.key);
+  const { rows: list, left } = pickLinks(g.links, selected);
+  if (!list.length) return h('p', { class: 'muted' }, g.partial ? 'No links found in the part that was read.'
+    : ['No links between facts yet. An agent adds one with ', code('relates_to'), ' in ', code('fact_set'), "'s meta."]);
+  const type = { relates: 'relates to', mentions: 'mentions', ref: 'cites' };
+  return [h('ul', { class: 'graph-links' }, list.map((e) => {
+    const from = nodes.get(e.from), to = nodes.get(e.to);
+    const active = selected && (e.from === selected || e.to === selected);
+    return h('li', { class: active ? 'graph-link-active' : null }, factLink(from),
+      h('span', { class: 'muted' }, ' ' + type[e.type] + ' '),
+      e.type === 'ref' ? h('span', null, to.label, ' in ', code(to.group || 'keys with no prefix')) : factLink(to));
+  })), left ? h('p', { class: 'muted' }, `Showing 200 of ${n(g.links.length)} links. Select a fact to see its own.`) : null];
+}
+function graphDetails(g, facts, folder, key) {
+  const fact = facts.find((f) => f.key === key);
+  if (!fact) return h('p', { class: 'muted' }, 'Select a fact to see its value and links.');
+  const nodes = new Map(g.nodes.map((node) => [node.id, node]));
+  const outgoing = [], incoming = [];
+  for (const e of g.links) {
+    if (e.type === 'in' || e.type === 'ref') continue;
+    if (e.from === 'fact:' + key) outgoing.push([e.type, nodes.get(e.to).key]);
+    if (e.to === 'fact:' + key) incoming.push([e.type, nodes.get(e.from).key]);
+  }
+  const links = (title, items) => {
+    const { rows, left } = pickLinks(items);
+    return h('div', { class: 'graph-detail-links' }, h('h3', null, title),
+      rows.length ? h('ul', null, rows.map(([type, other]) => h('li', null,
+        h('a', { class: 'graph-key', href: graphRoute(folder, other) }, other), ' ', h('span', { class: 'muted' }, '(' + type + ')'))))
+        : h('p', { class: 'muted' }, 'None'),
+      left ? h('p', { class: 'muted' }, `Showing 200 of ${n(items.length)} links.`) : null);
+  };
+  return [h('p', { class: 'graph-detail-key' }, code(key)), h('p', { class: 'graph-preview' }, preview(fact.content)),
+    links('Links to', outgoing), links('Linked from', incoming),
+    h('a', { class: 'link', href: href('fact', { key }) }, 'Open fact')];
+}
+async function graphScreen(main, p) {
+  const id = renderId;
+  const finding = titleRow(main, 'Graph');
+  const toolbar = h('div', { class: 'toolbar' });
+  const chart = card('Facts and links', null, 'span-7 graph-chart');
+  const detail = card('Details', null, 'span-5 graph-details');
+  const links = card('Links', null, 'graph-list');
+  main.append(toolbar, h('div', { class: 'grid' }, chart.el, detail.el), links.el);
+  busy(chart.body, 6);
+  busy(detail.body, 1);
+  busy(links.body, 2);
+  try {
+    if (!graphCache) {
+      const data = await allFacts();
+      if (id !== renderId) return;
+      graphCache = { data, loaded: new Date() };
+    }
+  } catch (err) { if (id !== renderId) return; failed(chart.body, err); detail.el.remove(); links.el.remove(); say(finding, errorShort(err)); return; }
+  if (id !== renderId) return;
+  const { data, loaded } = graphCache;
+  main.querySelector('.stamp').textContent = 'Loaded ' + TIME.format(loaded);
+  const facts = data.facts;
+  if (!facts.length && data.next === null) {
+    toolbar.remove(); detail.el.remove(); links.el.remove();
+    empty(chart.body, ['No facts yet. An agent saves one with the ', code('fact_set'), ' tool, under ', code('user/'), ' for rules or ', code('repo/<repo>/'), ' for a repo.']);
+    note(finding, 'No facts yet.');
+    return;
+  }
+  const folder = p.get('folder') || '';
+  const key = p.get('key') || '';
+  const groups = [...new Set(facts.map((f) => groupOf(f.key)))].sort();
+  const group = folder === ':' ? '' : folder;
+  if (folder && !groups.includes(group)) groups.push(group);
+  const select = h('select', { class: 'input', id: 'graph-folder' }, h('option', { value: '', selected: !folder }, 'All'),
+    groups.map((g) => h('option', { value: g || ':', selected: g === group && Boolean(folder) }, g || 'Keys with no prefix')));
+  select.addEventListener('change', () => { location.hash = graphRoute(select.value); });
+  put(toolbar, h('label', { for: 'graph-folder' }, 'Folder'), select,
+    h('div', { class: 'graph-legend', 'aria-label': 'Legend' },
+      h('span', null, h('i', { class: 'legend-fact', 'aria-hidden': 'true' }), 'fact'),
+      h('span', null, h('i', { class: 'legend-ref', 'aria-hidden': 'true' }), 'issue'),
+      h('span', null, h('i', { class: 'legend-folder', 'aria-hidden': 'true' }), 'folder'),
+      h('span', null, h('i', { class: 'legend-link', 'aria-hidden': 'true' }), 'link')));
+  const g = filterGraph(facts, folder);
+  const linksCount = g.links.length;
+  const selected = key && g.nodes.some((n) => n.id === 'fact:' + key) ? 'fact:' + key : '';
+  const neighbours = new Set(selected ? [selected] : []);
+  if (selected) for (const e of g.edges) {
+    if (e.from === selected) neighbours.add(e.to);
+    if (e.to === selected) neighbours.add(e.from);
+  }
+  say(finding, `${count(g.facts, 'fact')}, ${count(linksCount, 'link')}.`,
+    g.missing && data.next === null ? ` ${count(g.missing, 'link')} ${g.missing === 1 ? 'points' : 'point'} to facts that are gone.` : '',
+    data.next !== null ? ` Read the first ${count(facts.length, 'fact')} only.` : '',
+    g.refsLeft ? ` Left out ${count(g.refsLeft, 'less-cited issue')}.` : '',
+    g.partial ? ` Some links left out of ${count(g.partial, 'long fact')}.` : '',
+    g.left ? ` Showing the newest ${n(g.facts)} of ${n(g.facts + g.left)} facts. Pick a folder to see fewer.` : '');
+  if (!g.facts) {
+    empty(chart.body, ['No facts in this folder.']);
+    empty(detail.body, ['Select a fact to see its value and links.']);
+    empty(links.body, ['No links in this folder.']);
+    return;
+  }
+  const pos = layoutGraph(g, { width: GRAPH_WIDTH, height: GRAPH_HEIGHT });
+  const fontSize = parseFloat(getComputedStyle(main).getPropertyValue('--graph-label-size'));
+  const labels = graphLabelPositions(g.nodes, pos, (node) => g.facts <= 40 || node.type === 'folder' || neighbours.has(node.id), fontSize);
+  const canvas = svg('svg', { viewBox: `0 0 ${GRAPH_WIDTH} ${GRAPH_HEIGHT}`, role: 'group', 'aria-label': 'Fact graph', class: 'graph-svg' },
+    g.edges.map((e) => {
+      const a = pos.get(e.from), b = pos.get(e.to);
+      return svg('line', { x1: a.x, y1: a.y, x2: b.x, y2: b.y,
+        class: 'graph-edge ' + e.type + (selected && e.from !== selected && e.to !== selected ? ' dim' : '') });
+    }),
+    g.nodes.map((node) => graphNode(node, pos.get(node.id), selected, neighbours, labels.get(node.id), folder)));
+  put(done(chart.body), canvas);
+  put(done(detail.body), graphDetails(g, facts, folder, key));
+  put(done(links.body), graphLinks(g, folder, selected));
 }
 
 // 6. Chat start: the block a new chat in a repo starts with
@@ -2001,7 +2181,7 @@ async function healthScreen(main) {
 
 // ---------- router ----------
 const SCREENS = new Map([['', overview], ['apps', appsScreen], ['log', logScreen], ['sessions', sessionsScreen], ['session', sessionScreen], ['facts', factsScreen],
-  ['fact', factScreen], ['tree', treeScreen], ['search', searchScreen], ['chat-start', chatStartScreen], ['health', healthScreen]]);
+  ['fact', factScreen], ['tree', treeScreen], ['graph', graphScreen], ['search', searchScreen], ['chat-start', chatStartScreen], ['health', healthScreen]]);
 const NAV = new Map([['', 'overview'], ['session', 'sessions'], ['fact', 'facts']]);
 let renderId = 0;
 function render(toTop = true) {
@@ -2010,6 +2190,7 @@ function render(toTop = true) {
   const name = qi < 0 ? raw : raw.slice(0, qi);
   const known = SCREENS.has(name);
   const nav = known ? NAV.get(name) || name : 'overview';
+  if (name !== 'graph') graphCache = null;
   for (const a of document.querySelectorAll('.nav-item')) {
     if (a.dataset.route === nav) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
@@ -2031,6 +2212,7 @@ function focusTitle() {
 }
 // Draws the screen again in place. The button that asked is gone with the old screen, so the title takes focus.
 function redraw() {
+  graphCache = null;
   render(false);
   focusTitle();
 }
@@ -2038,5 +2220,8 @@ addEventListener('hashchange', () => {
   takeSecret();
   render();
   focusTitle();
+});
+matchMedia('(max-width: 640px)').addEventListener('change', () => {
+  if (byId('main').querySelector('.graph-svg')) render(false);
 });
 render();

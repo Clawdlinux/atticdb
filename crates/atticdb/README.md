@@ -191,7 +191,8 @@ The PostCompact line says what it does: `add the PostCompact hook (saves compact
 It comes from the code that writes, run in a mode that writes nothing.
 That mode runs no `claude` or `codex` command that changes anything.
 It checks an existing home as Apply would, so a home Apply refuses shows in the plan.
-Then it asks `Apply? [y/N]`.
+Then it asks `Apply? [Y/n]`. Enter, `y` or `yes` applies the plan.
+`n` or `no` writes nothing and prints how to run setup later. Any other answer asks again.
 It connects Copilot CLI and VS Code first, then Claude Code, then Codex.
 Then it connects Gemini CLI, Antigravity, Claude Desktop, Cursor and Windsurf, in that order.
 Each part prints 1 line, as in `atticdb connect`. An app that fails doesn't stop the others.
@@ -203,8 +204,12 @@ The entry-only apps have no hook, so only their parts and the store are checked.
 For Codex, `codex mcp get atticdb --json` must show the entry.
 Last, it prints what to do next.
 That can be: approve the AtticDB hook in Codex once, start new chat sessions, and reload VS Code.
+It says to start new chats to load memory only when a connected app has a chat-start hook.
+For each connected app without a hook, it says to ask the agent to check AtticDB memory.
+If none has a hook, it gives that same prompt for the next chat.
 After their entry is added or updated, it also says to restart the app.
 If `hooks = false` turns Codex's hooks off, it says memory won't load at chat start instead.
+Gemini CLI's disabled hooks get the same treatment. These warnings replace the per-app no-hook line.
 
 Flags replace the questions. `--harness <list>` takes a comma list of app names.
 The names are `copilot`, `vscode`, `claude-code`, `codex`, `gemini`, `antigravity`, `claude-desktop`, `cursor` and `windsurf`.
@@ -669,6 +674,8 @@ The server's instructions tell the model when to read memory and what to save. C
 
 Newline-delimited JSON-RPC 2.0 on stdin and stdout. Logs go to stderr. It exits 0 when stdin closes.
 Tools: `memory_append {content, role?, session?, meta?, op_id?}`, `memory_recent {n?, session?, max_bytes?}`, the fact tools, `memory_search {query, order?, kind?, limit?, before?, max_bytes?}`, `file_ref {path, about, op_id?}` and `file_get {path, versions?}`. `fact_set` takes `{key, content? or delete?, meta?, op_id?}`.
+To link facts, pass exact keys in `meta`: `{"relates_to": ["repo/myrepo/api/limits"]}`. Studio draws them in Graph.
+Setting a fact again without `meta` drops its links. The shell verb `atticdb fact set` has no `--meta` flag.
 Read tools carry `readOnlyHint: true`, so VS Code runs them without asking. `initialize` returns short `instructions`: use the memory block, and where to save rules and notes. Copilot CLI adds a server's instructions to the system prompt only for allowlisted servers, or with `--allow-all-mcp-server-instructions`.
 Integers beyond ±(2^53 - 1), such as `commit_time_ns`, come back as strings in tool results, because JavaScript clients can't hold them (I-JSON, RFC 7493). The shell verbs print them as numbers.
 Facts are also read-only MCP resources, for clients that @-mention or mount them (D133). `resources/list` gives `atticdb://fact/<key>` per current fact, 200 per page, with `nextCursor` for the next. `resources/read` returns the fact's content as `text/plain`. `resources/templates/list` gives `atticdb://fact/{key}`. A key's bytes that a URI path can't hold are percent-encoded. `/` stays. A missing fact is error -32002, and a URI that isn't `atticdb://fact/<key>` is -32602. A read counts as reading the key for `fact_set`. A list doesn't. There is no subscribe and no change notice.
@@ -1222,7 +1229,10 @@ A window cut short by its 8 MiB cap hides older turns, so then it may show fewer
 Forgotten notes and rules never show, and take no place among the 5. When an agent's newest notes are forgotten, the hook reads further back in its session. That takes at most 2 more reads, after its fact and note reads.
 It reads the pause switches first, by `GET /v1/pause`. While capture is paused for every app or for its app, it reads nothing else and prints `{}`. Then stderr says which switch and how to resume.
 Its app is the agent of `--harness`. With no `--harness` it serves VS Code and Copilot CLI, which share 1 hook, so `vscode-copilot` or `copilot` paused empties it. A server older than pauses answers 404, and counts as none paused.
-It prints 1 line, `{"additionalContext": "<block>"}`. With no memory and no other sessions, or on any error in its pause, fact or note reads, it prints `{}`.
+It prints 1 line, `{"additionalContext": "<block>"}`. When nothing is visible and no other session has notes, it checks for facts in any repo.
+It skips reserved `atticdb/` keys and pages past deleted keys. A pause for another app does not hide the first-run block.
+If no visible facts exist, it prints a 2-line first-run block. If facts exist only in another repo, it prints `{}`.
+If the sessions read or that last fact read fails, it prints no first-run block and says why on stderr. On any error in its pause, fact or note reads, it prints `{}`.
 With `--harness claude-code`, `codex` or `gemini`, the line is `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "<block>"}}`.
 `--harness vscode` or `--harness copilot` gives the first shape. Any other name, or `--harness` with no name, prints `{}` and says why on stderr. It still exits 0.
 At 4 s it prints `{}` and exits, whatever is blocking, stdin included. It always exits 0. Errors go to stderr.
@@ -1245,6 +1255,15 @@ The second line names other sessions with notes, at most 20, by name only. It li
 A session whose notes are all forgotten still shows by name.
 The line is left out when there are none or the read fails. A failed read says why on stderr.
 With no memory but other sessions, the block is the header and this line.
+With no facts anywhere and no notes or update, the block instead says:
+
+```text
+AtticDB memory for repo <repo>: nothing saved yet.
+When the user states a lasting rule or decision, offer to save it with fact_set under "repo/<repo>/". Personal rules go under "user/".
+```
+
+The name shows newlines as spaces. The key prefix is a JSON string, so it stays exact. The hint offers to save, but does not ask the agent to run a shell command.
+Studio's Chat start screen shows the hint without naming fact prefixes it did not read.
 A content over 300 characters is cut to 300 and ends in ` (cut)`. Newlines become spaces.
 Each `<date>` is the UTC save date, as `2026-11-12`, so the block stays the same until memory changes.
 Past 6,000 characters the block stops at a whole line and ends with `(more in atticdb)`.
@@ -1319,6 +1338,14 @@ If no browser opens, it prints a note and keeps serving. It serves until it is k
 Snap browsers, the default on Ubuntu, cannot read hidden folders such as `~/.local/share`. They show an error while `xdg-open` exits 0.
 So on Linux it always prints a hint to open the link by hand. `--no-open` skips the browser.
 
+### Graph
+
+The Graph screen draws the newest 300 facts and their links. Pick a folder to narrow it, or a fact to see its value.
+It draws `meta.relates_to`, whole-key mentions and issues shared by 2 facts in the same folder.
+It scans the first 20,000 characters and 50 distinct issue numbers per fact.
+The Links card and each Details direction show up to 200 links.
+Graph is read-only, even with `--allow-forget`.
+
 The page reads the secret from the link's fragment, which a browser never sends to a server.
 It sends the secret back in the `X-Atticdb-Studio` header. The tenant token stays in the studio, and no response carries it.
 Every request goes through these checks, in order:
@@ -1341,7 +1368,7 @@ With `--allow-forget`, `POST /api/forget`, `POST /api/fact` and `POST /api/pause
 
 | Route | Answer |
 |---|---|
-| `GET /`, `/app.js`, `/app.css` | The page. No secret needed. It holds no data |
+| `GET /`, `/app.js`, `/graph.js`, `/app.css` | The page. No secret needed. It holds no data |
 | `GET /api/v1/sessions`, `records`, `window`, `search`, `facts/list`, `facts/get`, `facts/history` | The store's `GET /v1/...` with the same query, sent with the token. Its status and body come back unchanged |
 | `GET /api/v1/pause` | The store's `GET /v1/pause`, sent with the token |
 | `GET /api/v1/stats`, `GET /api/metrics` | The store's `/v1/stats` and `/metrics`. A TCP store refuses them, and that answer comes back |

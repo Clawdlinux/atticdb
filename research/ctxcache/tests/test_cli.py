@@ -106,6 +106,10 @@ def test_cli_on_a_cached_public_sample(tmp_path):
     assert run.main(argv) == 0
     md = open(out / "swe-agent.md").read()
     assert "Sample: 2 rows." in md and "| Trajectories used | 2 " in md
+    # The normalized run sits beside the exact one and never replaces it.
+    assert run.main(argv + ["--normalize"]) == 0
+    assert open(out / "swe-agent.md").read() == md
+    assert "--normalize" in open(out / "swe-agent-normalized.md").read()
 
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -115,6 +119,7 @@ BAD = [
     ("a budget of 0", ["--dataset", "trace", "--input", FIXTURE, "--budgets", "0"]),
     ("a block larger than the sample", ["--dataset", "swe-agent", "--sample", "5", "--block", "10"]),
     ("a sample of 0", ["--dataset", "swe-agent", "--sample", "0"]),
+    ("normalize on a trace of hashed keys", ["--dataset", "trace", "--input", FIXTURE, "--normalize"]),
     ("a cache dir inside the repo", ["--dataset", "swe-agent", "--cache-dir", os.path.join(REPO, "rows")]),
     ("a row that is not cached, offline", ["--dataset", "swe-agent", "--sample", "2", "--offline",
                                             "--cache-dir", "{tmp}", "--out", "{tmp}/out"]),

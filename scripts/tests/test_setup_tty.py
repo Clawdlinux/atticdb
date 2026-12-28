@@ -27,7 +27,7 @@ APPS = "Which apps? [claude-code,codex] "
 HOOK = "Load memory at chat start, and save Claude Code's compaction summaries? [Y/n] "
 HOOK_CODEX = "Load memory at the start of each chat? [Y/n] "
 NOTES = "Save notes without asking? (Claude Code and Codex. Saving a rule always asks.) [Y/n] "
-APPLY = "Apply? [y/N] "
+APPLY = "Apply? [Y/n] "
 
 
 @pytest.fixture
@@ -87,9 +87,10 @@ def setup(home, answers, timeout=60, cwd=None):
     return os.waitstatus_to_exitcode(status), text, [prompt for prompt, _ in pending]
 
 
-def test_setup_asks_then_connects_and_checks(home):
+@pytest.mark.parametrize("answer", ["y", "", "YeS"])
+def test_setup_asks_then_connects_and_checks(home, answer):
     # Codex only: Claude Code's MCP entry needs the claude CLI, which CI doesn't have.
-    code, out, missed = setup(home, [(APPS, "codex"), (HOOK_CODEX, ""), (NOTES, ""), (APPLY, "y")])
+    code, out, missed = setup(home, [(APPS, "codex"), (HOOK_CODEX, ""), (NOTES, ""), (APPLY, answer)])
     assert missed == [], out
     assert code == 0, out
     # The prompts come in this order, and the plan shows before anything is written.
@@ -102,23 +103,25 @@ def test_setup_asks_then_connects_and_checks(home):
     assert not os.path.exists(os.path.join(home, ".claude.json"))
 
 
-def test_setup_writes_nothing_when_declined(home):
+@pytest.mark.parametrize("answer", ["n", "NO"])
+def test_setup_writes_nothing_when_declined(home, answer):
     before = sorted(os.listdir(home))
-    code, out, missed = setup(home, [(APPS, "codex"), (HOOK_CODEX, "n"), (NOTES, "n"), (APPLY, "")])
+    code, out, missed = setup(home, [(APPS, "codex"), (HOOK_CODEX, "n"), (NOTES, "n"), (APPLY, answer)])
     assert missed == [], out
     assert code == 0, out
-    assert "Nothing changed.\n" in out, out
+    assert f"Nothing changed. To set it up later, run: {BIN} setup\n" in out, out
     assert sorted(os.listdir(home)) == before
     assert os.listdir(os.path.join(home, ".codex")) == []
 
 
 def test_setup_asks_again_after_a_bad_answer(home):
     code, out, missed = setup(home, [(APPS, "aider"), (APPS, "codex"), (HOOK_CODEX, "maybe"),
-                                     ("Answer y or n.", ""), (NOTES, ""), (APPLY, "n")])
+                                     ("Answer y or n.", ""), (NOTES, ""), (APPLY, "maybe"), (APPLY, "n")])
     assert missed == [], out
     assert code == 0, out
     assert "Answer with a comma list of copilot, vscode, claude-code, codex" in out, out
-    assert "Nothing changed.\n" in out, out
+    assert out.count("Answer y or n.") == 2, out
+    assert f"Nothing changed. To set it up later, run: {BIN} setup\n" in out, out
 
 
 @pytest.fixture

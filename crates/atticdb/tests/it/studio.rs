@@ -168,6 +168,8 @@ fn studio_forwards_reads_and_refuses_the_rest() {
     std::fs::create_dir_all(home.join("app/.git")).unwrap();
     let data = data_dir(&home);
     let _holders = Holders(vec![data.clone()]);
+    let studio = Studio::start(&home, &["--no-open"], &[]);
+    assert_eq!(studio.get("/api/block?repo=app", true).json()["from"], json!([]));
     seed(&home, &["fact", "set", "--key", "user/style", "--content", "short sentences"]);
     seed(&home, &["fact", "set", "--key", "repo/app/build", "--content", "cargo build"]);
     for agent in ["copilot", "vscode-copilot"] {
@@ -184,17 +186,28 @@ fn studio_forwards_reads_and_refuses_the_rest() {
     let tenants = serde_json::from_slice::<Value>(&std::fs::read(&config).unwrap()).unwrap();
     let token = tenants["tenants"][0]["token"].as_str().unwrap().to_owned();
     let store = Via::Unix(data.join(atticdb::listen::SOCKET_NAME));
-    let studio = Studio::start(&home, &["--no-open"], &[]);
+    let linked = json!({"key": "repo/app/build", "content": "cargo build", "agent": "copilot",
+                        "idem_key": "studio-graph-link", "meta": {"relates_to": ["user/style"]}});
+    let (status, put) =
+        store.call(Some("localhost"), Some(&token), "POST", "/v1/facts/put", Some(&linked));
+    assert_eq!((status, &put["outcome"]), (200, &json!("committed")), "{put}");
+    let facts = studio.get("/api/v1/facts/list?prefix=repo%2Fapp%2F&limit=1000", true);
+    assert_eq!(facts.status, 200);
+    assert_eq!(facts.json()["facts"][0]["meta"], linked["meta"]);
 
     // The page needs no secret. It holds no data. `/` and every asset it links are the files in
     // `studio/`, each with its content type.
     let page_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("studio");
     let file = |name: &str| std::fs::read_to_string(page_dir.join(name)).unwrap();
     let html = file("index.html");
+    assert!(html.contains("data-route=\"graph\""), "Graph navigation is missing");
     let mut pages = vec![("/".to_owned(), "index.html".to_owned())];
     pages.extend(links(&html).into_iter().map(|link| (format!("/{link}"), link)));
     let names: Vec<&str> = pages.iter().map(|(_, name)| name.as_str()).collect();
-    assert!(names.contains(&"app.js") && names.contains(&"app.css"), "{names:?}");
+    assert!(
+        names.contains(&"app.js") && names.contains(&"graph.js") && names.contains(&"app.css"),
+        "{names:?}"
+    );
     for (target, name) in &pages {
         let kind = match name.rsplit_once('.').map(|(_, ext)| ext) {
             Some("html") => "text/html; charset=utf-8",
@@ -208,18 +221,41 @@ fn studio_forwards_reads_and_refuses_the_rest() {
     }
     // Store text reaches the page only as text: no API that parses markup or runs a string,
     // and nothing inline for the CSP to refuse.
-    let js = file("app.js");
-    for api in
-        ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"]
-    {
-        assert!(!js.contains(api), "app.js uses {api}");
-    }
-    for timer in ["setTimeout(", "setInterval("] {
-        for (at, _) in js.match_indices(timer) {
-            let arg = js[at + timer.len()..].trim_start();
-            assert!(!arg.starts_with(['"', '\'', '`']), "app.js passes a string to {timer}");
+    for name in ["app.js", "graph.js"] {
+        let js = file(name);
+        for api in [
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "document.write",
+            "eval(",
+            "new Function",
+        ] {
+            assert!(!js.contains(api), "{name} uses {api}");
+        }
+        for timer in ["setTimeout(", "setInterval("] {
+            for (at, _) in js.match_indices(timer) {
+                let arg = js[at + timer.len()..].trim_start();
+                assert!(!arg.starts_with(['"', '\'', '`']), "{name} passes a string to {timer}");
+            }
         }
     }
+    let app = file("app.js");
+    assert!(app.contains("role: 'group', 'aria-label': 'Fact graph'"), "graph hides node links");
+    assert!(
+        app.contains(
+            "node.type === 'fact' ? node.key.slice(node.group.length) || node.key : node.label"
+        ),
+        "folder labels bypass truncation"
+    );
+    assert!(
+        app.contains("node.type === 'fact' ? node.key : node.label"),
+        "graph titles omit the full key"
+    );
+    assert!(
+        app.contains("Read the first ${count(facts.length, 'fact')} only."),
+        "partial reads report a fixed fact count"
+    );
     let lower = html.to_ascii_lowercase();
     for (at, _) in lower.match_indices("<script") {
         let tag = &lower[at..at + lower[at..].find('>').unwrap()];
