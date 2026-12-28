@@ -29,7 +29,8 @@ _INSTALL = "Install AtticDB: https://github.com/Clawdlinux/atticdb#install"
 def _binary():
     found = shutil.which("atticdb")
     if found:
-        return found
+        # A relative PATH entry would name another file once the child runs in the workspace.
+        return os.path.abspath(found)
     local = Path.home() / ".local" / "bin" / "atticdb"
     if os.name == "nt" and not local.is_file():
         local = local.with_suffix(".exe")
@@ -125,7 +126,10 @@ class _MCP:
         try:
             self.process.wait(timeout=grace)
         except subprocess.TimeoutExpired:
-            self.process.terminate()
+            if grace:
+                self.process.terminate()
+            else:
+                self.process.kill()
             try:
                 self.process.wait(timeout=2)
             except subprocess.TimeoutExpired:

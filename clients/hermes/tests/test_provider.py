@@ -543,3 +543,20 @@ for line in sys.stdin:
         assert calls.read_text().splitlines() == ["write"]
     finally:
         p.shutdown()
+
+
+def test_relative_path_entry_gives_an_absolute_binary(home, tmp_path, monkeypatch):
+    shell(tmp_path, monkeypatch, "exit 0")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", "bin")
+    assert hermes._binary() == str(tmp_path / "bin" / "atticdb")
+
+
+def test_failed_child_that_ignores_sigterm_is_killed_at_once(home, tmp_path, monkeypatch):
+    binary = shell(tmp_path, monkeypatch, "trap '' TERM\nwhile :; do /bin/sleep 0.1; done")
+    child = hermes._MCP(str(binary), str(tmp_path))
+    time.sleep(0.3)
+    start = time.monotonic()
+    child.close(0)
+    assert time.monotonic() - start < 1
+    assert child.process.poll() is not None
