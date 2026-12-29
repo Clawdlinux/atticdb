@@ -1,0 +1,44 @@
+name: Hermes plugin
+on:
+  push:
+    paths:
+      - "clients/hermes/**"
+      - ".github/workflows/hermes-plugin.yml"
+      - "crates/atticdb/src/mcp.rs"
+      - "crates/atticdb/src/hook.rs"
+      - "crates/atticdb/src/client.rs"
+  pull_request:
+    paths:
+      - "clients/hermes/**"
+      - ".github/workflows/hermes-plugin.yml"
+      - "crates/atticdb/src/mcp.rs"
+      - "crates/atticdb/src/hook.rs"
+      - "crates/atticdb/src/client.rs"
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked -p atticdb --release
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: NousResearch/hermes-agent
+          ref: d8778557d325ba4ad5c7da02ec9717c7e7b72e66
+          path: target/hmcheck/hermes-agent
+          persist-credentials: false
+      - name: Install Hermes and run provider tests
+        run: |
+          export HOME="$PWD/target/hmcheck/home" HERMES_HOME="$PWD/target/hmcheck/hermes"
+          unset ATTICDB_HOME XDG_DATA_HOME
+          mkdir -p "$HOME" "$HERMES_HOME"
+          python -m pip install -e target/hmcheck/hermes-agent pytest rich ruamel.yaml python-dotenv pydantic
+          ATTICDB_BIN="$PWD/target/release/atticdb" python -m pytest clients/hermes/tests --junitxml=target/hermes-results.xml
+          grep -q ' skipped="0"' target/hermes-results.xml
