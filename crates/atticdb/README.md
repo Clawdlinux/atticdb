@@ -129,7 +129,7 @@ Enter accepts bracketed defaults. `Apply? [Y/n]` accepts `y`/`yes` or `n`/`no`.
 |---|---|
 | `--harness <list>` | Comma-separated [app names](#atticdb-connect-and-atticdb-disconnect) |
 | `--no-hook` | Skip Claude Code's 2 hooks and the Codex and Gemini CLI hooks. Copilot and VS Code keep theirs |
-| `--notes ask` or `--notes auto` (default) | Ask before saving notes or approve automatically. Gemini's automatic approval covers **all tools**, including `fact_set` |
+| `--notes ask` or `--notes auto` (default) | Claude Code, Codex and Gemini CLI only. Ask before saving notes or approve automatically. Gemini's automatic approval covers **all tools**, including `fact_set` |
 | `--no-import` | Skip repo instructions |
 | `--yes` | Accept defaults without prompting, including eligible imports |
 | `--dry-run` | Plan only. Without a terminal, take defaults |
@@ -186,7 +186,7 @@ Doctor writes only the [update cache](#update-check), but can start the home ser
 | Server | `fact_list` must work. For OS errors 1/13 allow the socket and directory. `/healthz` must match: `server version: <v>, this binary is <w>: stop pid <pid>` (`unknown` if absent). Stop it to restart on next use |
 | Store | `store: <X> MB on disk, <S> MiB segments`. Regular files directly in `data/`, decimal MB. Alternatives: `store: not created yet`, `segment size unknown (<reason>)`, `segment size not read while the server runs` on Windows |
 | Purge | Informational like store size. See messages below. Without server stats, waiting counts aren't available |
-| Apps | `not found` isn't failure. Gemini and entry-only apps appear only if named or configured. Checks planned changes and binary paths. Repair with `atticdb connect <name>` |
+| Apps | `not found` isn't failure. Gemini and entry-only apps appear only if named or their config has an `atticdb` entry. Checks planned changes and binary paths. Repair with `atticdb connect <name>` |
 | Hooks | SessionStart must print JSON within 5 s. Disabled hooks warn. Missing optional hooks and note approvals count as intentional. Claude Code needs both hooks if SessionStart exists. Doctor never runs PostCompact |
 | Codex | `codex mcp get atticdb --json` must show the entry when installed |
 
@@ -370,10 +370,10 @@ In tables, `?` marks optional fields. LSN means log sequence number.
 | `GET /v1/facts/list` | Optional `prefix` (default empty), `after` (both ≤1,024 bytes), `limit` (100, cap 1,000), `max_bytes` | `facts:[Fact],next`. Pass `next` as `after` |
 | `GET /v1/facts/history` | `key,before?,max_bytes?` | `revisions:[Revision],truncated,next`, newest first |
 | `GET /v1/pause` | None | Active switches: `all:{by,since_ns,lsn}` or null, `apps:[{agent,by,since_ns,lsn}]` in byte order |
-| `GET /v1/export` | `format=markdown,max_bytes?`. Copy `next` fields: `at`, then `after_key` or `after_agent,after_session,after_seq`, plus `skip,offset` | `format:"markdown",at,chunks:[{path,offset,markdown}],next`. Append chunks at byte offsets. Pages may split turns or files |
+| `GET /v1/export` | `format=markdown,max_bytes?`. `next` is `{at,key,skip,offset}` or `{at,agent,session,seq,skip,offset}`, null on the last page. Send `key`, `agent`, `session` and `seq` as `after_key`, `after_agent`, `after_session` and `after_seq`. Send the rest unchanged | `format:"markdown",at,chunks:[{path,offset,markdown}],next`. Append chunks at byte offsets. Pages may split turns or files |
 | `GET /v1/stats`, `GET /metrics` | Unix socket only, no token | [Server totals](#stats-and-load) across tenants. TCP returns 404 after authentication |
 
-Unknown parameters on authenticated reads return 400 `invalid_input`.
+Unknown parameters on authenticated reads return 400 `invalid_input`, except on `/v1/pause`.
 See [Search](#search) for orders and filters. Invalid choices fail with 400.
 Relevance needs a letter or digit. Concurrent fact changes may miss that call.
 Records, newest search and history page backward: pass `next` as `before` until null, even after empty pages.
@@ -422,7 +422,7 @@ Anyone with socket access can read all tenants' aggregate metrics.
 | Search | `search_index_lsn`, `search_index_bytes`, `search_index_terms`, `search_index_stopped`, `hot_cache_bytes`, `hot_cache_hits`, `hot_cache_misses`, `hot_cache_dropped` |
 | `semantic` build | `vector_index_lsn`, `vector_index_records`, `vector_index_bytes`, `vector_index_stopped`, `vector_index_rebuilt`, `vector_index_searches`, `vector_index_rows_rescored`, `vector_index_dot_kernel` (`avx2` or `portable`) |
 
-`spare_fills_skipped` counts skipped fills due to incomplete allocation.
+`spare_fills_skipped` counts skipped fills.
 `turn_repeats` counts matching recent hashes (about 4,096 slots), a lower bound on exact repeats.
 `/metrics` uses Prometheus 0.0.4: gauges `atticdb_<name>`, counters `atticdb_<name>_total`, `_ns` converted to `_seconds`, plus `atticdb_read_only`.
 Histograms: `atticdb_append_ack_seconds` (committed, 50 µs to 1 s) and `atticdb_turn_content_bytes` (new turns, 64 B to 4 MiB).
@@ -491,7 +491,7 @@ Expired keys can write again.
 | 431 | `headers_too_large`: over 16 KiB or 64 headers |
 | 500 | `storage` or `corrupt_index` |
 | 501 | `not_implemented`: `Transfer-Encoding` |
-| 503 | `poisoned` or `busy` (over 256 connections or window waiting 5 s for send capacity) |
+| 503 | `poisoned` or `busy` (over 256 connections or a read waiting 5 s for send capacity) |
 | 507 | `disk_full`, usually `not_committed`, possibly `unknown` after cleanup failure |
 
 Request refusals are `not_committed`. Check the returned outcome for oversized batches and storage or server errors.
@@ -610,8 +610,8 @@ Folders list up to 200 references by prefix.
 
 **Don't save secrets.** Redaction can miss altered, split or encoded values.
 MCP `memory_append` and `fact_set` replace matches in content and metadata string values, e.g. `[secret:github-token]`.
-Don't put secrets in keys. Direct HTTP writes don't run this client filter.
-Shell `append` and `fact set` do likewise. `redacted` counts replacements by type.
+Don't put secrets in keys. Shell `append` and `fact set` run the same filter. Direct HTTP writes don't.
+`redacted` counts replacements by type.
 
 - Environment values ≥12 bytes whose names contain `PASSWORD` or end in `_KEY`, `_TOKEN`, `_SECRET` or `_PAT`.
 - GitHub and Slack tokens, AWS key IDs, Stripe live keys, Anthropic and OpenAI keys.
@@ -749,7 +749,8 @@ Use an installed binary, not `target/`. Rerun after moving it.
 | `--notes ask` or `--notes auto` | Same 3 apps. Automatic by default. See Gemini's broader trust below |
 
 Keep an existing custom store entry unless you intend to switch homes.
-To move tenant `me`, quit the apps and stop the server before moving data files into empty home `data/`.
+To move tenant `me`, quit the apps and stop the old store's server. Move its data files into the empty home `data/`.
+Then run `atticdb connect <app> --force`.
 Don't use this migration for other tenants.
 
 Direct config edits require regular files and strict JSON for JSON settings.
@@ -781,6 +782,7 @@ Both apps share these files under the Copilot directory:
 
 Shared files stay until both entries are gone. Disconnecting VS Code alone leaves shared access through Copilot.
 Conflicting homes require `--force`, which can split memory.
+The other apps connect to a second home with only a warning, so memory can split there too.
 
 ### Claude Code
 
@@ -957,7 +959,7 @@ Don't share the link.
 | `GET /`, `/app.js`, `/graph.js`, `/app.css` | Static files without secrets or data. No authentication |
 | `GET /api/v1/sessions`, `/api/v1/records`, `/api/v1/window`, `/api/v1/search`, `/api/v1/facts/list`, `/api/v1/facts/get`, `/api/v1/facts/history`, `/api/v1/pause`, `/api/v1/stats`, `/api/metrics` | Forwards [store requests](#http-api) without `/api`, preserving query, status and body except store 401. TCP lacks stats and metrics |
 | `GET /api/info` | `version,tenant,store,home,forget,apps:[{agent,title}]`. Store `home`, `data_dir` or `url`. Nullable home path. Tenant null with file or environment token. `forget` indicates writes. Apps include `mcp` |
-| `GET /api/block?repo=<name>` | `repo,block,chars,max:6000,from,facts_per_prefix:50`. [Chat-start](#atticdb-hook-session-start) text or null. `from` lists `user/` and `repo/<name>/` or `[]` for null. Only parameter: repo (1 to 255 bytes). Home only, otherwise 404 `not_home`. Read failure: 502 `store_unreachable` |
+| `GET /api/block?repo=<name>` | `repo,block,chars,max:6000,from,facts_per_prefix:50`. [Chat-start](#atticdb-hook-session-start) text or null. `from` lists `user/` and `repo/<name>/` or `[]` for null or the first-run hint. Only parameter: repo (1 to 255 bytes). Home only, otherwise 404 `not_home`. Read failure: 502 `store_unreachable` |
 
 Write routes require `--allow-forget`. Each `idem_key` must be 32 lowercase hex characters.
 Send exactly the listed JSON fields. Invalid input returns 400 `invalid_input`.
@@ -978,7 +980,8 @@ Turns stay read-only. See [forget limits](../../docs/forget.md#what-a-forget-lea
 | 401 `unauthorized` | Missing or wrong `/api/` secret |
 | 403 `forbidden` | Require `Host: 127.0.0.1:<port>`. Any `Origin` must equal `http://127.0.0.1:<port>`. Writes require exactly 1 Origin and `Sec-Fetch-Site: same-origin` if supplied |
 | 404 `not_found` | Unknown paths |
-| 405 `method_not_allowed` | GET without body except enabled POST routes. No OPTIONS or CORS |
+| 400 `bad_request` | GET with a body |
+| 405 `method_not_allowed` | GET only, except enabled POST routes. No OPTIONS or CORS |
 | 413 `too_large`, 415 `unsupported_media_type` | Writes require ≤64 KiB and exactly `Content-Type: application/json` |
 | 502 | `store_unreachable` or `store_unauthorized` (store 401), with `message` on forwarded reads |
 | 503 `busy`, 504 `store_timeout` | Over 16 connections or forwarded read exceeding 10 s including connect |
@@ -996,13 +999,14 @@ Cross-Origin-Resource-Policy: same-origin
 
 Stderr logs 5xx method, path, status and time without queries, headers or secrets.
 Write logs show counts or outcomes, not names or content.
-Apps counts saves in the latest 500 records. Tree expands 200 rows at a time.
 
 ### Graph
 
 Read-only even with writes enabled. Shows the newest 300 facts.
 Links come from `meta.relates_to`, whole-key mentions and shared issues within a folder.
 Limits per fact: first 20,000 characters and 50 distinct issues. Links and each Details direction show 200 links maximum.
+
+![Studio Graph with seeded facts and links](../../docs/studio-graph.png)
 
 ## Windows
 
@@ -1026,7 +1030,7 @@ Use `%USERPROFILE%` for `~` in [app paths](#atticdb-connect-and-atticdb-disconne
 
 | App | Windows differences |
 |---|---|
-| Copilot and VS Code | Hook uses `powershell` with `& '<binary>' hook session-start`. Optional home `env`. Copilot also refuses `%` in home paths |
+| Copilot and VS Code | Hook uses `powershell` with `& '<binary>' hook session-start`. Optional home `env`. |
 | Claude Code | Requires 2.1.139+ for exec hooks. `command` is the binary. `args` are `hook`, `session-start` or `post-compact`, `--harness`, `claude-code`, optional `--home <path>`. Supports `claude.exe` and `claude.cmd` |
 | Codex | `config.toml` only. `Codex on Windows: MCP only, hooks wait for #142` |
 | Gemini CLI | PowerShell `& '<binary>' hook session-start --harness gemini`, optional `--home '<path>'` |
