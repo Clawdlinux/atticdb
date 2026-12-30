@@ -170,19 +170,19 @@ async def atticdb_retry(binary: str, tool: str, with_op_id: bool) -> dict:
             out["op_id"] = op
         return out
 
-    with atticdb_home(binary) as (_, argv, _, _):
+    with atticdb_home(binary) as (store, argv, _, _):
         async with session(*argv) as mcp:
             # The 1st call commits. The caller never reads its answer, as after a client timeout.
             await mcp.tool(tool, args(content, "op-1"))
             retry = await mcp.tool(tool, args(content, "op-1"))
             said = retry["structuredContent"].get("deduplicated") is True
             if tool == "memory_append":
-                turns = (await mcp.tool("memory_recent", {"n": 50}))["structuredContent"]["turns"]
+                turns = store.client.window("a", "rr", last=50)["turns"]
                 stored = sum(t["content"] == content for t in turns)
                 again = f"standup {marker()}"
                 await mcp.tool(tool, args(again, "op-2"))
                 await mcp.tool(tool, args(again, "op-3"))
-                turns = (await mcp.tool("memory_recent", {"n": 50}))["structuredContent"]["turns"]
+                turns = store.client.window("a", "rr", last=50)["turns"]
                 return retry_row(stored, said, deliberate=sum(t["content"] == again for t in turns))
             revisions = (await mcp.tool("fact_history", {"key": "repo/demo/build/runner"}))[
                 "structuredContent"]["revisions"]

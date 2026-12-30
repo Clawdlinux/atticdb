@@ -516,7 +516,7 @@ fn note(turn: &Value) -> String {
 }
 
 /// The UTC date of a commit time, as `2026-11-12`. `None` for a missing or zero time.
-fn date(ns: &Value) -> Option<String> {
+pub(crate) fn date(ns: &Value) -> Option<String> {
     let ns = ns.as_u64().filter(|ns| *ns > 0)?;
     Some(crate::export::utc(ns).chars().take(10).collect())
 }

@@ -144,6 +144,10 @@ pub fn command(tool: &str, mut flags: HashMap<String, String>) -> u8 {
             None => {}
         }
     }
+    // The shell prints whole hits as JSON with its original 64 KiB page.
+    if tool == "memory_search" && args["max_bytes"].is_null() {
+        args["max_bytes"] = json!(64 << 10);
+    }
     if flags.remove("--delete").is_some() {
         args["delete"] = json!(true);
     }
@@ -1121,8 +1125,15 @@ impl Client {
     }
 
     fn search(&mut self, args: &Value) -> Value {
+        let preview = args["query"].as_str().filter(|_| args["max_bytes"].is_null());
         match search_target(args) {
-            Ok((target, ranked)) => self.read_new("memory_search", &target, "hits", hits, ranked),
+            Ok((target, ranked)) => self.read_new(
+                "memory_search",
+                &target,
+                "hits",
+                |reply| hits(reply, preview),
+                ranked,
+            ),
             Err(message) => tool_error(message),
         }
     }
@@ -1145,7 +1156,7 @@ impl Client {
         tool: &str,
         target: &str,
         field: &str,
-        render: fn(&Value) -> Value,
+        render: impl Fn(&Value) -> Value,
         new_param: bool,
     ) -> Value {
         let mut reasons = Vec::new();
@@ -1278,8 +1289,8 @@ fn note(reasons: &mut Vec<String>, reason: String) -> String {
 /// sends no `order`, as before ranked search, so an older server still answers it.
 fn search_target(args: &Value) -> Result<(String, bool), String> {
     let query = string(args, "query")?.ok_or("query is required")?;
-    let (limit, max_bytes) =
-        (number(args, "limit", 10)?.clamp(1, 50), number(args, "max_bytes", 64 << 10)?);
+    let limit = number(args, "limit", 10)?.clamp(1, 50);
+    let max_bytes = number(args, "max_bytes", crate::api::DEFAULT_WINDOW_BYTES as u64)?;
     let order = match (&args["order"], args["order"].as_str()) {
         (Value::Null, _) | (_, Some("relevance")) => "&order=relevance",
         (_, Some("hybrid")) => "&order=hybrid",
@@ -1380,12 +1391,16 @@ fn fact(reply: &Value) -> Value {
     answer(text, json!({"fact": fact}))
 }
 
+fn saved(item: &Value) -> String {
+    crate::hook::date(&item["commit_time_ns"]).map(|date| format!("{date} ")).unwrap_or_default()
+}
+
 fn facts(reply: &Value) -> Value {
     let facts = reply["facts"].as_array().map(Vec::as_slice).unwrap_or_default();
     let field = |fact: &Value, name: &str| fact[name].as_str().unwrap_or_default().to_owned();
     let mut text: Vec<String> = facts
         .iter()
-        .map(|fact| format!("{}: {}", field(fact, "key"), field(fact, "content")))
+        .map(|fact| format!("{}{}: {}", saved(fact), field(fact, "key"), field(fact, "content")))
         .collect();
     let next = reply["next"].as_str();
     if text.is_empty() {
@@ -1435,28 +1450,99 @@ fn at(ns: &Value) -> String {
     ns.as_u64().map(|ns| format!(" at {}", crate::export::utc(ns))).unwrap_or_default()
 }
 
-fn hits(reply: &Value) -> Value {
-    let hits = reply["hits"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let field = |hit: &Value, name: &str| hit[name].as_str().unwrap_or_default().to_owned();
-    let mut text: Vec<String> = hits
-        .iter()
-        .map(|hit| match hit["kind"].as_str() {
-            Some("fact") => format!("[fact {}] {}", field(hit, "key"), field(hit, "content")),
-            _ => format!(
-                "[{}/{} #{} {}] {}",
-                field(hit, "agent"),
-                field(hit, "session"),
-                hit["seq"],
-                field(hit, "role"),
-                field(hit, "content")
-            ),
-        })
+fn boundary(text: &str, mut bytes: usize) -> usize {
+    while !text.is_char_boundary(bytes) {
+        bytes -= 1;
+    }
+    bytes
+}
+
+/// Pick the window with the most distinct query words. Keep offsets in the original UTF-8.
+fn excerpt<'a>(content: &'a str, query: &str, size: usize) -> &'a str {
+    let mut words: Vec<_> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
         .collect();
+    words.sort_unstable();
+    words.dedup();
+    let mut last = vec![None; words.len()];
+    let (mut best, mut start) = (0, 0);
+    let mut lower = String::new();
+    let mut offsets = Vec::new();
+    for (at, c) in content.char_indices() {
+        lower.extend(c.to_lowercase());
+        // Lowercasing can change the byte length, as with İ.
+        offsets.resize(lower.len(), at);
+        let mut matched = false;
+        for (i, word) in words.iter().enumerate() {
+            if lower.ends_with(word) {
+                last[i] = Some(offsets[lower.len() - word.len()]);
+                matched = true;
+            }
+        }
+        if !matched {
+            continue;
+        }
+        let end = at + c.len_utf8();
+        let in_range = last.iter().flatten().filter(|&&pos| end - pos <= size);
+        let count = in_range.clone().count();
+        if count > best {
+            best = count;
+            let first = in_range.min().copied().unwrap_or(at);
+            let spare = size - (end - first);
+            start = first.saturating_sub(spare / 2).min(content.len() - size);
+            if best == words.len() {
+                break;
+            }
+        }
+    }
+    let end = boundary(content, start + size);
+    while !content.is_char_boundary(start) {
+        start += 1;
+    }
+    &content[start..end]
+}
+
+fn hits(reply: &Value, preview: Option<&str>) -> Value {
+    let hits = reply["hits"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let count = hits.len().clamp(1, 50);
+    let (share, label_bytes) = (8_000 / count, 1_600 / count.min(10));
+    let mut text = Vec::new();
+    let mut cut = false;
+    for hit in hits {
+        let field = |name: &str| hit[name].as_str().unwrap_or_default();
+        let mut label = match hit["kind"].as_str() {
+            Some("fact") => format!("fact {}", field("key")),
+            _ => {
+                format!("{}/{} #{} {}", field("agent"), field("session"), hit["seq"], field("role"))
+            }
+        };
+        // Leave room for dates, cut markers and both hints even with 10 long keys.
+        if preview.is_some() && label.len() > label_bytes {
+            label.truncate(boundary(&label, label_bytes - 3));
+            label.push_str("...");
+            cut = true;
+        }
+        let content = field("content");
+        let mut line = format!("{}[{label}] ", saved(hit));
+        if let Some(query) = preview.filter(|_| content.len() > share) {
+            line.push_str(excerpt(content, query, share));
+            line.push_str(" (cut)");
+            cut = true;
+        } else {
+            line.push_str(content);
+        }
+        text.push(line);
+    }
     if text.is_empty() {
         text.push("no matches".into());
     }
     if let Some(next) = reply["next"].as_u64() {
         text.push(format!("more: call again with before={next}"));
+    }
+    if cut {
+        text.push("Full text: call again with max_bytes, or use fact_get for a fact.".into());
     }
     answer(text.join("\n"), json!({"hits": hits, "next": reply["next"]}))
 }
@@ -1488,7 +1574,12 @@ fn turns(reply: &Value) -> Value {
                 return format!("#{} ({gone})", turn["seq"]);
             }
             let content = turn["content"].as_str().unwrap_or_default();
-            format!("#{} {}: {content}", turn["seq"], turn["role"].as_str().unwrap_or_default())
+            let role = turn["role"].as_str().unwrap_or_default();
+            let mut line = format!("{}#{} {role}: {content}", saved(turn), turn["seq"]);
+            if !turn["meta"].is_null() {
+                line.push_str(&format!("\nmeta: {}", turn["meta"]));
+            }
+            line
         })
         .collect();
     if reply["truncated"] == true {
@@ -1659,24 +1750,25 @@ mod tests {
         history(&reply)["content"][0]["text"].as_str().unwrap_or_default().to_owned()
     }
 
-    /// Newest sends the request from before ranked search, byte for byte.
+    /// Newest with an explicit budget sends the request from before ranked search, byte for byte.
     #[test]
     fn search_targets_send_order_only_to_rank() {
         let target = |args: Value| search_target(&args);
-        let newest = target(json!({"query": "a b", "order": "newest", "before": 7}));
+        let newest =
+            target(json!({"query": "a b", "order": "newest", "before": 7, "max_bytes": 65536}));
         let old = "/v1/search?q=a%20b&limit=10&max_bytes=65536&before=7".to_owned();
         assert_eq!(newest, Ok((old, false)));
-        let ranked = "/v1/search?q=a%20b&order=relevance&limit=10&max_bytes=65536".to_owned();
+        let ranked = "/v1/search?q=a%20b&order=relevance&limit=10&max_bytes=1048576".to_owned();
         assert_eq!(target(json!({"query": "a b"})), Ok((ranked.clone(), true)));
         assert_eq!(target(json!({"query": "a b", "order": "relevance"})), Ok((ranked, true)));
-        let hybrid = "/v1/search?q=a%20b&order=hybrid&limit=10&max_bytes=65536".to_owned();
+        let hybrid = "/v1/search?q=a%20b&order=hybrid&limit=10&max_bytes=1048576".to_owned();
         assert_eq!(target(json!({"query": "a b", "order": "hybrid"})), Ok((hybrid, true)));
         let long = target(json!({"query": "x".repeat(1025)})).unwrap();
         assert!(long.0.contains("&order=relevance") && !long.1, "a long q is 400 anywhere");
-        let facts = "/v1/search?q=a%20b&order=relevance&kind=fact&limit=10&max_bytes=65536";
+        let facts = "/v1/search?q=a%20b&order=relevance&kind=fact&limit=10&max_bytes=1048576";
         assert_eq!(target(json!({"query": "a b", "kind": "fact"})), Ok((facts.to_owned(), true)));
         // An older server doesn't know kind, even in newest order.
-        let turns = "/v1/search?q=a%20b&kind=turn&limit=10&max_bytes=65536".to_owned();
+        let turns = "/v1/search?q=a%20b&kind=turn&limit=10&max_bytes=1048576".to_owned();
         let newest = json!({"query": "a b", "order": "newest", "kind": "turn"});
         assert_eq!(target(newest), Ok((turns, true)));
         for kind in [json!("facts"), json!(1), json!("")] {
