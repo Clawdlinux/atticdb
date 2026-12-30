@@ -1,4 +1,4 @@
-`atticdb mcp` gives the model `memory_append`, `memory_recent`, `fact_set`, `fact_get`, `fact_list` and `memory_search`. Search finds turns and current facts by words, across every session, newest first. It starts the server if none is running.
+`atticdb mcp` gives the model 9 tools to save and find memory. It starts the server if none is running.
 
 The model can read and write any session in the tenant. Don't give it to a model you don't trust with the whole tenant.
 
@@ -8,8 +8,13 @@ The model can read and write any session in the tenant. Don't give it to a model
 
 - `memory_append {content, role?, session?, meta?}`
 - `memory_recent {n?, session?, max_bytes?}`
-- the fact tools: `fact_set`, `fact_get` and `fact_list`
-- `memory_search {query, limit?, before?, max_bytes?}`
+- the fact tools: `fact_set`, `fact_get`, `fact_list` and `fact_history`
+- `memory_search {query, order?, kind?, limit?, before?, max_bytes?}`
+- the file tools: `file_ref` and `file_get`
+
+Search finds turns and current facts by words, across every session. It ranks by relevance, unless `order` is `newest`. Without `max_bytes`, hits share 8,000 bytes and long ones are cut to the matching part. Set `max_bytes` to get whole hits up to that budget.
+
+From 0.4.3, `memory_search`, `memory_recent` and `fact_list` return text only, with no `structuredContent`. Programs that need JSON can use [the HTTP API](docs:http-api) or `atticdb search`.
 
 Read tools carry `readOnlyHint: true`, so VS Code runs them without asking. `initialize` returns short `instructions`: use the memory block, and where to save rules and notes. Claude Code and Codex read them. Copilot CLI adds a server's instructions to the system prompt only for allowlisted servers, or with `--allow-all-mcp-server-instructions`.
 
