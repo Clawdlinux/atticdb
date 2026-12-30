@@ -2,7 +2,6 @@
 
 AtticDB saves facts under keys that work like folder paths, such as `repo/myrepo/tests/runner`.
 This page says which top-level folders to use, what each one is for, and how to see the tree.
-The [top README](../README.md#memory-tree) has the short version.
 
 ## The folders
 

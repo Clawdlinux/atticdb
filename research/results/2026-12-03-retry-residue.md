@@ -108,7 +108,7 @@ What this shows:
 
 What this doesn't measure:
 - The disk itself. Freed filesystem blocks, SSD remapping, snapshots, backups and exports are out of scope.
-- Names, keys, LSNs, times and sizes. AtticDB purge keeps them. See "What purge erases and what it leaves" in the README.
+- Names, keys, LSNs, times and sizes. AtticDB purge keeps them. See "What purge erases and what it leaves" in docs/forget.md.
 - SQLite with `secure_delete=1`, WAL mode, or auto-vacuum.
 - Text other than the markers, such as Mem0's vectors of the deleted text.
 

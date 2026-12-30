@@ -7,7 +7,7 @@ Revised after a design review. Paths are relative to `crates/` unless they start
 
 Forget hides. It does not erase (D69 at 0002:101, D98 at 0002:130).
 A forgotten turn or fact stays in its segment file, byte for byte.
-The S5 plan lists it: "Bytes: segment files, unsalted retry digests in checkpoints" (`docs/plans/2026-11-03-forget-export.md:122`).
+The S5 plan lists it: "Bytes: segment files, unsalted retry digests in checkpoints" ([2026-11-03-forget-export.md](https://github.com/Clawdlinux/atticdb/blob/75f5022/docs/plans/2026-11-03-forget-export.md)).
 Research on 12 memory tools found "delete didn't really delete" was the most repeated complaint (same plan, `:494-497`).
 memproof's `forget-residue` suite expects AtticDB to fail "until compaction ships" (memproof `docs/design/0001-benchmark.md:67`).
 

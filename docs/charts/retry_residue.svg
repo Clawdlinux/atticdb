@@ -66,5 +66,5 @@
 <text x="340" y="484" font-size="12">SQLite</text>
 <text x="30" y="512" font-size="12" fill="#444">Losses: without op_id, AtticDB saved a retry twice. Its forget left the bytes until purge.</text>
 <text x="30" y="530" font-size="12" fill="#444">The reference server also merges 2 deliberate writes of the same text. It is a reference, not a product.</text>
-<text x="30" y="552" font-size="11" fill="#444">Source: README.md, Measured retry and Measured delete residue; research/results/2026-12-03-retry-residue.md</text>
+<text x="30" y="552" font-size="11" fill="#444">Source: docs/comparison.md, Measured retry and Measured delete residue; research/results/2026-12-03-retry-residue.md</text>
 </svg>

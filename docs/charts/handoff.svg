@@ -45,5 +45,5 @@
 <text x="290" y="390" font-size="12">With AtticDB</text>
 <text x="30" y="420" font-size="12" fill="#444">Small n. Most cells are 1 run per case, hand-audited. Not a statistical result.</text>
 <text x="30" y="438" font-size="12" fill="#444">Claude Code to Codex with AtticDB is 2/7 runs: Codex often skipped the saved reason (#259).</text>
-<text x="30" y="460" font-size="11" fill="#444">Source: README.md, Measured agent handoff; research/handoff_eval/results/2026-11-04-pilot.md; research/handoff_eval/results/2026-11-29-codex.md</text>
+<text x="30" y="460" font-size="11" fill="#444">Source: docs/comparison.md, Measured agent handoff; research/handoff_eval/results/2026-11-04-pilot.md; research/handoff_eval/results/2026-11-29-codex.md</text>
 </svg>

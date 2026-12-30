@@ -135,7 +135,7 @@ It is never scored as 0 recall.
 ## The arms
 
 The arms, the stopword list and k were fixed in the plan before any run.
-Arm 6 was added later, fixed in `docs/plans/2026-11-13-search-ranking.md` before its first run.
+Arm 6 was added later, fixed in [2026-11-13-search-ranking.md](https://github.com/Clawdlinux/atticdb/blob/75f5022/docs/plans/2026-11-13-search-ranking.md) before its first run.
 Arm 7 was added with hybrid search (D121). Its fusion constants were fixed before its first run.
 
 1. `atticdb-question`: the whole question as the search query, `limit` 100.

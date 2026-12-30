@@ -9,6 +9,12 @@ Thanks for helping. This file says how to propose a change and get it merged.
 - Issues labeled [`waiting-for-users`](https://github.com/Clawdlinux/atticdb/labels/waiting-for-users) are ideas we parked until enough people want them. Thumbs-ups count.
 - A bug report needs the `atticdb doctor` output. It holds no tokens.
 
+## Docs
+
+- Write for a person who has 1 minute. Say it once, in 1 place, and link to it.
+- Don't commit work plans, agent reports or meeting notes. Put the decision in the [decision log](docs/design/0002-decision-log.md) and the rest in the pull request.
+- Keep the README under 700 words.
+
 ## Your first change
 
 1. Pick an issue labeled [`good first issue`](https://github.com/Clawdlinux/atticdb/labels/good%20first%20issue). Each one says where to start and when it's done. Comment that you're taking it.

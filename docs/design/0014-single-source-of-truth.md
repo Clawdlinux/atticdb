@@ -1,6 +1,6 @@
 # 0014: One source of truth for agent context
 
-Status: proposal, 2026-12-03. No code yet. Plan: [2026-12-03-single-source-of-truth.md](../plans/2026-12-03-single-source-of-truth.md).
+Status: proposal, 2026-12-03. No code yet. Plan: [2026-12-03-single-source-of-truth.md](https://github.com/Clawdlinux/atticdb/blob/75f5022/docs/plans/2026-12-03-single-source-of-truth.md).
 
 ## Why
 

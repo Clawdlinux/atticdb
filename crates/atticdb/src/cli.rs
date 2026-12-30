@@ -69,7 +69,7 @@ pub const USAGE: &str = "usage:
   prints 1 JSON line. Deleted and forgotten keys never show.
   forget hides records up to --up-to-lsn, or up to the forget itself. It exits like append.
   Content is hidden from normal AtticDB reads. It stays on disk until you run atticdb purge.
-  What stays visible: https://github.com/Clawdlinux/atticdb#what-a-forget-leaves-visible
+  What stays visible: https://github.com/Clawdlinux/atticdb/blob/main/docs/forget.md#what-a-forget-leaves-visible
   purge erases forgotten content from the store's files. It runs with the server stopped.
   With no --data-dir it purges the home, and stops its server after asking, unless --yes.
   Windows can't stop it: stop the server first. There purge asks nothing.

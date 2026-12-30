@@ -17,7 +17,7 @@ const LEAVES: &str = "Forgotten content is gone from the store's files. Names, k
                       times and sizes stay.";
 /// What purge can't reach.
 const COPIES: &str = "Old disk blocks, snapshots and backups may still hold copies. See \
-                      \"What purge erases\" in the README.";
+                      https://github.com/Clawdlinux/atticdb/blob/main/docs/forget.md#what-purge-erases-and-what-it-leaves";
 #[cfg(unix)]
 const NEEDS_TERMINAL: &str = "atticdb purge needs a terminal, or --yes.";
 

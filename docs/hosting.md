@@ -284,7 +284,7 @@ rm auth.txt
 
 `fact_set` prints `committed lsn=<n>`, and `fact_get` prints `ok`.
 
-Then connect the 5 apps with their [snippets](../README.md#hosted): Copilot CLI, VS Code, Claude Code, Codex and Gemini CLI.
+Then connect the 5 apps with their [snippets](#connect-an-app): Copilot CLI, VS Code, Claude Code, Codex and Gemini CLI.
 
 VS Code 1.144 and later reads Copilot CLI's entry, so it needs no entry of its own.
 Check that **MCP: List Servers** shows 1 `atticdb-hosted`, not 2. 2 entries open 2 sessions, and their `fact_set` calls can conflict.
@@ -325,3 +325,94 @@ Delete everything when you're done. This deletes the data disk too, so export fi
 ```sh
 az group delete -n <rg>
 ```
+
+## Connect an app
+
+`atticdb serve` also answers MCP at `POST /mcp`. Agents on any machine can share 1 store with a URL and a token.
+Nothing gets installed where the agent runs.
+Whoever runs the server gives you `<host>` and `<token>`. The token picks your tenant.
+
+- The hosted server lists 7 tools. `file_ref` and `file_get` are local only, since they read files on the machine that runs them.
+- Remote agents get no chat-start block. That hook runs a local binary. The instructions tell the agent to call `fact_list` with prefix `user/` and with `repo/<repo>/` instead.
+- The server can't see your repo. So the agent passes `session` on `memory_append` and `memory_recent`. It's the main folder name of the repo you work in.
+- Notes name the app that wrote them. The name comes from the app's MCP `clientInfo.name`.
+- The entries below are named `atticdb-hosted`, so they don't replace the local `atticdb` entry from `atticdb setup`. Keep 1 of the 2 in each app, or the model sees 2 memories.
+- Keep `<token>` out of repos and shared config files.
+- A team can share 1 tenant, with a scoped token per member. It reads the whole tenant. It writes only `user/<member>/`, `repo/`, `team/` and `kb/`. A sandbox can get a token for 1 session and 1 key prefix. Reads outside a token's scope come back filtered, and writes get 403 `out_of_scope`. See [Scoped tokens](../crates/atticdb/README.md#scoped-tokens).
+
+Copilot CLI, in `~/.copilot/mcp-config.json`. Docs: [Adding MCP servers for Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers).
+
+```json
+{
+  "mcpServers": {
+    "atticdb-hosted": {
+      "type": "http",
+      "url": "https://<host>/mcp",
+      "headers": {"Authorization": "Bearer <token>"},
+      "tools": ["*"]
+    }
+  }
+}
+```
+
+Or from a terminal:
+
+```sh
+copilot mcp add --transport http --header "Authorization: Bearer <token>" atticdb-hosted https://<host>/mcp
+```
+
+VS Code 1.144 and later also reads `~/.copilot/mcp-config.json`. So with the Copilot CLI entry above, VS Code already has `atticdb-hosted`.
+Don't add the `mcp.json` entry too. VS Code would list 2 servers, each with its own `/mcp` session.
+2 sessions don't share what they last read. So their `fact_set` calls can conflict for no reason (D101, D107).
+
+Use this VS Code entry only without Copilot CLI, or on a build older than 1.144. It goes in `mcp.json`.
+Run **MCP: Open User Configuration** to open it. VS Code asks for the token once and keeps it in its secret store. Docs: [MCP configuration reference](https://code.visualstudio.com/docs/agents/reference/mcp-configuration).
+
+```json
+{
+  "inputs": [
+    {"type": "promptString", "id": "atticdb-token", "description": "AtticDB token", "password": true}
+  ],
+  "servers": {
+    "atticdb-hosted": {
+      "type": "http",
+      "url": "https://<host>/mcp",
+      "headers": {"Authorization": "Bearer ${input:atticdb-token}"}
+    }
+  }
+}
+```
+
+Claude Code. `--scope user` makes it apply in every project.
+
+```sh
+# Docs: https://code.claude.com/docs/en/mcp
+claude mcp add --transport http --scope user atticdb-hosted https://<host>/mcp \
+  --header "Authorization: Bearer <token>"
+```
+
+Codex, in `~/.codex/config.toml`. Codex reads the token from the variable you name. Set it in the shell that starts Codex.
+Don't use `ATTICDB_TOKEN`: the local `atticdb` commands read that one.
+
+```toml
+# Docs: https://developers.openai.com/codex/mcp
+[mcp_servers.atticdb-hosted]
+url = "https://<host>/mcp"
+bearer_token_env_var = "ATTICDB_HOSTED_TOKEN"
+```
+
+Gemini CLI, in `~/.gemini/settings.json`. `httpUrl` picks Streamable HTTP. Docs: [MCP servers with Gemini CLI](https://geminicli.com/docs/tools/mcp-server/).
+
+```json
+{
+  "mcpServers": {
+    "atticdb-hosted": {
+      "httpUrl": "https://<host>/mcp",
+      "headers": {"Authorization": "Bearer <token>"}
+    }
+  }
+}
+```
+
+Claude's web, Desktop and mobile Connectors need OAuth. The hosted server has bearer tokens only for now ([0010](design/0010-hosted-mcp-endpoint.md)).
+[Hosted MCP](../crates/atticdb/README.md#hosted-mcp-post-mcp) has the protocol details.

@@ -57,7 +57,7 @@ If B sends a second write after seeing the conflict, that retry commits.
 
 ### 1. Correction handoff vs MCP reference memory server 2.0.0
 
-Source: [research/correction_eval.py](../../research/correction_eval.py) and [README comparison](../../README.md#memory-comparison) (`#235`).
+Source: [research/correction_eval.py](../../research/correction_eval.py) and [comparison](../comparison.md) (`#235`).
 3 decision changes on fresh stores, repeated 3 times (`9` trials).
 
 | Check | AtticDB | `@modelcontextprotocol/server-memory@2.0.0` |
@@ -125,7 +125,7 @@ Boundaries: simulated SessionStart hook (no live MCP calls), 4 small 3-commit re
 
 ### 6. Retry after a lost reply, and delete residue
 
-Source: [research/results/2026-12-03-retry-residue.md](../../research/results/2026-12-03-retry-residue.md) and [README comparison](../../README.md#memory-comparison).
+Source: [research/results/2026-12-03-retry-residue.md](../../research/results/2026-12-03-retry-residue.md) and [comparison](../comparison.md).
 9 fresh-store runs per cell, on an Apple M4. Baselines: MCP reference memory server 2.0.0, SQLite 3.54.1, Mem0 OSS 2.2.1 with `infer=False`.
 
 - A write commits and the reply is dropped. With `op_id`, AtticDB kept 1 copy and said `deduplicated`, `9/9`. Without `op_id` it kept 2, `9/9`.

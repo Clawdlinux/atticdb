@@ -35,6 +35,6 @@ hosted:  agent -> atticdb mcp -> https + token    -> atticdb serve -> VM disk
 
 ## Order of work
 
-1. Capture what agents lose at compaction (`PostCompact`), local only. Plan `docs/plans/2026-11-05-compact-notes.md`.
+1. Capture what agents lose at compaction (`PostCompact`), local only. Plan [2026-11-05-compact-notes.md](https://github.com/Clawdlinux/atticdb/blob/75f5022/docs/plans/2026-11-05-compact-notes.md).
 2. `atticdb connect` for Gemini, Antigravity and Claude Desktop (#191).
 3. Hosted steps 1 to 5 above, each behind its own issue.
