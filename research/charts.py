@@ -13,7 +13,7 @@ OUT = ROOT / "docs" / "charts"
 SOURCES = {
     "hybrid": "research/locomo_retrieval/results/2026-11-30-hybrid.md",
     "budget": "research/locomo_retrieval/results/2026-11-19-equal-budget.md",
-    "readme": "README.md",
+    "comparison": "docs/comparison.md",
     "pilot": "research/handoff_eval/results/2026-11-04-pilot.md",
     "codex": "research/handoff_eval/results/2026-11-29-codex.md",
     "longmemeval": "research/longmemeval/results/2026-12-03-hybrid.md",
@@ -214,7 +214,7 @@ def truth():
 
 
 def handoff():
-    rows = table(text("readme"), "Writer to reader")
+    rows = table(text("comparison"), "Writer to reader")
     groups = []
     for direction, cases, without, with_ in rows:
         wo, wi = fraction(without), fraction(with_)
@@ -226,7 +226,7 @@ def handoff():
     body += [
         note(30, 420, "Small n. Most cells are 1 run per case, hand-audited. Not a statistical result."),
         note(30, 438, "Claude Code to Codex with AtticDB is 2/7 runs: Codex often skipped the saved reason (#259)."),
-        note(30, 460, f"Source: README.md, Measured agent handoff; {SOURCES['pilot']}; {SOURCES['codex']}", 11),
+        note(30, 460, f"Source: docs/comparison.md, Measured agent handoff; {SOURCES['pilot']}; {SOURCES['codex']}", 11),
     ]
     title = "Agent handoff across apps, without vs with AtticDB"
     desc = "Grouped bars of passes per direction. " + "; ".join(
@@ -235,7 +235,7 @@ def handoff():
 
 
 def corrections():
-    rows = table(text("readme"), "Check")
+    rows = table(text("comparison"), "Check")
     labels = {
         "Reader got only the corrected value": "Reader got only\nthe corrected value",
         "Reader could retrieve ordered revisions natively": "Reader got ordered\nrevisions natively",
@@ -254,7 +254,7 @@ def corrections():
     body += [
         note(30, 400, "Both read the corrected value. Only AtticDB refused an edit based on a stale read."),
         note(30, 418, "Native tools only. A caller with its own locking or archive was not tested."),
-        note(30, 440, "Source: README.md, Measured correction handoff; research/locomo_retrieval/README.md", 11),
+        note(30, 440, "Source: docs/comparison.md, Measured correction handoff; research/locomo_retrieval/README.md", 11),
     ]
     title = "Correction handoff: AtticDB vs MCP reference memory server"
     desc = "Grouped bars. " + "; ".join(f"{c}: AtticDB {a}, reference server {r}" for c, a, r in rows)
@@ -277,9 +277,9 @@ def row_bars(x, y, w, title, rows):
 
 
 def retry_residue():
-    readme = text("readme")
-    retry = table(readme, "Retried write")
-    residue = table(readme, "System and step")
+    page = text("comparison")
+    retry = table(page, "Retried write")
+    residue = table(page, "System and step")
 
     def color(label):
         return ATTIC if label.startswith("AtticDB") else SQLITE if label.startswith("SQLite") else OTHER
@@ -299,7 +299,7 @@ def retry_residue():
         note(30, y + 50, "Losses: without op_id, AtticDB saved a retry twice. Its forget left the bytes until purge."),
         note(30, y + 68, "The reference server also merges 2 deliberate writes of the same text. It is a reference, "
                          "not a product."),
-        note(30, y + 90, "Source: README.md, Measured retry and Measured delete residue; "
+        note(30, y + 90, "Source: docs/comparison.md, Measured retry and Measured delete residue; "
                          "research/results/2026-12-03-retry-residue.md", 11),
     ]
     title = "Retry after a lost reply, and delete residue, 9 fresh runs each"

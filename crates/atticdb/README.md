@@ -144,7 +144,7 @@ That appends over TCP and reads over the Unix socket. A repeated `idem_key` retu
 ## Keys
 
 Each tenant has 1 key space. Keys are 1 to 1024 bytes and never go in URL paths. Agents keep keys apart with prefixes such as `repo/<area>/`. A prefix matches bytes, so `repo/pay` also matches `repo/payments/`. End it with `/` to match whole path segments.
-[Memory tree](../../README.md#memory-tree) lists the top-level prefixes to use, and `atticdb tree` draws them.
+[Memory tree](../../docs/memory-tree.md) lists the top-level prefixes to use, and `atticdb tree` draws them.
 
 ## Where to keep the data directory
 
@@ -443,7 +443,7 @@ One under `/opt/homebrew/` or in a Homebrew `Cellar/` gets `Installed by Homebre
 Neither runs anything, and both exit 1.
 
 On Windows it prints the manual steps and exits 1. Windows has no `install.sh`, and a running `atticdb.exe` can't be replaced.
-The steps match the top README's Install, plus a copy of `atticdb.exe` kept to roll back.
+The steps match [the install page](../../docs/install.md), plus a copy of `atticdb.exe` kept to roll back.
 
 | Exit code | Meaning |
 |---|---|
@@ -527,7 +527,7 @@ Exit 0 on success, 1 when the open fails or the directory has no `LOCK`, 2 on ba
 atticdb purge [--data-dir <dir>] [--dry-run] [--yes]
 ```
 
-It erases the content of forgotten records from the store's files (design 0011). See [Purge forgotten records](../../README.md#purge-forgotten-records) for what it erases and what it leaves.
+It erases the content of forgotten records from the store's files (design 0011). See [Purge forgotten records](../../docs/forget.md#purge-forgotten-records) for what it erases and what it leaves.
 
 - With no `--data-dir` it purges the home. It asks first, then stops the home's server as `upgrade` does. `--yes` skips the question. Without a terminal on stdin it needs `--yes`.
   On Windows it can't stop the server, so it asks nothing. A running server makes it exit 75 and say to end `atticdb.exe` in Task Manager first.
@@ -542,7 +542,7 @@ It erases the content of forgotten records from the store's files (design 0011).
 purge: 41 forgotten records in 3 of 12 segments. Needs 16 MiB free.
 purged 41 records in 3 segments. Checkpoint rebuilt.
 Forgotten content is gone from the store's files. Names, keys, LSNs, times and sizes stay.
-Old disk blocks, snapshots and backups may still hold copies. See "What purge erases" in the README.
+Old disk blocks, snapshots and backups may still hold copies. See "What purge erases" in docs/forget.md.
 ```
 
 With nothing to erase it prints `purge: no forgotten records wait.` and `Nothing to erase.` A rerun after an interruption adds ` It finishes an interrupted purge.` to the plan line.
@@ -592,7 +592,7 @@ Send `Authorization: Bearer <token>`. The token picks the tenant. On TCP the `Ho
 - Content is hidden from normal AtticDB reads. It stays on disk until you run atticdb purge.
 - Windows, history and records show a forgotten record as a placeholder: `{"seq", "lsn", "redacted": true, "purged"}` for a turn, `{"lsn", "redacted": true, "purged"}` for a revision. Records add `kind` and the names. Get, list and search skip it. A forgotten newest revision leaves the key with no current value.
 - `purged` is true once [`atticdb purge`](#atticdb-purge) erased the record from disk. A scoped token sees a placeholder only where it reads, purged or not.
-- Names, LSNs, `turns`, `total` and the `/v1/stats` counts still include forgotten records. See [What a forget leaves visible](../../README.md#what-a-forget-leaves-visible).
+- Names, LSNs, `turns`, `total` and the `/v1/stats` counts still include forgotten records. See [What a forget leaves visible](../../docs/forget.md#what-a-forget-leaves-visible).
 - `forgotten_up_to` is a session forget's cutoff, or null. `as_of_lsn` is the durable LSN the read saw. Pass a window's as `up_to_lsn` to forget only what it showed.
 - `/v1/stats` and `/metrics` add the gauges `forgotten_sessions`, `forgotten_fact_keys` and `forgotten_lsns`.
 - `forgets_unpurged` counts forgets above the last finished purge, whose content may still be on disk. The server counts them as it opens the store, from the frames recovery reads anyway, then adds each new forget.
@@ -782,7 +782,7 @@ It is best effort. A secret that was changed, split or encoded gets through, so 
 
 ## Hosted MCP: `POST /mcp`
 
-`atticdb serve` answers MCP at `POST /mcp`, using Streamable HTTP. Agents on other machines reach 1 tenant with a URL and a token. The [README](../../README.md#hosted) has a snippet per app, and [hosting.md](../../docs/hosting.md) is the runbook (D109).
+`atticdb serve` answers MCP at `POST /mcp`, using Streamable HTTP. Agents on other machines reach 1 tenant with a URL and a token. The [hosting page](../../docs/hosting.md#connect-an-app) has a snippet per app, and [hosting.md](../../docs/hosting.md) is the runbook (D109).
 
 It runs the same tool code as `atticdb mcp`, in the server's process. The differences:
 
@@ -855,10 +855,10 @@ atticdb forget lsns $S --lsns 12,15
 ```
 forgot session planner/run-1 up to lsn 40 (txn 9, lsn 40)
 Content is hidden from normal AtticDB reads. It stays on disk until you run atticdb purge.
-Names, keys, LSNs, counts and sizes stay visible. See "What a forget leaves visible" in the README.
+Names, keys, LSNs, counts and sizes stay visible. See "What a forget leaves visible" in docs/forget.md.
 ```
 
-A retry that found the forget already done adds ` (already done)` to line 1. See [What a forget leaves visible](../../README.md#what-a-forget-leaves-visible).
+A retry that found the forget already done adds ` (already done)` to line 1. See [What a forget leaves visible](../../docs/forget.md#what-a-forget-leaves-visible).
 `recent` shows a forgotten turn as `#<seq> (forgotten)`, or `#<seq> (erased)` after a purge. `file get` lists no forgotten version.
 
 Each write picks 1 random `idem_key` and retries with it until `--retry-deadline` (default 30 s). Exit 0 means done. Exit 1 means nothing was written, or a read failed. Exit 2 is a usage error.

@@ -1,7 +1,7 @@
 # media_eval
 
 Can an agent answer from a text note another session wrote about an image, and what does it save?
-This is test B from [the 2026-12-12 plan](../../docs/plans/2026-12-12-media-handoff.md).
+This is test B from [the 2026-12-12 plan](https://github.com/Clawdlinux/atticdb/blob/75f5022/docs/plans/2026-12-12-media-handoff.md).
 
 Python 3, standard library only. Tests use pytest and never start `copilot`.
 

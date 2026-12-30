@@ -53,7 +53,7 @@ These count as failure even if the code works:
 
 ## Phase 0: close 2 gaps and measure
 
-Planned in detail in `docs/plans/2026-11-08-phase0-shared-facts-and-capacity.md`.
+Planned in detail in [2026-11-08-phase0-shared-facts-and-capacity.md](https://github.com/Clawdlinux/atticdb/blob/75f5022/docs/plans/2026-11-08-phase0-shared-facts-and-capacity.md).
 
 ### 0a. No lost fact writes over MCP
 

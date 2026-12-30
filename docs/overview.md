@@ -1,7 +1,7 @@
 # AtticDB overview
 
 How AtticDB stores data, how fast it acks, and the steps that built it.
-Start with the [top README](../README.md) to install it.
+See [install](install.md) to set it up.
 
 ## How it works
 

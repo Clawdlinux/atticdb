@@ -4,7 +4,7 @@ A rule says "do X". The code does Y. Is the rule stale, or is it a migration the
 The working tree can't tell you. Only history can.
 
 This package measures what coding agents do in that spot, and what fixes it.
-Design: [docs/plans/2026-11-15-stale-or-migration.md](../../docs/plans/2026-11-15-stale-or-migration.md).
+Design: [2026-11-15-stale-or-migration.md](https://github.com/Clawdlinux/atticdb/blob/75f5022/docs/plans/2026-11-15-stale-or-migration.md).
 
 Python 3, standard library only. Tests use pytest and never start an agent.
 
