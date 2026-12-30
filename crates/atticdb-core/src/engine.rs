@@ -1958,11 +1958,10 @@ impl Engine {
         query: SearchQuery,
         view: &dyn View,
     ) -> Result<SearchPage> {
-        let words = crate::rank::query_words(&query.query);
+        let words = ranked_terms(&query.query);
         if words.is_empty() || query.limit == 0 || query.visits == 0 {
             return Err(EngineError::rejected(ErrorKind::InvalidInput));
         }
-        let stems: Vec<Option<String>> = words.iter().map(|word| singular(word)).collect();
         let Some((state, snapshot, id)) = self.fact_snapshot(tenant)? else {
             return Ok(SearchPage { hits: Vec::new(), next: None });
         };
@@ -1977,8 +1976,8 @@ impl Engine {
             .indexer
             .current_at(snapshot, self.index_wait, |index| {
                 let seen = (!all).then(|| index.seen(id, view));
-                let pairs = words.iter().zip(&stems);
-                let lists: Vec<Vec<u64>> = pairs
+                let lists: Vec<Vec<u64>> = words
+                    .iter()
                     .map(|(word, stem)| {
                         let mut lsns = index.lsns(id, word, stem.as_deref(), u64::MAX);
                         if let Some(seen) = &seen {
@@ -2002,7 +2001,7 @@ impl Engine {
         // So a record scores the same from postings or text.
         let mut scored = Vec::new();
         let mut scores: HashMap<u64, f64> = HashMap::new();
-        for ((word, stem), lsns) in words.iter().zip(&stems).zip(&postings) {
+        for ((word, stem), lsns) in words.iter().zip(&postings) {
             let weight = crate::rank::idf(n, lsns.len() as u64);
             scored.push((word.as_str(), stem.as_deref(), weight));
             for &lsn in &lsns[..lsns.partition_point(|&lsn| lsn <= indexed)] {
@@ -3068,6 +3067,17 @@ impl Hit {
             Self::Fact(fact) => fact.lsn,
         }
     }
+}
+
+/// Each distinct word ranked search scores, paired with its optional singular.
+pub fn ranked_terms(query: &str) -> Vec<(String, Option<String>)> {
+    crate::rank::query_words(query)
+        .into_iter()
+        .map(|word| {
+            let stem = singular(&word);
+            (word, stem)
+        })
+        .collect()
 }
 
 /// Harman's S-stemmer, as Lucene's `EnglishMinimalStemmer` implements it: plurals only.

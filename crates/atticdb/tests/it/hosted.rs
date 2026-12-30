@@ -1,7 +1,8 @@
 //! `POST /mcp` on `serve`, over loopback TCP with raw HTTP.
 
 use crate::support::{
-    serve, serve_scoped, sim_engine, team, Dir, Running, Via, ALICE, BOB, SANDBOX, TOKEN_A, TOKEN_B,
+    serve, serve_scoped, sim_engine, team, text, Dir, Running, Via, ALICE, BOB, SANDBOX, TOKEN_A,
+    TOKEN_B,
 };
 use atticdb::serve::MAX_CONNECTIONS;
 use atticdb_tape::SimDisk;
@@ -189,9 +190,9 @@ fn session_ids_are_required_and_per_tenant() {
     assert_eq!(other.status, 404, "{}", other.body);
     let b = server.session(TOKEN_B);
     let listed = server.call(TOKEN_B, &b, "fact_list", json!({"prefix": "repo/"}));
-    assert_eq!(listed["structuredContent"]["facts"], json!([]), "{listed}");
+    assert_eq!(text(&listed), "no current facts", "{listed}");
     let listed = server.call(TOKEN_A, &id, "fact_list", json!({"prefix": "repo/"}));
-    assert_eq!(listed["structuredContent"]["facts"], json!([]), "{listed}");
+    assert_eq!(text(&listed), "no current facts", "{listed}");
     // The id still works for its own tenant.
     let list = server.post(TOKEN_A, Some(&id), &rpc(4, "tools/list"));
     assert_eq!(list.status, 200, "{}", list.body);
@@ -206,7 +207,7 @@ fn web_origins_are_refused() {
     let evil = server.send("POST", Some(TOKEN_A), &headers, &set);
     assert_eq!(evil.status, 403, "{}", evil.body);
     let listed = server.call(TOKEN_A, &id, "fact_list", json!({"prefix": "repo/"}));
-    assert_eq!(listed["structuredContent"]["facts"], json!([]), "nothing ran: {listed}");
+    assert_eq!(text(&listed), "no current facts", "nothing ran: {listed}");
 
     let headers = [("Mcp-Session-Id", id.as_str()), ("Origin", "vscode-file://vscode-app")];
     let editor = server.send("POST", Some(TOKEN_A), &headers, &rpc(3, "tools/list").to_string());
@@ -263,8 +264,9 @@ fn one_session_serves_concurrent_posts() {
     let other = server.session(TOKEN_A);
     let listed =
         server.call(TOKEN_A, &other, "fact_list", json!({"prefix": "repo/", "limit": 100}));
-    let facts = listed["structuredContent"]["facts"].as_array().unwrap();
-    assert_eq!(facts.len(), 40, "{listed}");
+    assert!(listed.get("structuredContent").is_none());
+    assert_eq!(text(&listed).lines().count(), 40, "{listed}");
+    assert!(text(&listed).lines().all(|line| line.ends_with(": v")));
 }
 
 #[test]
@@ -329,9 +331,9 @@ fn two_members_share_team_and_keep_their_own_user_folders() {
         assert_eq!(fact["content"], "Deploy on Fridays.", "{got}");
         assert_eq!(fact["agent"], "claude-code", "{got}");
         let list = server.call(token, id, "fact_list", json!({"prefix": "user/"}));
-        let facts = list["structuredContent"]["facts"].as_array().unwrap();
-        let keys: Vec<&Value> = facts.iter().map(|fact| &fact["key"]).collect();
-        assert_eq!(keys, [&json!("user/alice/editor"), &json!("user/bob/editor")], "{list}");
+        let facts: Vec<_> =
+            text(&list).lines().map(|line| line.split_once(' ').unwrap().1).collect();
+        assert_eq!(facts, ["user/alice/editor: vim", "user/bob/editor: emacs"], "{list}");
     }
     assert!(committed(&set(BOB, &bob, "team/deploy", "Deploy on Tuesdays.")), "bob read it");
     for (token, id, key) in [(ALICE, &alice, "user/bob/editor"), (BOB, &bob, "user/alice/x")] {

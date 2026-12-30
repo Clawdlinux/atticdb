@@ -279,6 +279,11 @@ impl Adapter {
                 };
                 match called {
                     Some(mut result) => {
+                        if matches!(name, "memory_search" | "memory_recent" | "fact_list") {
+                            if let Some(fields) = result.as_object_mut() {
+                                fields.remove("structuredContent");
+                            }
+                        }
                         safe_integers(&mut result);
                         result
                     }
@@ -549,7 +554,8 @@ fn tool_schemas() -> Value {
                 count more. Pass a whole question if you like. order=newest needs every word \
                 and returns newest first, with before for paging. Use it when you don't know \
                 the fact key or the session. In a ranked page, current facts come first. \
-                kind=fact returns only facts.",
+                kind=fact returns only facts. Long hits are cut. \
+                Set max_bytes for whole hits up to that budget.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -562,7 +568,8 @@ fn tool_schemas() -> Value {
                     "kind": {"type": "string", "enum": ["fact", "turn"]},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
                     "before": {"type": "integer", "minimum": 1},
-                    "max_bytes": {"type": "integer", "minimum": 0, "default": 65536},
+                    "max_bytes": {"type": "integer", "minimum": 0,
+                                  "description": "Byte budget for whole hits instead of cut hits."},
                 },
                 "required": ["query"],
             },

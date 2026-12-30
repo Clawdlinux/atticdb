@@ -30,13 +30,13 @@ mod vector_index;
 pub use atticdb_tape::Outcome;
 #[cfg(feature = "semantic")]
 pub use embed::Embedder;
+pub use engine::{ranked_terms, Everything, View};
 pub use engine::{
     Appended, Engine, ExportEntry, ExportPage, ExportPos, ExportQuery, FactHistory, FactPage,
     FactQuery, FactWritten, Forgotten, Health, Hit, Metrics, NewFact, Record, RecordKind,
     RecordPage, RecordQuery, Revision, Scope, SearchKind, SearchOrder, SearchPage, SearchQuery,
     SessionInfo, SessionPage, SessionQuery, StoredFact, Turn, Window, WindowQuery,
 };
-pub use engine::{Everything, View};
 #[cfg(feature = "sim")]
 pub use engine::{SimAppend, SimFact, SimForget};
 pub use error::{EngineError, ErrorKind};

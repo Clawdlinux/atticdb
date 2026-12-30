@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 fn contents(result: &Value) -> Vec<&str> {
-    let turns = result["structuredContent"]["turns"].as_array().unwrap();
-    turns.iter().map(|turn| turn["content"].as_str().unwrap()).collect()
+    assert!(result.get("structuredContent").is_none());
+    text(result).lines().map(|line| line.split_once(": ").unwrap().1).collect()
 }
 
 /// Checks a committed `memory_append` result. Returns its `seq`.
@@ -30,8 +30,17 @@ fn js_safe(value: &Value) -> bool {
 }
 
 fn contents_of_hits(result: &Value) -> Vec<&str> {
-    let hits = result["structuredContent"]["hits"].as_array().unwrap();
-    hits.iter().map(|hit| hit["content"].as_str().unwrap()).collect()
+    assert!(result.get("structuredContent").is_none());
+    text(result)
+        .lines()
+        .filter(|line| !line.starts_with("more: "))
+        .map(|line| line.split_once("] ").unwrap().1)
+        .collect()
+}
+
+fn before(result: &Value) -> Option<u64> {
+    let line = text(result).lines().find(|line| line.starts_with("more: "))?;
+    Some(line.strip_prefix("more: call again with before=").unwrap().parse().unwrap())
 }
 
 /// `text` with each `YYYY-MM-DD` date as `DATE`.
@@ -282,15 +291,17 @@ fn tool_calls_over_stdio() {
     assert_eq!(contents(&window), ["three"], "n keeps the newest");
     let window = mcp.call("memory_recent", json!({}));
     assert_eq!(contents(&window), ["one", "three"], "default session, oldest first");
-    assert_eq!(text(&window), format!("#{first} assistant: one\n#{} assistant: three", first + 1));
-    assert_eq!(window["structuredContent"]["turns"][0]["meta"], json!({"k": 1}));
+    assert_eq!(
+        undated(text(&window)),
+        format!(
+            "DATE #{first} assistant meta={{\"k\":1}}: one\nDATE #{} assistant: three",
+            first + 1
+        )
+    );
     let window = mcp.call("memory_recent", json!({"session": "s2", "max_bytes": 3}));
     assert_eq!(contents(&window), ["two"], "session argument");
     let window = mcp.call("memory_recent", json!({"session": "s2", "max_bytes": 2}));
-    assert_eq!(
-        (contents(&window).len(), &window["structuredContent"]["truncated"]),
-        (0, &json!(true))
-    );
+    assert_eq!(text(&window), "(older turns left out to fit max_bytes)");
     // The adapter writes as `--agent` inside the token's tenant, whatever the session.
     let (_, server) = running.vias[1].a("GET", "/v1/window?agent=ag&session=s2&last=10", None);
     assert_eq!(server["turns"][0]["content"], "two");
@@ -317,27 +328,26 @@ fn tool_calls_over_stdio() {
         fact_written(&mcp.call("fact_set", json!({"key": key, "content": key})), key);
     }
     let page = mcp.call("fact_list", json!({"prefix": "repo/", "limit": 1}));
-    assert_eq!(text(&page), "repo/b: repo/b\nmore: call again with after=repo/b");
-    let mut fields: Vec<&str> =
-        page["structuredContent"].as_object().unwrap().keys().map(String::as_str).collect();
-    fields.sort();
-    assert_eq!(
-        (fields, &page["structuredContent"]["next"]),
-        (vec!["facts", "next"], &json!("repo/b"))
-    );
-    let page = mcp.call("fact_list", json!({"prefix": "repo/", "after": "repo/b"}));
-    assert_eq!((text(&page), &page["structuredContent"]["next"]), ("repo/c: repo/c", &Value::Null));
+    assert_eq!(undated(text(&page)), "DATE repo/b: repo/b\nmore: call again with after=repo/b");
+    assert_eq!(page, json!({"content": [{"type": "text", "text": text(&page)}]}));
+    let after = text(&page).split_once("after=").unwrap().1;
+    let (_, listed) = running.vias[1].a("GET", "/v1/facts/list?prefix=repo/&limit=1", None);
+    let fields: Vec<_> = listed.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(fields, ["facts", "next"]);
+    assert_eq!(listed["next"], after);
+    let page = mcp.call("fact_list", json!({"prefix": "repo/", "after": after}));
+    assert_eq!(undated(text(&page)), "DATE repo/c: repo/c");
     // Search spans sessions and current facts, ranked; a 1-letter query ties, so newest first.
     // A deleted fact is gone.
     let found = mcp.call("memory_search", json!({"query": "T"}));
-    let (found, seq) = (text(&found), first_turn + 1);
-    assert_eq!(found, format!("[ag/s1 #{seq} assistant] three\n[ag/s2 #1 user] two"));
+    let (found, seq) = (undated(text(&found)), first_turn + 1);
+    assert_eq!(found, format!("DATE [ag/s1 #{seq} assistant] three\nDATE [ag/s2 #1 user] two"));
     assert_eq!(
-        text(&mcp.call("memory_search", json!({"query": "REPO/"}))),
-        "[fact repo/c] repo/c\n[fact repo/b] repo/b"
+        undated(text(&mcp.call("memory_search", json!({"query": "REPO/"})))),
+        "DATE [fact repo/c] repo/c\nDATE [fact repo/b] repo/b"
     );
     let page = mcp.call("memory_search", json!({"query": "t", "limit": 1, "order": "newest"}));
-    let before = page["structuredContent"]["next"].as_u64().unwrap();
+    let before = before(&page).unwrap();
     assert!(text(&page).ends_with(&format!("more: call again with before={before}")));
     let rest =
         mcp.call("memory_search", json!({"query": "t", "before": before, "order": "newest"}));
@@ -348,8 +358,8 @@ fn tool_calls_over_stdio() {
     appended(&mcp.call("memory_append", json!({"content": "zebra two"})), "zebra");
     let (found, seq) = (mcp.call("memory_search", json!({"query": "zebra"})), first_turn + 2);
     assert_eq!(
-        text(&found),
-        format!("[ag/s1 #{seq} assistant] zebra two\n[a/s1 #1 user] zebra one")
+        undated(text(&found)),
+        format!("DATE [ag/s1 #{seq} assistant] zebra two\nDATE [a/s1 #1 user] zebra one")
     );
     // A model may fill an optional field with "". An empty session is the default one, s1.
     let empty = mcp.call("memory_append", json!({"content": "no name", "session": ""}));
@@ -368,9 +378,11 @@ fn tool_calls_over_stdio() {
         assert_eq!(running.vias[1].a("POST", "/v1/facts/put", Some(&body)).0, 200);
     }
     let query = json!({"prefix": "n/", "limit": 200, "max_bytes": 8 << 20});
-    let page = &mcp.call("fact_list", query)["structuredContent"];
-    let (count, next) = (page["facts"].as_array().map(Vec::len), format!("n/{}0194", nul(1018)));
-    assert!(count == Some(195) && page["next"] == json!(next), "{count:?}");
+    let page = mcp.call("fact_list", query);
+    let mut lines = text(&page).lines();
+    let next = format!("more: call again with after=n/{}0194", nul(1018));
+    assert_eq!(lines.next_back(), Some(next.as_str()));
+    assert_eq!(lines.count(), 195);
     let one = "pass exactly one of content or delete: true";
     for (case, args, expect) in [
         ("content and delete", json!({"key": "k", "content": "x", "delete": true}), one),
@@ -408,12 +420,13 @@ fn tool_calls_over_stdio() {
     let content = &saved["structuredContent"];
     assert_eq!((&content["committed"], &content["redacted"]), (&json!(true), &counts), "{saved}");
     assert!(text(&saved).ends_with(&format!("; redacted {counts}")), "{saved}");
-    let turn =
-        mcp.call("memory_recent", json!({"session": "r"}))["structuredContent"]["turns"][0].clone();
-    assert_eq!(turn["content"], "push with [secret:github-token]");
+    let turn = mcp.call("memory_recent", json!({"session": "r"}));
+    assert_eq!(contents(&turn), ["push with [secret:github-token]"]);
     let meta = json!({"nested": {"key": "[secret:aws-key-id]"},
         "list": ["kept", "[secret:slack-token]"], "n": 1});
-    assert_eq!(turn["meta"], meta, "meta strings hidden, keys and numbers kept");
+    let heading = text(&turn).split_once(": ").unwrap().0;
+    let shown = heading.split_once(" meta=").unwrap().1;
+    assert_eq!(serde_json::from_str::<Value>(shown).unwrap(), meta, "meta strings hidden");
     let stored = turn.to_string();
     assert!(![&github, &aws, &slack].iter().any(|token| stored.contains(*token)), "{stored}");
 
@@ -567,10 +580,8 @@ fn tool_calls_over_stdio() {
     reader.handshake();
     let window = reader.call("memory_recent", json!({}));
     assert_eq!(text(&window), "#1 (forgotten)", "{window}");
-    assert_eq!(
-        window["structuredContent"]["turns"],
-        json!([{"seq": 1, "lsn": hi, "redacted": true, "purged": false}])
-    );
+    let (_, stored) = running.vias[1].a("GET", "/v1/window?agent=ag&session=sh&last=20", None);
+    assert_eq!(stored["turns"], json!([{"seq": 1, "lsn": hi, "redacted": true, "purged": false}]));
     assert_eq!(reader.close().0.code(), Some(0));
     // `atticdb tree` draws the keys under a prefix, with counts and dates, never a forgotten
     // key. It reads only through `fact_list`.
@@ -820,7 +831,7 @@ fn file_refs_keep_versions() {
     assert_eq!(content["ref"]["status"], "ok");
 
     let found = mcp.call("memory_search", json!({"query": "light"}));
-    assert_eq!(text(&found), format!("[fact {key}] login page, light mode"));
+    assert_eq!(undated(text(&found)), format!("DATE [fact {key}] login page, light mode"));
     let folder = mcp.call("file_get", json!({"path": shots.to_str().unwrap()}));
     let refs = folder["structuredContent"]["refs"].as_array().unwrap();
     assert_eq!((refs.len(), &refs[0]["key"], &refs[0]["status"]), (1, &json!(key), &json!("ok")));
@@ -915,7 +926,9 @@ fn file_refs_keep_versions() {
         assert!(text(&rejected).starts_with(expect), "{case}: {rejected}");
     }
     let page = mcp.call("fact_list", json!({"prefix": "file/"}));
-    assert_eq!(page["structuredContent"]["facts"].as_array().unwrap().len(), 2, "nothing else");
+    let lines: Vec<_> = text(&page).lines().collect();
+    assert_eq!(lines.len(), 2, "nothing else");
+    assert!(lines.iter().all(|line| line.contains(" file/")));
     assert_eq!(mcp.close().0.code(), Some(0));
 }
 
@@ -1263,11 +1276,13 @@ fn memory_search_ranks_by_default() {
     };
     let order = json!({"type": "string", "enum": orders, "default": "relevance"});
     assert_eq!(tool["inputSchema"]["properties"]["order"], order, "{tool}");
+    assert!(tool["inputSchema"]["properties"]["max_bytes"].get("default").is_none());
     let described = "Find past turns and facts by words, across every session and agent. By \
         default it ranks by relevance: a hit holds any query word, and rarer words count more. \
         Pass a whole question if you like. order=newest needs every word and returns newest \
         first, with before for paging. Use it when you don't know the fact key or the session. \
-        In a ranked page, current facts come first. kind=fact returns only facts.";
+        In a ranked page, current facts come first. kind=fact returns only facts. \
+        Long hits are cut. Set max_bytes for whole hits up to that budget.";
     let described = match cfg!(feature = "semantic") {
         true => format!(
             "{described} order=hybrid also finds notes by meaning, such as a question about \
@@ -1282,12 +1297,9 @@ fn memory_search_ranks_by_default() {
     let question = "When did Melanie paint a sunrise?";
     let ranked = a.call("memory_search", json!({"query": question}));
     assert_eq!(contents_of_hits(&ranked), [sunrise, tea, shopping], "{ranked}");
-    assert_eq!(ranked["structuredContent"]["next"], Value::Null);
+    assert_eq!(before(&ranked), None);
     let top = a.call("memory_search", json!({"query": question, "order": "relevance", "limit": 1}));
-    assert_eq!(
-        (contents_of_hits(&top), &top["structuredContent"]["next"]),
-        (vec![sunrise], &Value::Null)
-    );
+    assert_eq!((contents_of_hits(&top), before(&top)), (vec![sunrise], None));
     let none = a.call("memory_search", json!({"query": question, "order": "newest"}));
     assert_eq!(text(&none), "no matches");
     for order in [json!("oldest"), json!(1)] {
@@ -1299,7 +1311,7 @@ fn memory_search_ranks_by_default() {
     }
     let page = a.call("memory_search", json!({"query": "melanie", "order": "newest", "limit": 2}));
     assert_eq!(contents_of_hits(&page), [tea, shopping], "{page}");
-    let next = page["structuredContent"]["next"].as_u64().unwrap_or_else(|| panic!("{page}"));
+    let next = before(&page).unwrap_or_else(|| panic!("{page}"));
     let rest =
         a.call("memory_search", json!({"query": "melanie", "order": "newest", "before": next}));
     assert_eq!(contents_of_hits(&rest), [sunrise], "{rest}");
@@ -1328,7 +1340,67 @@ fn memory_search_ranks_by_default() {
     assert!(page["next"].is_u64(), "{out}");
     let (out, err) = shell(&["--query", "melanie", "--order", "oldest"], 2);
     assert!(out.is_empty() && err.contains("--order must be relevance, newest or hybrid"), "{err}");
+    let long = format!("sunrise {}", "空".repeat(23000));
+    appended(&a.call("memory_append", json!({"content": long})), "long note");
+    let (out, _) = shell(&["--query", "sunrise", "--order", "newest"], 0);
+    assert_eq!(printed(&out), [long]);
+    assert!(serde_json::from_str::<Value>(&out).unwrap()["next"].is_u64());
     assert_eq!(a.close().0.code(), Some(0), "{}", a.process.stderr());
+}
+
+#[test]
+fn memory_search_shares_space_and_keeps_matching_words() {
+    let dir = Dir::new();
+    let (_running, _, mut a, _) = two_writers(&dir);
+    let fact = json!({"key": "deploy", "content": "café runner ready"});
+    committed(&a.call("fact_set", fact), "short fact");
+    let note = format!("runner runner {} CAFÉ Runner {}", "界".repeat(23001), "猫".repeat(3000));
+    appended(&a.call("memory_append", json!({"content": note})), "long note");
+    let mut args = json!({"query": "café runner", "order": "newest"});
+    let page = a.call("memory_search", args.clone());
+    let shown = text(&page);
+    assert!(shown.len() <= 10_000, "{} bytes", shown.len());
+    assert!(shown.contains("CAFÉ Runner") && !shown.contains("runner runner"));
+    assert!(shown.contains(" (cut)\n") && shown.contains("[fact deploy] café runner ready"));
+    let hint = shown.lines().last().unwrap();
+    assert!(hint.contains("max_bytes") && hint.contains("fact_get"));
+    assert_eq!(shown.matches("max_bytes").count(), 1);
+    args["max_bytes"] = json!(1 << 20);
+    let full = a.call("memory_search", args);
+    assert_eq!(contents_of_hits(&full), [note.as_str(), "café runner ready"]);
+
+    // Even 10 long keys must leave room for all 10 excerpts.
+    for i in 0..10 {
+        let key = format!("file/{i}/{}/main.rs", "界".repeat(330));
+        let terms = if i < 9 { "stale policy" } else { "" };
+        let fact = json!({"key": key, "content": format!("needle {terms} {}", "x".repeat(1000))});
+        committed(&a.call("fact_set", fact), "long key");
+    }
+    let page = a.call("memory_search", json!({"query": "needle"}));
+    assert!(text(&page).len() <= 10_000);
+    assert_eq!(text(&page).matches("needle").count(), 10);
+
+    let session = format!("build/{}end", "界".repeat(75));
+    let note = format!(
+        "Summary: why we do nightly builds {} reject a stale write, because {} retry policy: 3 tries",
+        "x".repeat(7000), "y".repeat(2000)
+    );
+    appended(&a.call("memory_append", json!({"session": session, "content": note})), "summary");
+    for (query, phrase) in [
+        ("why do we reject stale writes", "reject a stale write"),
+        ("policies", "retry policy: 3 tries"),
+    ] {
+        let page = a.call("memory_search", json!({"query": query}));
+        let shown = text(&page);
+        assert_eq!(shown.matches(" (cut)").count(), 10, "{query}");
+        assert!(shown.contains(phrase), "{query}: missing {phrase}");
+        assert!(shown.contains("[a/build/") && shown.contains("end #1 assistant]"), "{query}");
+        assert!(shown.len() <= 10_000, "{query}");
+    }
+    assert_eq!(text(&page).matches("[fact file/").count(), 10);
+    assert_eq!(text(&page).matches("/main.rs]").count(), 10);
+    let hint = text(&page).lines().last().unwrap();
+    assert!(hint.contains("max_bytes") && !hint.contains("fact_get"));
 }
 
 /// `memory_search` takes `kind`: `fact` or `turn`. A ranked page puts current facts first.
@@ -1354,21 +1426,25 @@ fn memory_search_takes_kind() {
     }
     let search = |a: &mut Mcp, args: Value| {
         let result = a.call("memory_search", args);
-        let hits = result["structuredContent"]["hits"].as_array().cloned().unwrap_or_default();
-        let found: Vec<String> =
-            hits.iter().map(|hit| format!("{} {}", hit["kind"], hit["content"])).collect();
-        (result, found)
+        undated(text(&result))
     };
-    let (_, all) = search(&mut a, json!({"query": "retry limit"}));
-    let (fact, old, new) =
-        (r#""fact" "the limit is 5""#, format!(r#""turn" "{old}""#), format!(r#""turn" "{new}""#));
-    assert_eq!(all, [fact.to_owned(), new.clone(), old.clone()]);
-    let (_, facts) = search(&mut a, json!({"query": "retry limit", "kind": "fact"}));
-    assert_eq!(facts, [fact]);
-    let (_, turns) = search(&mut a, json!({"query": "limit", "order": "newest", "kind": "turn"}));
-    assert_eq!(turns, [new, old]);
+    let all = search(&mut a, json!({"query": "retry limit"}));
+    let fact = "DATE [fact payments/policy] the limit is 5";
+    let lines: Vec<_> = all.lines().collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0], fact);
+    assert!(
+        lines[1].starts_with("DATE [a/") && lines[1].ends_with(&format!(" #2 assistant] {new}"))
+    );
+    assert!(
+        lines[2].starts_with("DATE [a/") && lines[2].ends_with(&format!(" #1 assistant] {old}"))
+    );
+    let facts = search(&mut a, json!({"query": "retry limit", "kind": "fact"}));
+    assert_eq!(facts, fact);
+    let turns = search(&mut a, json!({"query": "limit", "order": "newest", "kind": "turn"}));
+    assert_eq!(turns, lines[1..].join("\n"));
     for kind in [json!("facts"), json!(1)] {
-        let (bad, _) = search(&mut a, json!({"query": "limit", "kind": kind}));
+        let bad = a.call("memory_search", json!({"query": "limit", "kind": kind}));
         assert_eq!((&bad["isError"], text(&bad)), (&json!(true), "kind must be fact or turn"));
     }
     assert_eq!(a.close().0.code(), Some(0), "{}", a.process.stderr());
@@ -1941,7 +2017,7 @@ fn hosted_session_runs_the_same_tools() {
     // Hosted search ranks too: each turn holds 1 of the words, so the tie goes newest first.
     let found = hosted_call(&mut hosted, "memory_search", json!({"query": "session atticdb"}));
     assert_eq!(contents_of_hits(&found), ["in atticdb", "no session"], "{found}");
-    assert_eq!(found["structuredContent"]["next"], Value::Null, "{found}");
+    assert_eq!(before(&found), None, "{found}");
 }
 
 /// Each hosted session guards its fact writes, as each stdio adapter does.
