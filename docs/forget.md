@@ -26,7 +26,7 @@ Add `--up-to-lsn <n>` to hide only records at or below LSN `n`. Each forget prin
 ```text
 forgot session copilot/myrepo up to lsn 40 (txn 9, lsn 40)
 Content is hidden from normal AtticDB reads. It stays on disk until you run atticdb purge.
-Names, keys, LSNs, counts and sizes stay visible. See "What a forget leaves visible" in docs/forget.md.
+Names, keys, LSNs, counts and sizes stay visible. See https://github.com/Clawdlinux/atticdb/blob/main/docs/forget.md#what-a-forget-leaves-visible
 ```
 
 `atticdb forget` doesn't ask "are you sure?". Typing the command is the only friction.
@@ -106,7 +106,7 @@ Until then, `atticdb doctor` says the purge was interrupted, and each server sta
 purge: 3 forgotten records in 1 of 2 segments. Needs 16 MiB free.
 purged 3 records in 1 segment. Checkpoint rebuilt.
 Forgotten content is gone from the store's files. Names, keys, LSNs, times and sizes stay.
-Old disk blocks, snapshots and backups may still hold copies. See "What purge erases" in docs/forget.md.
+Old disk blocks, snapshots and backups may still hold copies. See https://github.com/Clawdlinux/atticdb/blob/main/docs/forget.md#what-purge-erases-and-what-it-leaves
 ```
 
 After a purge, placeholders carry `"purged": true`, and studio's pill reads "Erased". `atticdb dump` marks those records `purged`.

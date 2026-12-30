@@ -10,7 +10,7 @@
 [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/clawdlinux/atticdb)
 
 AtticDB is memory for coding agents. Claude Code, Codex, Copilot and others read and write the same store on your machine.
-When 1 agent learns a rule, the next one starts with it.
+When 1 agent learns a rule, the next one can use it.
 
 Status: early. Fine for your laptop. Not for production yet.
 
@@ -55,12 +55,12 @@ atticdb studio   # a local web page to browse it all
 ## How it works
 
 - **Facts** are rules and decisions under a name, such as `repo/myrepo/tests`. Old values stay in the history.
-- **Notes** are short records an agent saves after a task. Full conversations aren't saved.
-- **At chat start**, Claude Code, Codex, Copilot CLI, VS Code and Gemini CLI get your rules, the repo's facts and the 5 newest notes. Cursor, Windsurf, Antigravity and Claude Desktop look things up through MCP tools.
-- **When 2 agents change 1 fact**, the stale write is refused. The agent gets the current value and merges.
+- **Notes** are short records an agent saves after a task. Claude Code's compaction summaries are saved too, unless you say no in setup. Full conversations aren't.
+- **At chat start**, Claude Code, Codex, Copilot CLI, VS Code and Gemini CLI get your rules, the repo's facts and the 5 newest notes, up to 6,000 characters. Codex needs you to approve the hook once, and has no hook on Windows yet. Cursor, Windsurf, Antigravity and Claude Desktop look things up through MCP tools.
+- **When 2 agents change 1 fact**, the stale write is refused. The agent gets the current value and merges. The shell's `fact set` always overwrites.
 - **A write is confirmed only after it is synced to disk.**
 
-You don't run a server. The first call starts it. Agents on other machines can share a [server you host](docs/hosting.md).
+You don't start a server. The first call starts one in the background. Agents on other machines can share a [server you host](docs/hosting.md).
 
 ## Test results
 
@@ -73,13 +73,15 @@ You don't run a server. The first call starts it. Agents on other machines can s
 | Mem0 OSS 2.2.1 | 63% |
 | MCP reference memory server 2.0.0 | 59% |
 | MEMORY.md, edited 1 line at a time | 8% |
-| SQLite with a version check | 0% |
+| SQLite compare-and-set | 0% |
 | AtticDB | 0% |
 
-The version check is what matters, and AtticDB does it for the agent. It costs retries: AtticDB refused a median of 304 stale writes to save 200.
+Lost includes writes another agent read first. The MCP server lost none silently. The scripts pause 10 to 30 ms, so real agents would likely collide less.
 
-It isn't best at everything. SQLite searches faster, and Codex often drops the reason when it uses a saved decision.
-[All results](docs/comparison.md), including the ones we lose, have the method and raw data.
+Checking for a stale write is what matters, and AtticDB does it for the agent. It costs retries: AtticDB refused a median of 304 stale writes to save 200.
+
+SQLite in process searches faster. In a 7-run test, Codex often left out the reason behind a saved decision.
+[More results](docs/comparison.md) have the method and raw data.
 
 ## Docs
 
@@ -93,7 +95,7 @@ It isn't best at everything. SQLite searches faster, and Codex often drops the r
 
 ## Help and contributing
 
-Something broke or missing? [Open an issue](https://github.com/Clawdlinux/atticdb/issues/new/choose) or ask on [Discord](https://discord.gg/nhDEvApTxq).
+Something broke or missing? [Open an issue](https://github.com/Clawdlinux/atticdb/issues/new/choose) or ask on [Discord](https://discord.gg/nhDEvApTxq). Report vulnerabilities as [SECURITY.md](SECURITY.md) says.
 To contribute, pick a [good first issue](https://github.com/Clawdlinux/atticdb/labels/good%20first%20issue) and read [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License

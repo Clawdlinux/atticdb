@@ -542,7 +542,7 @@ It erases the content of forgotten records from the store's files (design 0011).
 purge: 41 forgotten records in 3 of 12 segments. Needs 16 MiB free.
 purged 41 records in 3 segments. Checkpoint rebuilt.
 Forgotten content is gone from the store's files. Names, keys, LSNs, times and sizes stay.
-Old disk blocks, snapshots and backups may still hold copies. See "What purge erases" in docs/forget.md.
+Old disk blocks, snapshots and backups may still hold copies. See https://github.com/Clawdlinux/atticdb/blob/main/docs/forget.md#what-purge-erases-and-what-it-leaves
 ```
 
 With nothing to erase it prints `purge: no forgotten records wait.` and `Nothing to erase.` A rerun after an interruption adds ` It finishes an interrupted purge.` to the plan line.
@@ -855,7 +855,7 @@ atticdb forget lsns $S --lsns 12,15
 ```
 forgot session planner/run-1 up to lsn 40 (txn 9, lsn 40)
 Content is hidden from normal AtticDB reads. It stays on disk until you run atticdb purge.
-Names, keys, LSNs, counts and sizes stay visible. See "What a forget leaves visible" in docs/forget.md.
+Names, keys, LSNs, counts and sizes stay visible. See https://github.com/Clawdlinux/atticdb/blob/main/docs/forget.md#what-a-forget-leaves-visible
 ```
 
 A retry that found the forget already done adds ` (already done)` to line 1. See [What a forget leaves visible](../../docs/forget.md#what-a-forget-leaves-visible).
@@ -1359,7 +1359,10 @@ So on Linux it always prints a hint to open the link by hand. `--no-open` skips 
 The Graph screen draws the newest 300 facts and their links. Pick a folder to narrow it, or a fact to see its value.
 It draws `meta.relates_to`, whole-key mentions and issues shared by 2 facts in the same folder.
 It scans the first 20,000 characters and 50 distinct issue numbers per fact.
-The Links card and each Details direction show up to 200 links.
+The Links card and each Details direction show up to 200 links. Keyboard users get the same links there as text.
+
+![Studio Graph with seeded facts and links](../../docs/studio-graph.png)
+
 Graph is read-only, even with `--allow-forget`.
 
 The page reads the secret from the link's fragment, which a browser never sends to a server.
@@ -1408,7 +1411,7 @@ A lost answer is `unknown`. The page keeps `unknown` and `not_sent` items select
 An `unknown` item keeps its key while its pin is the same. A new pin gets a new key, so the retry hides what the page shows now.
 Each forget logs 1 stderr line with counts only, never a name.
 Content is hidden from normal AtticDB reads. It stays on disk until you run atticdb purge.
-See [What a forget leaves visible](https://github.com/Clawdlinux/atticdb#what-a-forget-leaves-visible).
+See [What a forget leaves visible](https://github.com/Clawdlinux/atticdb/blob/main/docs/forget.md#what-a-forget-leaves-visible).
 
 `POST /api/fact` takes `{"idem_key": "<32 hex>", "key": "<key>", "content": "<text>", "if_lsn": 812}`.
 `if_lsn` is required. It is the LSN of the value the page read, or 0 for a key with no value.

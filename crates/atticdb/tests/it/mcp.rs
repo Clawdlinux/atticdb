@@ -541,8 +541,8 @@ fn tool_calls_over_stdio() {
     let (gone, hi_text) = (std::fs::canonicalize(&dir.0).unwrap().join("gone.png"), hi.to_string());
     let hides =
         "Content is hidden from normal AtticDB reads. It stays on disk until you run atticdb purge.";
-    let visible = "Names, keys, LSNs, counts and sizes stay visible. See \"What a forget leaves \
-                   visible\" in docs/forget.md.";
+    let visible = "Names, keys, LSNs, counts and sizes stay visible. See \
+        https://github.com/Clawdlinux/atticdb/blob/main/docs/forget.md#what-a-forget-leaves-visible";
     let mut previous = 0;
     // (verb and its flags, how line 1 names the selector, up_to_lsn)
     for (verb, named, up_to) in [

@@ -53,7 +53,7 @@ const FORGET_HIDES: &str =
     "Content is hidden from normal AtticDB reads. It stays on disk until you run atticdb purge.";
 /// What `atticdb forget` prints last.
 const FORGET_LEAVES: &str = "Names, keys, LSNs, counts and sizes stay visible. See \
-    \"What a forget leaves visible\" in docs/forget.md.";
+    https://github.com/Clawdlinux/atticdb/blob/main/docs/forget.md#what-a-forget-leaves-visible";
 
 /// A store connection as 1 agent, with a default session.
 pub(crate) struct Client {

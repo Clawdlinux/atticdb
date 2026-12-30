@@ -11,7 +11,7 @@ AtticDB runs locally and keeps explicit fact revisions. Its ranked search uses w
 
 These are documented differences, not measured rankings. We have not benchmarked Walrus Memory or MemPalace. Mem0 OSS is in the current truth, retry, delete and lost-update tests below, not a general recall ranking.
 
-MemPalace mines past chats and finds what was said. AtticDB keeps what was decided: agents save rules and decisions as keyed facts with history, and the next agent gets them at chat start, in any connected app.
+MemPalace mines past chats and finds what was said. AtticDB keeps what was decided: agents save rules and decisions as keyed facts with history, and the next agent gets them at chat start in apps with a hook.
 
 ## Why not a file in git?
 

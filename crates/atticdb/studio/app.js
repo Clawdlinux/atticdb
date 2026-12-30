@@ -300,7 +300,7 @@ function card(title, aside, cls) {
 // A placeholder `atticdb purge` erased from disk says so. Studio can't purge: it talks to a running server.
 const forgottenPill = (r) => h('span', { class: 'pill forgotten' }, r && r.purged === true ? 'Erased' : 'Forgotten');
 const HIDDEN = 'Content is hidden from normal AtticDB reads. It stays on disk until you run atticdb purge.';
-const VISIBLE_URL = 'https://github.com/Clawdlinux/atticdb#what-a-forget-leaves-visible';
+const VISIBLE_URL = 'https://github.com/Clawdlinux/atticdb/blob/main/docs/forget.md#what-a-forget-leaves-visible';
 const canForget = (info) => Boolean(info && info.forget === true);
 const outcomeOf = (r) => (r && typeof r.outcome === 'string' ? r.outcome : 'unknown');
 // An item that may or may not have been forgotten, or never reached the store, stays selected for a retry.
