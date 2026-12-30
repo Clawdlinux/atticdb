@@ -14,11 +14,7 @@ use std::sync::Arc;
 
 fn contents(result: &Value) -> Vec<&str> {
     assert!(result.get("structuredContent").is_none());
-    text(result)
-        .lines()
-        .filter(|line| !line.starts_with("meta: "))
-        .map(|line| line.split_once(": ").unwrap().1)
-        .collect()
+    text(result).lines().map(|line| line.split_once(": ").unwrap().1).collect()
 }
 
 /// Checks a committed `memory_append` result. Returns its `seq`.
@@ -298,7 +294,7 @@ fn tool_calls_over_stdio() {
     assert_eq!(
         undated(text(&window)),
         format!(
-            "DATE #{first} assistant: one\nmeta: {{\"k\":1}}\nDATE #{} assistant: three",
+            "DATE #{first} assistant meta={{\"k\":1}}: one\nDATE #{} assistant: three",
             first + 1
         )
     );
@@ -428,7 +424,8 @@ fn tool_calls_over_stdio() {
     assert_eq!(contents(&turn), ["push with [secret:github-token]"]);
     let meta = json!({"nested": {"key": "[secret:aws-key-id]"},
         "list": ["kept", "[secret:slack-token]"], "n": 1});
-    let shown = text(&turn).split_once("\nmeta: ").unwrap().1;
+    let heading = text(&turn).split_once(": ").unwrap().0;
+    let shown = heading.split_once(" meta=").unwrap().1;
     assert_eq!(serde_json::from_str::<Value>(shown).unwrap(), meta, "meta strings hidden");
     let stored = turn.to_string();
     assert!(![&github, &aws, &slack].iter().any(|token| stored.contains(*token)), "{stored}");
@@ -1280,9 +1277,11 @@ fn memory_search_ranks_by_default() {
     let order = json!({"type": "string", "enum": orders, "default": "relevance"});
     assert_eq!(tool["inputSchema"]["properties"]["order"], order, "{tool}");
     assert!(tool["inputSchema"]["properties"]["max_bytes"].get("default").is_none());
-    let described = "Search turns and facts across sessions and agents. Relevance matches any \
-        query word and favors rare words. In a ranked page, current facts come first. \
-        kind=fact returns only facts. order=newest needs every word and pages with before. \
+    let described = "Find past turns and facts by words, across every session and agent. By \
+        default it ranks by relevance: a hit holds any query word, and rarer words count more. \
+        Pass a whole question if you like. order=newest needs every word and returns newest \
+        first, with before for paging. Use it when you don't know the fact key or the session. \
+        In a ranked page, current facts come first. kind=fact returns only facts. \
         Long hits are cut. Set max_bytes for whole hits up to that budget.";
     let described = match cfg!(feature = "semantic") {
         true => format!(
@@ -1372,13 +1371,36 @@ fn memory_search_shares_space_and_keeps_matching_words() {
 
     // Even 10 long keys must leave room for all 10 excerpts.
     for i in 0..10 {
-        let key = format!("key/{i}/{}", "界".repeat(330));
-        let fact = json!({"key": key, "content": format!("needle {}", "x".repeat(1000))});
+        let key = format!("file/{i}/{}/main.rs", "界".repeat(330));
+        let terms = if i < 9 { "stale policy" } else { "" };
+        let fact = json!({"key": key, "content": format!("needle {terms} {}", "x".repeat(1000))});
         committed(&a.call("fact_set", fact), "long key");
     }
     let page = a.call("memory_search", json!({"query": "needle"}));
     assert!(text(&page).len() <= 10_000);
     assert_eq!(text(&page).matches("needle").count(), 10);
+
+    let session = format!("build/{}end", "界".repeat(75));
+    let note = format!(
+        "Summary: why we do nightly builds {} reject a stale write, because {} retry policy: 3 tries",
+        "x".repeat(7000), "y".repeat(2000)
+    );
+    appended(&a.call("memory_append", json!({"session": session, "content": note})), "summary");
+    for (query, phrase) in [
+        ("why do we reject stale writes", "reject a stale write"),
+        ("policies", "retry policy: 3 tries"),
+    ] {
+        let page = a.call("memory_search", json!({"query": query}));
+        let shown = text(&page);
+        assert_eq!(shown.matches(" (cut)").count(), 10, "{query}");
+        assert!(shown.contains(phrase), "{query}: missing {phrase}");
+        assert!(shown.contains("[a/build/") && shown.contains("end #1 assistant]"), "{query}");
+        assert!(shown.len() <= 10_000, "{query}");
+    }
+    assert_eq!(text(&page).matches("[fact file/").count(), 10);
+    assert_eq!(text(&page).matches("/main.rs]").count(), 10);
+    let hint = text(&page).lines().last().unwrap();
+    assert!(hint.contains("max_bytes") && !hint.contains("fact_get"));
 }
 
 /// `memory_search` takes `kind`: `fact` or `turn`. A ranked page puts current facts first.

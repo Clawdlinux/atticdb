@@ -1457,15 +1457,15 @@ fn boundary(text: &str, mut bytes: usize) -> usize {
     bytes
 }
 
+fn next_boundary(text: &str, mut bytes: usize) -> usize {
+    while !text.is_char_boundary(bytes) {
+        bytes += 1;
+    }
+    bytes
+}
+
 /// Pick the window with the most distinct query words. Keep offsets in the original UTF-8.
-fn excerpt<'a>(content: &'a str, query: &str, size: usize) -> &'a str {
-    let mut words: Vec<_> = query
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|s| !s.is_empty())
-        .map(str::to_lowercase)
-        .collect();
-    words.sort_unstable();
-    words.dedup();
+fn excerpt<'a>(content: &'a str, words: &[(String, Option<String>)], size: usize) -> &'a str {
     let mut last = vec![None; words.len()];
     let (mut best, mut start) = (0, 0);
     let mut lower = String::new();
@@ -1475,10 +1475,12 @@ fn excerpt<'a>(content: &'a str, query: &str, size: usize) -> &'a str {
         // Lowercasing can change the byte length, as with İ.
         offsets.resize(lower.len(), at);
         let mut matched = false;
-        for (i, word) in words.iter().enumerate() {
-            if lower.ends_with(word) {
-                last[i] = Some(offsets[lower.len() - word.len()]);
-                matched = true;
+        for (i, (word, stem)) in words.iter().enumerate() {
+            for form in std::iter::once(word).chain(stem) {
+                if lower.ends_with(form) {
+                    last[i] = Some(offsets[lower.len() - form.len()]);
+                    matched = true;
+                }
             }
         }
         if !matched {
@@ -1497,19 +1499,17 @@ fn excerpt<'a>(content: &'a str, query: &str, size: usize) -> &'a str {
             }
         }
     }
-    let end = boundary(content, start + size);
-    while !content.is_char_boundary(start) {
-        start += 1;
-    }
-    &content[start..end]
+    &content[next_boundary(content, start)..boundary(content, start + size)]
 }
 
 fn hits(reply: &Value, preview: Option<&str>) -> Value {
     let hits = reply["hits"].as_array().map(Vec::as_slice).unwrap_or_default();
     let count = hits.len().clamp(1, 50);
     let (share, label_bytes) = (8_000 / count, 1_600 / count.min(10));
+    let terms = preview.map(atticdb_core::ranked_terms);
     let mut text = Vec::new();
     let mut cut = false;
+    let mut cut_key = false;
     for hit in hits {
         let field = |name: &str| hit[name].as_str().unwrap_or_default();
         let mut label = match hit["kind"].as_str() {
@@ -1520,14 +1520,17 @@ fn hits(reply: &Value, preview: Option<&str>) -> Value {
         };
         // Leave room for dates, cut markers and both hints even with 10 long keys.
         if preview.is_some() && label.len() > label_bytes {
-            label.truncate(boundary(&label, label_bytes - 3));
-            label.push_str("...");
+            let half = (label_bytes - 3) / 2;
+            let left = boundary(&label, half);
+            let right = next_boundary(&label, label.len() - half);
+            label.replace_range(left..right, "...");
+            cut_key |= hit["kind"] == "fact";
             cut = true;
         }
         let content = field("content");
         let mut line = format!("{}[{label}] ", saved(hit));
-        if let Some(query) = preview.filter(|_| content.len() > share) {
-            line.push_str(excerpt(content, query, share));
+        if let Some(words) = terms.as_ref().filter(|_| content.len() > share) {
+            line.push_str(excerpt(content, words, share));
             line.push_str(" (cut)");
             cut = true;
         } else {
@@ -1541,7 +1544,9 @@ fn hits(reply: &Value, preview: Option<&str>) -> Value {
     if let Some(next) = reply["next"].as_u64() {
         text.push(format!("more: call again with before={next}"));
     }
-    if cut {
+    if cut_key {
+        text.push("Full keys and text: call again with max_bytes.".into());
+    } else if cut {
         text.push("Full text: call again with max_bytes, or use fact_get for a fact.".into());
     }
     answer(text.join("\n"), json!({"hits": hits, "next": reply["next"]}))
@@ -1575,11 +1580,11 @@ fn turns(reply: &Value) -> Value {
             }
             let content = turn["content"].as_str().unwrap_or_default();
             let role = turn["role"].as_str().unwrap_or_default();
-            let mut line = format!("{}#{} {role}: {content}", saved(turn), turn["seq"]);
-            if !turn["meta"].is_null() {
-                line.push_str(&format!("\nmeta: {}", turn["meta"]));
-            }
-            line
+            let meta = match &turn["meta"] {
+                Value::Null => String::new(),
+                meta => format!(" meta={meta}"),
+            };
+            format!("{}#{} {role}{meta}: {content}", saved(turn), turn["seq"])
         })
         .collect();
     if reply["truncated"] == true {

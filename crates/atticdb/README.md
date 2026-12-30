@@ -59,11 +59,13 @@ A store reserves 2 segment files, the one in use and a spare, plus 2 MiB of inde
 ### Search
 
 By default, MCP `memory_search` fetches up to 1 MiB and shares 8,000 content bytes equally across the hits.
-Long hits show the window with the most distinct query words, ignoring case.
+Long hits show the window with the most distinct ranked query words, ignoring case.
+Each word and its singular count as 1 match.
 With no match in the text, you get the start.
-`(cut)` marks an excerpt. Long labels can end in `...`.
+`(cut)` marks an excerpt. Long labels keep both ends, with `...` in the middle.
 With `limit` up to 10, the default text fits in 10,000 bytes, including labels.
-Set `max_bytes` for whole hits within that budget, or call `fact_get` for a fact.
+Set `max_bytes` for whole hits and complete keys within that budget.
+If you have the full key, you can also call `fact_get`.
 `atticdb search` still prints whole hits as JSON, with a default budget of 64 KiB.
 
 `memory_search` and `atticdb search` rank hits by relevance by default (D113). The query splits on every char that isn't a letter or digit. Words under 3 chars and English stopwords are dropped, unless none would be left. A token of 3 or more chars with a digit, such as `FIN-88` or `v0.3.1`, is also kept whole. A hit holds at least 1 kept word, or its singular, as a substring. Its score is the sum of each held word's IDF, so rarer words count more. Every kept word is scored, however many records hold it. Ties go to the newer record. A ranked call returns at most `limit` hits and `next: null`. `before` still keeps only LSNs below it. The HTTP API ranks only with `order=relevance`.
@@ -678,7 +680,7 @@ The retries above reuse 1 call's key. A tool call that timed out gets a new key 
 Its `fact_set` writes a key only if it's unchanged since this `atticdb mcp` process last read or wrote it. VS Code and Claude Desktop share 1 process across chats. A key it never read must be absent. Otherwise nothing is written, and the model gets the current value to merge. Under the value, a line says who set it and when: `by <agent> at <UTC time>`. The process remembers at most 10,000 keys, and drops the least recently used first. A dropped key counts as never read, so its next write conflicts once and the retry commits (D120). `atticdb fact set` always overwrites.
 `memory_search`, `memory_recent` and `fact_list` return text only on stdio and hosted `/mcp` (D135).
 Each item shows its UTC save date as `YYYY-MM-DD` when available.
-`memory_recent` also shows non-null `meta` as JSON.
+`memory_recent` shows non-null `meta` in the heading, as in `2026-12-30 #1 assistant meta={"k":1}: one`.
 For another page, copy `before` from newest search or `after` from the fact list.
 See [Search](#search) for the default excerpt size.
 
