@@ -58,15 +58,36 @@ pub(crate) fn root(dir: &Path) -> PathBuf {
     root.map_or_else(|| dir.clone(), Path::to_owned)
 }
 
+/// Unlike memory keys, history must not cross clones with the same folder name.
+pub(crate) fn project(dir: &Path) -> Option<PathBuf> {
+    if !dir.is_absolute() || !dir.is_dir() {
+        return None;
+    }
+    if dir.join("HEAD").is_file() && dir.join("objects").is_dir() {
+        return dir.canonicalize().ok();
+    }
+    let root = root(dir);
+    let git = root.join(".git");
+    if git.is_dir() {
+        git.canonicalize().ok()
+    } else {
+        common_dir(&git).or_else(|| root.canonicalize().ok())
+    }
+}
+
+fn common_dir(git: &Path) -> Option<PathBuf> {
+    let git_dir = path_in(git, "gitdir: ")?;
+    let common = path_in(&git_dir.join("commondir"), "")?;
+    common.canonicalize().ok().filter(|common| common.is_dir())
+}
+
 /// The main repo's name when `git`, a `.git` entry, is a worktree's file `gitdir: <dir>`
 /// and `<dir>/commondir` names the common git dir. A common dir whose name starts with `.`,
 /// such as `.git` or a bare `.bare`, gives its parent's name. Any other gives its own name,
 /// without a `.git` suffix. `None` for a `.git` directory, a file without `commondir` such
 /// as a submodule's, a common dir that is not a directory, or anything unreadable.
 fn main_repo(git: &Path) -> Option<String> {
-    let git_dir = path_in(git, "gitdir: ")?;
-    let common = path_in(&git_dir.join("commondir"), "")?;
-    let common = std::fs::canonicalize(common).ok().filter(|common| common.is_dir())?;
+    let common = common_dir(git)?;
     let name = common.file_name()?.to_str()?;
     if name.starts_with('.') {
         return common.parent()?.file_name()?.to_str().map(str::to_owned);

@@ -13,6 +13,7 @@ pub mod doctor;
 pub mod export;
 #[cfg(feature = "fault-inject")]
 pub mod fault;
+mod handoff;
 pub mod home;
 pub mod hook;
 pub mod hosted;

@@ -1006,6 +1006,34 @@ pub fn private_file(dir: &Dir, name: &str, content: &str) -> String {
 /// The exit code, stdout and stderr of a finished `atticdb`.
 pub type Output = (Option<i32>, String, String);
 
+pub fn codex_item(kind: &str, mut data: Value) -> Value {
+    if data.is_string() {
+        data = json!({"content":[{"type":"text","text":data}]});
+    }
+    data["type"] = json!(kind);
+    json!({"type":"event_msg","payload":{"type":"item_completed","item":data}})
+}
+
+pub fn claude_row(cwd: &Path, role: &str, content: Value) -> Value {
+    json!({"type":role,"cwd":cwd,"message":{"role":role,"content":content}})
+}
+
+/// Run a receiving app's hook with the same isolated home as setup.
+pub fn handoff(dir: &Dir, source: &str, enabled: bool) -> String {
+    let target = if source == "codex" { "claude-code" } else { "codex" };
+    let mut args = vec!["hook", "session-start", "--harness", target];
+    if enabled {
+        args.push("--handoff");
+    }
+    let db = dir.0.join("db");
+    let env = [("ATTICDB_HOME", db.to_str().unwrap())];
+    let input = json!({"cwd":dir.0.join("app"), "session_id":"starting"});
+    let (code, out, err) = atticdb(&dir.0, &dir.0, &args, &env, input.to_string().as_bytes(), 0);
+    assert_eq!(code, Some(0), "{source}: {err}");
+    let output: Value = serde_json::from_str(&out).unwrap();
+    output["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or_default().to_owned()
+}
+
 /// Runs `atticdb` in `cwd` with `HOME` set to `home` and `env` added, and writes `stdin` after
 /// `delay`, keeping it open until the exit. A stray `ATTICDB_TOKEN` is set, which the home's
 /// users ignore.

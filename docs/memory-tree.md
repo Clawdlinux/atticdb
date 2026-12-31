@@ -64,6 +64,9 @@ Then it adds the newest notes.
 The whole block stops at 6,000 characters, so a large folder can be cut further.
 Keep rules short, and split a large folder by `<area>` so the important keys sort first.
 
+[Automatic handoff](../crates/atticdb/README.md#automatic-handoff) can add a separate history block in Claude Code and Codex.
+It's off by default. It reads local session records without saving them in memory.
+
 ## See the tree
 
 `atticdb tree` prints the tree with a fact count and the newest change date per folder:

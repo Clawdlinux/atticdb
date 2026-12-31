@@ -25,9 +25,10 @@ pub const USAGE: &str = "usage:
   atticdb connect <vscode|copilot> [--force] [--dry-run]
   atticdb connect <antigravity|claude-desktop|cursor|windsurf> [--force] [--dry-run]
   atticdb connect <claude-code|codex|gemini> [--force] [--no-hook] [--notes ask|auto] [--dry-run]
+                  [--handoff] (Claude Code and Codex only)
   atticdb disconnect <vscode|copilot|claude-code|codex|gemini|antigravity|claude-desktop|cursor|
                      windsurf>
-  atticdb hook <session-start|post-compact> [--harness <name>] [--home <dir>]
+  atticdb hook <session-start|post-compact> [--harness <name>] [--home <dir>] [--handoff]
   atticdb studio [--url unix:///path|http://127.0.0.1:<port>] [--data-dir <dir>] [--config <path>]
                 [--tenant <name>] [--token-file <path>] [--no-open] [--allow-forget]
   atticdb append <connect> --content <text> [--role user|assistant|tool]
@@ -293,7 +294,14 @@ fn apps_line(lead: &str) -> String {
 /// apps line. `None` when `command` isn't one.
 pub fn command_usage(command: &str) -> Option<String> {
     let out = command_lines(command, "usage: ")?;
-    Some(if command == "connect" { out + &apps_line("") } else { out })
+    Some(if command == "connect" {
+        out + "  --handoff: off by default. "
+            + crate::connect::HANDOFF_NOTICE
+            + "\n"
+            + &apps_line("")
+    } else {
+        out
+    })
 }
 
 /// Every `--flag` named in `lines`.
