@@ -546,6 +546,11 @@ pub fn verify_codex() -> Result<(), String> {
     codex::verify()
 }
 
+/// Whether Codex's config holds an approval for AtticDB's hook. It only reads.
+pub(crate) fn codex_approved() -> bool {
+    codex::approved()
+}
+
 /// Runs [`refuse_flags`] on `harness`'s current entry, before any file changes. `data` is
 /// the home's data directory. A config that doesn't load is left for `edit` to report.
 fn check_flags(harness: Harness, data: &Path) -> Result<(), String> {

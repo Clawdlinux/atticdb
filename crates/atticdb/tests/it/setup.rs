@@ -822,6 +822,15 @@ fn doctor_checks_an_install_and_writes_nothing() {
     let _holders = Holders(vec![data_dir(&home), synced.join("data")]);
     let (code, out, err) = setup(&home, &dir.0, &path, &[], &["--yes"], "");
     assert_eq!(code, Some(0), "{out}{err}");
+    // Codex's approval of its first SessionStart hook, as Codex 0.180 saves it.
+    let codex_config = home.join(".codex/config.toml");
+    let approval = |at: &str| {
+        let hooks = home.join(".codex/hooks.json");
+        let key = json!(format!("{}:session_start:{at}", hooks.display()));
+        format!("\n[hooks.state.{key}]\ntrusted_hash = \"sha256:0f3e5a\"\n")
+    };
+    let approved = std::fs::read_to_string(&codex_config).unwrap() + &approval("0:0");
+    std::fs::write(&codex_config, approved).unwrap();
     // A read sets up the synced home.
     let env = [("ATTICDB_HOME", synced.to_str().unwrap())];
     let list = ["list", "--prefix", "x"];
@@ -904,6 +913,9 @@ fn doctor_checks_an_install_and_writes_nothing() {
     let not_verified = "\n  hook: ok\n  codex mcp get atticdb: not verified: codex not found\n";
     let off =
         format!("\n  note: {} sets hooks = false in [features], so Codex runs", toml.display());
+    let unapproved =
+        "\n  hook: warning: Codex hasn't approved it, so memory won't load at chat start. \
+                      Open Codex, run /hooks and approve the atticdb hook\n";
     let linked = format!("Copilot CLI:\n  parts: 1 would change, {}\n    ", fix("copilot"));
     let entry = home.join(".copilot/mcp-config.json");
     let linked =
@@ -923,7 +935,7 @@ fn doctor_checks_an_install_and_writes_nothing() {
         entry.display()
     );
     let vscode_only = ["--harness", "vscode"];
-    let rows: [DoctorRow<'_>; 22] = [
+    let rows: [DoctorRow<'_>; 23] = [
         ("not set up", &bare, None, &no_apps, &[], 1, unset(&typed_exe())),
         ("not set up, atticdb on PATH", &bare, None, &found, &[], 1, unset("atticdb")),
         (
@@ -958,6 +970,7 @@ fn doctor_checks_an_install_and_writes_nothing() {
         ("codex bad toml", &home, None, &path, &codex, 1, get_failed.into()),
         ("codex not on PATH", &home, None, &no_codex, &codex, 0, not_verified.into()),
         ("codex hooks off", &home, None, &path, &codex, 0, off),
+        ("codex hook not approved", &home, None, &path, &codex, 0, unapproved.into()),
         ("symlinked binary", &home, None, &path, &copilot, 1, linked),
         ("vscode via copilot's entry", &home, None, &path, &vscode_only, 0, vscode_ok.clone()),
         ("vscode via mcp.json", &home, None, &path, &vscode_only, 0, vscode_ok),
@@ -1017,6 +1030,11 @@ fn doctor_checks_an_install_and_writes_nothing() {
             "codex hooks off" => {
                 let saved = saved[4].as_deref().unwrap();
                 std::fs::write(&toml, [b"[features]\nhooks = false\n\n", saved].concat()).unwrap()
+            }
+            // Codex keys approvals by position, so 1 for another hook doesn't count.
+            "codex hook not approved" => {
+                let text = std::fs::read_to_string(&toml).unwrap();
+                std::fs::write(&toml, text.replace(&approval("0:0"), &approval("1:0"))).unwrap()
             }
             "symlinked binary" => {
                 let mut config = read(&entry);
