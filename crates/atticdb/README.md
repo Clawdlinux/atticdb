@@ -336,6 +336,8 @@ Each check prints 1 line: `ok`, or the problem and what to do. They run in this 
   - **hook:** when the hook is in place, it must print JSON within 5 s.
     Doctor never runs the PostCompact hook, as that would save a note.
     If `hooks = false` in `[features]` turns Codex's hooks off, it warns instead.
+    It also warns when `config.toml` holds no approval for Codex's hook. Codex skips a hook you haven't approved.
+    It can't tell when Codex wants a changed hook approved again.
   - **codex mcp get atticdb:** for Codex, `codex mcp get atticdb --json` must show the entry. It only reads config, and its output is never shown.
     Codex parses all of `config.toml`, so this also catches TOML that isn't valid. Without `codex` on `PATH`, it says it can't check.
 

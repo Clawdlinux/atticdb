@@ -254,7 +254,11 @@ fn app(
         checks.warn("hook", off);
     } else if plan.hook.is_some_and(connect::State::in_place) {
         let hook = cwd.clone().and_then(|cwd| check_hook(harness, &cwd));
-        checks.line("hook", hook);
+        if hook.is_ok() && harness == Harness::Codex && !connect::codex_approved() {
+            checks.warn("hook", UNAPPROVED);
+        } else {
+            checks.line("hook", hook);
+        }
     }
     if harness == Harness::Codex {
         if cfg!(windows) {
@@ -273,6 +277,11 @@ fn app(
 /// What doctor says when Codex's config turns its hooks off.
 const HOOKS_OFF: &str = "Codex's hooks are off, so memory won't load at chat start. Turn them \
                          on in [features] in config.toml: remove hooks = false, or set hooks = true";
+
+/// What doctor says when Codex has no approval for AtticDB's hook. `codex exec` skips such a
+/// hook without a word.
+const UNAPPROVED: &str = "Codex hasn't approved it, so memory won't load at chat start. Open \
+                          Codex, run /hooks and approve the atticdb hook";
 
 /// What doctor says when Gemini CLI's settings turn AtticDB's hook off.
 const GEMINI_HOOKS_OFF: &str = "Gemini CLI's hooks are off, so memory won't load at chat \

@@ -439,6 +439,30 @@ fn hooks_off(path: &Path) -> bool {
     })
 }
 
+/// Whether `config.toml` holds an approval for AtticDB's hook in `hooks.json`. Codex keys each
+/// by the file, the event, and the hook's position. It also stores a hash of the hook, which
+/// AtticDB doesn't check. So an approval of an older hook at that position counts too.
+pub(super) fn approved() -> bool {
+    let (Ok(config), Ok(hooks)) = (config_file(), hooks_file()) else { return false };
+    let load = |path: &Path| read(path).ok().flatten().map(|(bytes, _)| bytes).unwrap_or_default();
+    let root: Value = serde_json::from_slice(&load(&hooks)).unwrap_or_default();
+    let groups = root["hooks"]["SessionStart"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let ours = |group: &Value| our_group(Harness::Codex, Event::SessionStart, group);
+    let Some(at) = groups.iter().position(ours) else { return false };
+    let position = format!(":session_start:{at}:0");
+    let real = |path: &Path| crate::platform::real_path(path).ok();
+    let hook = |key: &str| {
+        key.strip_suffix(&position).is_some_and(|file| real(Path::new(file)) == real(&hooks))
+    };
+    let config = load(&config);
+    let entries = std::str::from_utf8(&config).map_err(|_| String::new()).and_then(scan);
+    entries.unwrap_or_default().iter().any(|entry| match &entry.item {
+        Item::Key(path, _) => matches!(path.as_slice(), [hooks, state, key, hash]
+            if hooks == "hooks" && state == "state" && hash == "trusted_hash" && hook(key)),
+        _ => false,
+    })
+}
+
 /// Puts AtticDB's block for `exe`, `home` and `notes` at the end of the `config.toml` at
 /// `path`, after 1 blank line. An older block's own bytes go first, and every other byte in
 /// it stays where it is. A block that is already right, with nothing else inside it, stays
