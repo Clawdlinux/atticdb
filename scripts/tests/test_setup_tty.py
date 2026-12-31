@@ -28,6 +28,7 @@ HOOK = "Load memory at chat start, and save Claude Code's compaction summaries? 
 HOOK_CODEX = "Load memory at the start of each chat? [Y/n] "
 NOTES = "Save notes without asking? (Claude Code and Codex. Saving a rule always asks.) [Y/n] "
 APPLY = "Apply? [Y/n] "
+HANDOFF = "Turn on handoff? [y/N] "
 
 
 @pytest.fixture
@@ -90,16 +91,19 @@ def setup(home, answers, timeout=60, cwd=None):
 @pytest.mark.parametrize("answer", ["y", "", "YeS"])
 def test_setup_asks_then_connects_and_checks(home, answer):
     # Codex only: Claude Code's MCP entry needs the claude CLI, which CI doesn't have.
-    code, out, missed = setup(home, [(APPS, "codex"), (HOOK_CODEX, ""), (NOTES, ""), (APPLY, answer)])
+    answers = [(APPS, "codex"), (HOOK_CODEX, ""), (NOTES, ""), (HANDOFF, ""), (APPLY, answer)]
+    code, out, missed = setup(home, answers)
     assert missed == [], out
     assert code == 0, out
     # The prompts come in this order, and the plan shows before anything is written.
-    order = [out.index(text) for text in (APPS, HOOK_CODEX, NOTES, "Plan:\n", APPLY, "Applying:\n")]
+    order = [out.index(text) for text in (APPS, HOOK_CODEX, NOTES, HANDOFF, "Plan:\n", APPLY, "Applying:\n")]
     assert order == sorted(order), out
     assert "\n1 connected, 0 with skipped parts.\n" in out, out
     assert "\n  Codex: ok\n" in out, out
     assert "\nNext:\n" in out and "\nTry it: " in out, out
     assert os.path.isfile(os.path.join(home, ".codex", "config.toml"))
+    with open(os.path.join(home, ".codex", "hooks.json")) as hooks:
+        assert "--handoff" not in hooks.read()  # Enter keeps handoff off.
     assert not os.path.exists(os.path.join(home, ".claude.json"))
 
 
@@ -116,7 +120,7 @@ def test_setup_writes_nothing_when_declined(home, answer):
 
 def test_setup_asks_again_after_a_bad_answer(home):
     code, out, missed = setup(home, [(APPS, "aider"), (APPS, "codex"), (HOOK_CODEX, "maybe"),
-                                     ("Answer y or n.", ""), (NOTES, ""), (APPLY, "maybe"), (APPLY, "n")])
+                                     ("Answer y or n.", ""), (NOTES, ""), (HANDOFF, ""), (APPLY, "maybe"), (APPLY, "n")])
     assert missed == [], out
     assert code == 0, out
     assert "Answer with a comma list of copilot, vscode, claude-code, codex" in out, out
@@ -144,7 +148,7 @@ def agents_md(repo):
 
 def test_setup_imports_repo_rules_after_a_yes(home, repo):
     before = agents_md(repo)
-    answers = [(APPS, "codex"), (HOOK_CODEX, ""), (NOTES, ""), (IMPORT, ""), (APPLY, "y")]
+    answers = [(APPS, "codex"), (HOOK_CODEX, ""), (NOTES, ""), (HANDOFF, ""), (IMPORT, ""), (APPLY, "y")]
     code, out, missed = setup(home, answers, cwd=repo)
     assert missed == [], out
     assert code == 0, out
@@ -158,7 +162,7 @@ def test_setup_imports_repo_rules_after_a_yes(home, repo):
 
 def test_setup_imports_nothing_after_a_no(home, repo):
     before = agents_md(repo)
-    answers = [(APPS, "codex"), (HOOK_CODEX, ""), (NOTES, ""), (IMPORT, "n"), (APPLY, "y")]
+    answers = [(APPS, "codex"), (HOOK_CODEX, ""), (NOTES, ""), (HANDOFF, ""), (IMPORT, "n"), (APPLY, "y")]
     code, out, missed = setup(home, answers, cwd=repo)
     assert missed == [], out
     assert code == 0, out
