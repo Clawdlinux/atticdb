@@ -21,9 +21,14 @@ const ENV_ENDS: [&str; 4] = ["_KEY", "_TOKEN", "_SECRET", "_PAT"];
 /// Prefixes, the bytes that may follow, the fewest of them, and the type. The first match
 /// wins, so `sk-ant-` comes before `sk-`.
 type Token = (&'static [&'static str], fn(u8) -> bool, usize, &'static str);
-const TOKENS: [Token; 6] = [
+const TOKENS: [Token; 11] = [
     (&["ghp_", "gho_", "ghu_", "ghs_", "ghr_"], alnum, 36, "github-token"),
     (&["github_pat_"], |b| alnum(b) || b == b'_', 22, "github-token"),
+    (&["glpat-"], word, 16, "gitlab-token"),
+    (&["AIza"], word, 30, "google-key"),
+    (&["ya29."], word, 20, "google-token"),
+    (&["npm_"], alnum, 36, "npm-token"),
+    (&["hf_"], alnum, 34, "hugging-face-token"),
     (&["xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-"], |b| alnum(b) || b == b'-', 10, "slack-token"),
     (&["sk_live_", "rk_live_"], alnum, 16, "stripe-key"),
     (&["sk-ant-"], word, 20, "anthropic-key"),
@@ -145,7 +150,7 @@ fn format_at(
             return Some((end, "url-password", with));
         }
     }
-    if before.is_some_and(word) {
+    if before.is_some_and(word) && !(rest.starts_with(b"gh") && after_ansi(&bytes[..at])) {
         return None;
     }
     let placed =
@@ -157,6 +162,12 @@ fn format_at(
         };
         let body = &rest[prefix.len()..];
         let length = body.iter().take_while(|byte| class(**byte)).count();
+        // These fixed-width tokens share prefixes with ordinary variable names.
+        if matches!(kind, "npm-token" | "hugging-face-token")
+            && (length != min || body.get(length).is_some_and(|&b| word(b)))
+        {
+            continue;
+        }
         let digit = kind != "openai-key" || body[..length].iter().any(u8::is_ascii_digit);
         if length >= min && digit {
             return Some(placed(prefix.len() + length, kind));
@@ -164,6 +175,12 @@ fn format_at(
     }
     if let Some(length) = aws_key_id(rest) {
         return Some(placed(length, "aws-key-id"));
+    }
+    if let Some(length) = jwt(rest) {
+        return Some(placed(length, "jwt"));
+    }
+    if let Some((length, kind, with)) = web_credential(rest, before) {
+        return Some((at + length, kind, with));
     }
     if let Some(end) = private_key(bytes, at, line) {
         return Some((end, "private-key", "[secret:private-key]".into()));
@@ -174,6 +191,78 @@ fn format_at(
     // The word is ASCII, as it matched `bearer `.
     let with = format!("{}[secret:bearer-token]", String::from_utf8_lossy(bearer));
     (length >= 20).then_some((at + BEARER.len() + length, "bearer-token", with))
+}
+
+/// An ANSI control sequence can end in a letter directly before a GitHub token.
+fn after_ansi(prefix: &[u8]) -> bool {
+    let Some((b'@'..=b'~', params)) = prefix.split_last() else { return false };
+    let n = params.iter().rev().take_while(|&&b| (b' '..=b'?').contains(&b)).count();
+    params[..params.len() - n].ends_with(b"\x1b[")
+}
+
+/// A base64url JSON header, payload and signature, separated by dots.
+fn jwt(rest: &[u8]) -> Option<usize> {
+    if !rest.starts_with(b"eyJ") {
+        return None;
+    }
+    let size = |part: &[u8]| part.iter().take_while(|&&b| word(b)).count();
+    let header = size(rest);
+    let body = rest[header..].strip_prefix(b".")?;
+    let payload = size(body);
+    let signature = size(body[payload..].strip_prefix(b".")?);
+    (header >= 8 && payload > 0 && signature > 0).then_some(header + payload + signature + 2)
+}
+
+/// Only match named HTTP headers and URL query parameters, not assignments in ordinary text.
+fn web_credential(rest: &[u8], before: Option<u8>) -> Option<(usize, &'static str, String)> {
+    fn after<'a>(bytes: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+        bytes.get(..name.len())?.eq_ignore_ascii_case(name).then(|| &bytes[name.len()..])
+    }
+    fn trim(bytes: &[u8]) -> &[u8] {
+        let n = bytes.iter().take_while(|b| matches!(b, b' ' | b'\t')).count();
+        &bytes[n..]
+    }
+    let query = matches!(before, Some(b'?' | b'&'));
+    let (value, kind) = match rest.first()?.to_ascii_lowercase() {
+        b'a' if query => (after(rest, b"access_token=")?, "url-token"),
+        b's' if query => (after(rest, b"sig=")?, "url-signature"),
+        b'x' => (trim(after(rest, b"x-api-key:")?), "api-key"),
+        b'a' => {
+            let value = after(trim(after(rest, b"authorization:")?), b"basic")?;
+            if !matches!(value.first(), Some(b' ' | b'\t')) {
+                return None;
+            }
+            (trim(value), "basic-auth")
+        }
+        _ => return None,
+    };
+    let value = match value.first()? {
+        b'\'' | b'"' => &value[1..],
+        _ => value,
+    };
+    let marker = format!("[secret:{kind}]");
+    // A closing bracket may belong to a placeholder, or to the surrounding prose.
+    let skip = if value.starts_with(marker.as_bytes()) { marker.len() } else { 0 };
+    let length = skip
+        + value[skip..]
+            .iter()
+            .take_while(|&&b| {
+                !b.is_ascii_whitespace()
+                    && !b"'\"`,;<>)]}".contains(&b)
+                    && !(query && b"&#".contains(&b))
+            })
+            .count();
+    let field = &value[..length];
+    if length == skip
+        || query && field.starts_with(b"=")
+        || kind == "api-key" && field.eq_ignore_ascii_case(b"required")
+        || kind == "basic-auth" && field.eq_ignore_ascii_case(b"auth")
+    {
+        return None;
+    }
+    let start = rest.len() - value.len();
+    let prefix = String::from_utf8_lossy(&rest[..start]);
+    Some((start + length, kind, format!("{prefix}{marker}")))
 }
 
 /// `AKIA` or `ASIA`, then exactly 16 `[A-Z0-9]`, and no `[A-Za-z0-9]` next.
@@ -450,6 +539,86 @@ mod tests {
                 "[secret:private-key]",
                 "private-key=1",
             ),
+            (
+                "GitLab",
+                format!("glpat-{}", "aB1".repeat(7)),
+                "[secret:gitlab-token]",
+                "gitlab-token=1",
+            ),
+            ("Google", format!("AIza{}", "ab1cd".repeat(7)), "[secret:google-key]", "google-key=1"),
+            (
+                "Google OAuth",
+                format!("ya29.{}", "aB1".repeat(9)),
+                "[secret:google-token]",
+                "google-token=1",
+            ),
+            ("npm", format!("npm_{}", "a1".repeat(18)), "[secret:npm-token]", "npm-token=1"),
+            ("npm config", "npm_config_legacy_peer_deps".into(), "", ""),
+            ("npm short", format!("npm_{}", "a".repeat(35)), "", ""),
+            ("npm long", format!("npm_{}", "a".repeat(37)), "", ""),
+            (
+                "Hugging Face",
+                format!("hf_{}", "a1".repeat(17)),
+                "[secret:hugging-face-token]",
+                "hugging-face-token=1",
+            ),
+            ("Hugging Face helper", "hf_hub_download_with_retries".into(), "", ""),
+            ("HF short", format!("hf_{}", "a".repeat(33)), "", ""),
+            ("HF long", format!("hf_{}", "a".repeat(35)), "", ""),
+            ("HF identifier", format!("hf_{}_", "a".repeat(33)), "", ""),
+            (
+                "JWT",
+                format!("eyJ{}.{}.{}", "a".repeat(15), "b".repeat(20), "c".repeat(17)),
+                "[secret:jwt]",
+                "jwt=1",
+            ),
+            (
+                "GitHub after ANSI",
+                format!("\x1b[1;32m{github}\x1b[0m"),
+                "\x1b[1;32m[secret:github-token]\x1b[0m",
+                "github-token=1",
+            ),
+            (
+                "basic",
+                "Authorization: Basic private".into(),
+                "Authorization: Basic [secret:basic-auth]",
+                "basic-auth=1",
+            ),
+            ("header", "(X-Api-Key: abc) [X-Api-Key: private]".into(),
+             "(X-Api-Key: [secret:api-key]) [X-Api-Key: [secret:api-key]]", "api-key=2"),
+            ("required header", "X-Api-Key: required".into(), "", ""),
+            ("basic auth prose", "Authorization: Basic auth is required".into(), "", ""),
+            ("comparison", "a&&sig==b".into(), "", ""),
+            (
+                "signature punctuation",
+                "`https://x/?sig=abc` 'https://x/?sig=abc' [https://x/?sig=abc] (https://x/?sig=abc)".into(),
+                "`https://x/?sig=[secret:url-signature]` 'https://x/?sig=[secret:url-signature]' [https://x/?sig=[secret:url-signature]] (https://x/?sig=[secret:url-signature])",
+                "url-signature=4",
+            ),
+            (
+                "query",
+                "https://x/?access_token=private&sig=private&n=2".into(),
+                "https://x/?access_token=[secret:url-token]&sig=[secret:url-signature]&n=2",
+                "url-token=1 url-signature=1",
+            ),
+            ("ordinary terminal text", "\x1b[32mgreen\x1b[0m".into(), "", ""),
+            (
+                "unrelated names",
+                "npm_package hf_model Tokenizer::new() max_tokens=4096".into(),
+                "",
+                "",
+            ),
+            (
+                "ordinary examples",
+                "DB_PASSWORD=example export API_KEY=example --password=example curl -u alice"
+                    .into(),
+                "",
+                "",
+            ),
+            ("ambiguous base64", "aB1+/".repeat(8), "", ""),
+            ("not an auth header", "Use basic auth. Example: basic commands.".into(), "", ""),
+            ("not URL parameters", "let sig=default; access_token=example".into(), "", ""),
+            ("short dotted words", "eyJ.foo.bar".into(), "", ""),
             ("placeholders", "[secret:github-token] [secret:env:X_KEY]".into(), "", ""),
             (
                 "token in a placeholder",
