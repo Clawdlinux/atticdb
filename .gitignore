@@ -4,4 +4,8 @@
 /data
 __pycache__/
 .pytest_cache/
+/clients/python/build/
+/clients/python/*.egg-info/
+/clients/typescript/dist/
+/clients/typescript/node_modules/
 /bench/.tb/

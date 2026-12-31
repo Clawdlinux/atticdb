@@ -7,7 +7,7 @@ The server has 1 HTTP API. `src/client.rs` runs its 6 memory operations.
 It checks arguments, hides secrets in writes, retries and shapes results.
 `atticdb mcp`, the shell verbs and the session-start hook are thin wrappers over it.
 `atticdb studio` uses it only to find the store and token, then sends its own read requests.
-`atticdb load` and the [Python client](../../clients/python/README.md) call the HTTP API directly.
+`atticdb load` and the [Python](../../clients/python/README.md) and [TypeScript](../../clients/typescript/README.md) clients call the HTTP API directly.
 
 ```sh
 atticdb init --config atticdb.json --tenant me     # writes a 0600 config, prints the token once
@@ -671,7 +671,7 @@ Branch on `outcome`, never on the status alone. One call is one `idem_key`, reus
 - Retries back off from 50 ms, doubling to 2 s with jitter, until the retry deadline (30 s by default, `--retry-deadline` in `atticdb mcp`). No attempt connects or sends with less than 2 s left, the first one included. A retry deadline under 2 s sends nothing.
 - A retry after the key leaves the dedup window writes again.
 
-`atticdb mcp` and the [Python client](../../clients/python/README.md) both follow it.
+`atticdb mcp` and both clients follow it. If `fetch` hides whether a write was sent, TypeScript reports unknown.
 The retries above reuse 1 call's key. A tool call that timed out gets a new key when called again, unless it passes the same `op_id`. See [Retry a timed-out write with `op_id`](#retry-a-timed-out-write-with-op_id).
 
 ## `atticdb mcp`

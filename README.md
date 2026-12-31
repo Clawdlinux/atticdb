@@ -78,7 +78,8 @@ It costs retries: AtticDB refused about 304 out-of-date edits per run to save 20
 - [Host it for a team](docs/hosting.md)
 - [Every command, the HTTP API and MCP tools](crates/atticdb/README.md)
 - [All test results](docs/comparison.md), including where AtticDB does worse
-- [Hermes Agent plugin](clients/hermes/README.md) and [Python client](clients/python/README.md)
+- [Hermes Agent plugin](clients/hermes/README.md)
+- Clients: [Python](clients/python/README.md) and [TypeScript](clients/typescript/README.md)
 
 ## Help and contributing
 
