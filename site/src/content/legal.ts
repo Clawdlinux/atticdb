@@ -49,7 +49,7 @@ export const LEGAL: Record<LegalPath, LegalPage> = {
           "When you delete your account, access stops at once. Within 7 days we erase your store and destroy its encryption key. After that, its backups can't be read. Backups can hold your email address for up to 21 more days.",
           "If your trial or plan ends, you can still read and export for 90 days. We email you 3 times, then delete the store.",
           "We keep a hash of your email and sign-in ID after you leave. It stops repeat free trials.",
-          "Usage logs are deleted after 30 days. When you delete your account, we ask Polar to remove your details. It keeps past orders for as long as tax law requires, with your business name if you gave a tax ID.",
+          "Usage logs are deleted after 30 days. Your credit history, which holds dates and amounts, stays until you delete your account. When you delete your account, we ask Polar to remove your details. It keeps past orders for as long as tax law requires, with your business name if you gave a tax ID.",
         ],
       },
       {
