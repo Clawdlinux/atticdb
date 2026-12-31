@@ -248,8 +248,8 @@ fn web_credential(rest: &[u8], before: Option<u8>) -> Option<(usize, &'static st
             .iter()
             .take_while(|&&b| {
                 !b.is_ascii_whitespace()
-                    && !b"'\"`,;<>".contains(&b)
-                    && !(query && b"&#)]}".contains(&b))
+                    && !b"'\"`,;<>)]}".contains(&b)
+                    && !(query && b"&#".contains(&b))
             })
             .count();
     let field = &value[..length];
@@ -584,7 +584,8 @@ mod tests {
                 "Authorization: Basic [secret:basic-auth]",
                 "basic-auth=1",
             ),
-            ("header", "X-Api-Key: private".into(), "X-Api-Key: [secret:api-key]", "api-key=1"),
+            ("header", "(X-Api-Key: abc) [X-Api-Key: private]".into(),
+             "(X-Api-Key: [secret:api-key]) [X-Api-Key: [secret:api-key]]", "api-key=2"),
             ("required header", "X-Api-Key: required".into(), "", ""),
             ("basic auth prose", "Authorization: Basic auth is required".into(), "", ""),
             ("comparison", "a&&sig==b".into(), "", ""),
