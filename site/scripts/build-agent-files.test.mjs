@@ -46,7 +46,6 @@ describe("llms.txt", () => {
     const optional = llmsTxt(DOC_PAGES, posts).split("\n## Optional\n")[1];
     for (const url of [
       "https://atticdb.com/benchmarks",
-      "https://atticdb.com/compare",
       "https://atticdb.com/pricing",
       "https://github.com/Clawdlinux/atticdb",
       ...posts.map((p) => `https://atticdb.com/blog/${p.slug}`),

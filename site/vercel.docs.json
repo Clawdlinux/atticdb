@@ -24,7 +24,7 @@
     },
     {
       "source": "/compare",
-      "destination": "https://atticdb.com/compare",
+      "destination": "https://atticdb.com/benchmarks",
       "permanent": true
     },
     {

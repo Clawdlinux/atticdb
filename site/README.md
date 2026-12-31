@@ -41,18 +41,15 @@ Docs are available at `/docs` locally.
 ## Page length budgets
 
 Measure the built export with Chrome's CDP `Emulation.setDeviceMetricsOverride`.
-Divide `document.documentElement.scrollHeight` by `innerHeight`. Keep benchmark disclosures closed for this measurement.
+Divide `document.documentElement.scrollHeight` by `innerHeight`.
 
 | Page | 1440 × 900 maximum | 390 × 844 target |
 | --- | --- | --- |
 | Home | 4 screens | 8 screens |
 | Pricing | 3.5 screens | 7 screens |
-| Compare | 4 screens | 8 screens |
 | Benchmarks | 4.5 screens | 9 screens |
 
-Home keeps the hero, installer, benchmark figures and pricing line. Docs pages have no length budget.
-Benchmarks summarize each disk from `BENCH_ROWS`. Each metric picks its best Redis, Valkey or DiceDB result independently.
-The 50 full rows remain in 2 native disclosures. They work without JavaScript.
+Home keeps the hero, installer, the 200-edit result and pricing line. Docs pages have no length budget.
 Archival pictures and their linked credits appear only on the 404 page.
 
 ## Deploy
@@ -133,9 +130,8 @@ CI validates the export. It does not deploy.
 
 ## Content and sources
 
-Edit `site/design/competitors-*.md` and `site/src/content/compare.ts` together when refreshing competitor facts.
-These paths start at the repository root. Record the retrieval date and the product's own source URL.
-Keep unpublished claims marked `Not published`. Tests enforce source URLs for published competitor claims.
+The Benchmarks page shows 1 test. Its numbers are in `site/src/content/bench.ts` and come from `research/results/2026-12-05-team-memory.md` on `main`.
+Don't name competitors on the home, Benchmarks or Pricing pages.
 Run `npm test` after editing.
 
 Image credits live in `src/content/credits.ts` and appear in the site footer.

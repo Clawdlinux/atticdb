@@ -161,7 +161,7 @@ describe("separate docs project", () => {
   });
 
   it("does not shadow root static files with rewrites", () => {
-    const rootStaticPaths = ["/", "/docs", "/pricing", "/compare", "/benchmarks", "/sitemap.xml", "/robots.txt"];
+    const rootStaticPaths = ["/", "/docs", "/pricing", "/benchmarks", "/sitemap.xml", "/robots.txt"];
     for (const rule of config().rewrites ?? []) {
       for (const path of rootStaticPaths) {
         expect(sourceRegex(rule.source).test(path), `The filesystem serves ${path} before rewrites`).toBe(false);
@@ -209,13 +209,19 @@ describe("separate docs project", () => {
     }
   });
 
-  it.each(["/pricing", "/compare", "/benchmarks"])("redirects main page %s from docs and previews", (path) => {
+  it.each(["/pricing", "/benchmarks"])("redirects main page %s from docs and previews", (path) => {
     for (const host of ["docs.atticdb.com", "preview.vercel.app"]) {
       expect(routeFor(config("vercel.docs.json").redirects, host, path)).toEqual({
         destination: `https://atticdb.com${path}`,
         permanent: true,
       });
     }
+  });
+
+  it("sends the removed compare page to the benchmark on both projects", () => {
+    expect(routeFor(config().redirects, "atticdb.com", "/compare")).toEqual({ destination: "/benchmarks", permanent: true });
+    expect(routeFor(config("vercel.docs.json").redirects, "docs.atticdb.com", "/compare"))
+      .toEqual({ destination: "https://atticdb.com/benchmarks", permanent: true });
   });
 
   it("has the blog redirect in the same shape as the other main pages", () => {

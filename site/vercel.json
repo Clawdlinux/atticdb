@@ -74,6 +74,11 @@
       "permanent": true
     },
     {
+      "source": "/compare",
+      "destination": "/benchmarks",
+      "permanent": true
+    },
+    {
       "source": "/blog/we-raced-sqlite-and-redis/medium",
       "destination": "/blog/we-raced-sqlite-and-redis",
       "permanent": true

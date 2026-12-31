@@ -1,0 +1,11 @@
+.wall {
+  display: grid;
+  grid-template-columns: repeat(20, minmax(0, 1fr));
+  gap: clamp(2px, 0.4vw, 6px);
+  width: 100%;
+}
+
+.wall span {
+  aspect-ratio: 1;
+  background: var(--accent);
+}

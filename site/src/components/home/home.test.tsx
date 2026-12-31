@@ -9,7 +9,7 @@ import NotFound from "@/app/not-found";
 import { AGENT_PROMPT, INSTALL_CMD } from "@/lib/site";
 import { DEMO_ALT } from "./Demo";
 import { HERO_AGENTS } from "./HeroStage";
-import Numbers, { homeFigures } from "./Numbers";
+import Numbers from "./Numbers";
 
 beforeAll(() => {
   // jsdom has no IntersectionObserver. Motion's whileInView needs one.
@@ -285,21 +285,11 @@ describe("home FAQ", () => {
 });
 
 describe("Numbers", () => {
-  it("derives its figures from the bench rows", () => {
-    expect(homeFigures()).toEqual({ ratio: "2.8", agentP50ms: "1.3", nvmeP50us: "94" });
-  });
-
-  it("states the ratio without crediting it to Redis alone", () => {
-    render(<Numbers />);
-    expect(
-      screen.getByText(
-        "times the durable acks of Redis, Valkey and DiceDB, at most. Premium SSD v2",
-      ),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /benchmarks/i })).toHaveAttribute(
-      "href",
-      "/benchmarks",
-    );
+  it("shows only the 200-edit result and links to the method", () => {
+    const { container } = render(<Numbers />);
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("8 agents. 200 edits. 0 lost.");
+    expect(screen.getByRole("link", { name: "See how we tested it" })).toHaveAttribute("href", "/benchmarks");
+    expect(container.textContent).not.toMatch(/mem0|sqlite|redis|valkey|dicedb/i);
   });
 });
 
@@ -316,7 +306,7 @@ describe("SiteFooter", () => {
 
   it("links the site and states the licence", () => {
     render(<SiteFooter />);
-    for (const name of ["GitHub", "Docs", "Pricing", "Compare", "Benchmarks", "Issues"]) {
+    for (const name of ["GitHub", "Docs", "Pricing", "Benchmarks", "Issues"]) {
       expect(screen.getByRole("link", { name })).toBeInTheDocument();
     }
     expect(screen.getByText("AtticDB is Apache-2.0 or MIT.")).toBeInTheDocument();
