@@ -10,6 +10,9 @@ const LINKS = [
   { label: "Benchmarks", href: "/benchmarks" },
   { label: "Blog", href: "/blog" },
   { label: "Issues", href: `${GITHUB_URL}/issues` },
+  { label: "Privacy", href: "/privacy" },
+  { label: "Terms", href: "/terms" },
+  { label: "Refunds", href: "/refunds" },
 ];
 
 export default function SiteFooter() {

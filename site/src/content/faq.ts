@@ -8,7 +8,7 @@ export const HOME_FAQ: Qa[] = [
   },
   {
     q: "Where is my data?",
-    a: "On your own disk. On macOS it's in ~/Library/Application Support/atticdb. On Linux it's in ~/.local/share/atticdb. AtticDB has no cloud and no account. Your app does send the memory block to its model, like the rest of your chat.",
+    a: "On your own disk. On macOS it's in ~/Library/Application Support/atticdb. On Linux it's in ~/.local/share/atticdb. It has no account and sends us nothing. Your app does send the memory block to its model, like the rest of your chat.",
   },
   {
     q: "How do I uninstall it?",
@@ -22,19 +22,19 @@ export const HOME_FAQ: Qa[] = [
 
 export const PRICING_FAQ: Qa[] = [
   {
-    q: "What counts as storage?",
-    a: "The bytes of your turns, facts and fact history on disk. Forgotten records stop counting after compaction.",
+    q: "What does 1 credit buy?",
+    a: "1 credit saves up to 2 KB. A 9 KB note costs 5 credits. Searching, reading, exporting and deleting are free. We expect 1 person using coding agents every day to need about 600 credits a month.",
   },
   {
-    q: "Can I move from local to cloud?",
-    a: "That's the plan. Same API and MCP tools, so your agents won't notice. The import tool ships with cloud.",
+    q: "What happens at 0 credits?",
+    a: "New saves stop and your agent gets a clear message. You can still search, read and export everything. There's no overage charge. On Pro, you can buy 10,000 more credits for $10.",
   },
   {
-    q: "What if I exceed 10 GB?",
-    a: "Planned: $1 per extra GB per month. Nothing is deleted and writes never stop for billing.",
+    q: "Can you read my cloud memory?",
+    a: "Each customer gets a separate store with its own encryption key. It isn't end-to-end encrypted, because the server has to read memory to search it. We don't train on it or sell it. If you need more than that, use the free local version.",
   },
   {
     q: "When does cloud launch?",
-    a: "Team opens first. We'll host your store and set it up for you. Pro for 1 person comes later. Join the waitlist and we'll email you.",
+    a: "Pro opens first, by invite. New accounts get 500 free credits for 30 days, with no card. Team comes later. Join the waitlist and we'll email you.",
   },
 ];

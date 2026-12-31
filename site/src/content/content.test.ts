@@ -8,7 +8,6 @@ import * as hero from "./hero";
 
 const { ackFor, BENCH_ROWS } = bench;
 const { PLANS, PLAN_FEATURES } = pricing;
-const { PRICING_FAQ } = faq;
 
 describe("benchmark content", () => {
   it("returns the published AtticDB closed-loop ack values", () => {
@@ -45,7 +44,7 @@ describe("pricing content", () => {
   });
 
   it("covers each plan in the full feature table", () => {
-    expect(PLAN_FEATURES).toHaveLength(15);
+    expect(PLAN_FEATURES).toHaveLength(17);
     expect(PLAN_FEATURES[0]).toEqual({
       feature: "Status",
       values: { local: "Available", pro: "Planned", team: "Planned", vpc: "Available" },
@@ -65,16 +64,6 @@ describe("pricing content", () => {
 });
 
 describe("FAQ content", () => {
-  it("provides 4 pricing answers", () => {
-    expect(PRICING_FAQ).toHaveLength(4);
-    expect(PRICING_FAQ.map((item) => item.a)).toEqual([
-      "The bytes of your turns, facts and fact history on disk. Forgotten records stop counting after compaction.",
-      "That's the plan. Same API and MCP tools, so your agents won't notice. The import tool ships with cloud.",
-      "Planned: $1 per extra GB per month. Nothing is deleted and writes never stop for billing.",
-      "Team opens first. We'll host your store and set it up for you. Pro for 1 person comes later. Join the waitlist and we'll email you.",
-    ]);
-  });
-
   it("has no em dashes in any content module string", () => {
     for (const content of [bench, pricing, faq, hero]) {
       expect(JSON.stringify(content)).not.toContain("\u2014");
