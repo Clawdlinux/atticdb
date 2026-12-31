@@ -32,7 +32,7 @@ export default function PricingPage() {
           </span>
         </h1>
         <p className={styles.lead}>
-          Local stays free. A self-hosted pilot is open now. Hosted plans are next, with no per-memory or per-call fees.
+          Local stays free. A self-hosted pilot is open now. Cloud Pro is next. You pay to save, never to search.
         </p>
       </section>
 
@@ -41,7 +41,7 @@ export default function PricingPage() {
         <div className={styles.plans}>
           {PLANS.map((plan, i) => {
             const isLocal = plan.id === "local";
-            const isTeam = plan.id === "team";
+            const isPro = plan.id === "pro";
             return (
               <article
                 key={plan.id}
@@ -64,7 +64,7 @@ export default function PricingPage() {
                     <CopyCommand label={plan.cta.label} tone="bone" />
                   ) : (
                     <a
-                      className={`button ${isTeam ? "button--accent" : "button--ink"} ${styles.cta}`}
+                      className={`button ${isPro ? "button--accent" : "button--ink"} ${styles.cta}`}
                       href={plan.cta.href}
                     >
                       {plan.cta.label}

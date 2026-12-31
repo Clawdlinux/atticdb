@@ -2,9 +2,10 @@ import type { Metadata } from "next";
 import { BLOG_DESCRIPTION, BLOG_TITLE, type Post } from "@/content/blog";
 import { docCanonical, findDoc } from "@/content/docs";
 import type { Qa } from "@/content/faq";
+import type { LegalPath } from "@/content/legal";
 import { absoluteUrl, GITHUB_URL, SITE_URL } from "@/lib/site";
 
-type PagePath = "/" | "/pricing" | "/benchmarks" | "/blog";
+type PagePath = "/" | "/pricing" | "/benchmarks" | "/blog" | LegalPath;
 type PageSeo = {
   path: PagePath;
   title: string;
@@ -29,7 +30,7 @@ export const PAGES: PageSeo[] = [
     path: "/pricing",
     title: "AtticDB pricing: free locally, cloud planned",
     description:
-      "AtticDB is free on your own disk, forever. Cloud sync, backups and team memory are planned. No per-memory or per-call fees.",
+      "AtticDB is free on your own disk, forever. Cloud Pro is planned at $15 a month for 10,000 credits. Searching and reading are free.",
   },
   {
     path: "/benchmarks",
@@ -41,6 +42,24 @@ export const PAGES: PageSeo[] = [
     path: "/blog",
     title: BLOG_TITLE,
     description: BLOG_DESCRIPTION,
+  },
+  {
+    path: "/privacy",
+    title: "AtticDB privacy policy",
+    description:
+      "What AtticDB keeps, who can read it and when it's erased. The local version sends us nothing.",
+  },
+  {
+    path: "/terms",
+    title: "AtticDB Cloud terms",
+    description:
+      "The rules for AtticDB Cloud: your data, credits, payment, cancelling and what we're responsible for.",
+  },
+  {
+    path: "/refunds",
+    title: "AtticDB Cloud refunds",
+    description:
+      "Get your first Cloud Pro payment back within 14 days, if you've used fewer than 1,000 credits.",
   },
 ];
 

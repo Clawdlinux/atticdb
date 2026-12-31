@@ -34,7 +34,7 @@ describe("pricing page", () => {
     expect(h1s[0]).toHaveTextContent("Cloud when you want it.");
     expect(
       screen.getByText(
-        "Local stays free. A self-hosted pilot is open now. Hosted plans are next, with no per-memory or per-call fees.",
+        "Local stays free. A self-hosted pilot is open now. Cloud Pro is next. You pay to save, never to search.",
       ),
     ).toBeInTheDocument();
   });
@@ -80,7 +80,7 @@ describe("pricing page", () => {
       expect(card.querySelectorAll("li").length).toBeLessThanOrEqual(3);
     }
     expect(container.querySelector("#notes-title")).toBeNull();
-    expect(container.querySelector("h1")?.parentElement).toHaveTextContent("no per-memory or per-call fees");
+    expect(container.querySelector("h1")?.parentElement).toHaveTextContent("You pay to save, never to search.");
     const table = screen.getByRole("region", { name: "Plan comparison" });
     for (const detail of ["Per-agent tokens", "Roles", "GitHub and Google sign-in", "Audit log", "Support"])
       expect(within(table).getByRole("rowheader", {name: detail})).toBeInTheDocument();

@@ -31,9 +31,9 @@ export const PLANS: Plan[] = [
     unit: "per month",
     status: "Planned",
     includes: [
-      "1 person, all your machines.",
-      "10 GB of synced memory.",
-      "Daily snapshots, 30-day restore.",
+      "A private, encrypted store for all your machines.",
+      "10,000 credits a month. 1 credit saves up to 2 KB.",
+      "Search, reading and export are free.",
     ],
     cta: { label: "Join the cloud waitlist", href: waitlistUrl("pro") },
   },
@@ -46,7 +46,7 @@ export const PLANS: Plan[] = [
     includes: [
       "Shared team memory, hosted by us.",
       "Scoped tokens per agent.",
-      "25 GB per seat.",
+      "Opens after Pro.",
     ],
     cta: { label: "Join the cloud waitlist", href: waitlistUrl("team") },
   },
@@ -91,12 +91,20 @@ export const PLAN_FEATURES: { feature: string; values: Record<Plan["id"], string
     values: { local: "No", pro: "All your machines", team: "Shared team memory", vpc: "Across your network" },
   },
   {
-    feature: "Storage",
-    values: { local: "Your disk", pro: "10 GB", team: "25 GB per seat, pooled", vpc: "Your hardware" },
+    feature: "Saving",
+    values: { local: "Unlimited", pro: "10,000 credits a month", team: "Credits, set at launch", vpc: "Unlimited" },
+  },
+  {
+    feature: "Search, reading and export",
+    values: { local: "Free", pro: "Free", team: "Free", vpc: "Free" },
+  },
+  {
+    feature: "Extra credits",
+    values: { local: "Not needed", pro: "$10 for 10,000", team: "Set at launch", vpc: "Not needed" },
   },
   {
     feature: "Backups",
-    values: { local: "You manage backups", pro: "Daily snapshots, 30-day restore", team: "Daily snapshots, 30-day restore", vpc: "Your backup policy" },
+    values: { local: "You manage backups", pro: "Daily, kept 7 days", team: "Daily, kept 7 days", vpc: "Your backup policy" },
   },
   {
     feature: "Team sharing",
@@ -108,7 +116,7 @@ export const PLAN_FEATURES: { feature: string; values: Record<Plan["id"], string
   },
   {
     feature: "Per-agent tokens",
-    values: { local: "Yes", pro: "No", team: "Included", vpc: "Included" },
+    values: { local: "Yes", pro: "Up to 10 keys", team: "Included", vpc: "Included" },
   },
   {
     feature: "Roles",
@@ -116,7 +124,7 @@ export const PLAN_FEATURES: { feature: string; values: Record<Plan["id"], string
   },
   {
     feature: "GitHub and Google sign-in",
-    values: { local: "No", pro: "No", team: "Planned", vpc: "Planned" },
+    values: { local: "No", pro: "Planned", team: "Planned", vpc: "Planned" },
   },
   {
     feature: "Audit log",

@@ -14,28 +14,34 @@ const expectedPages = [
   ["/pricing", "AtticDB pricing: free locally, cloud planned"],
   ["/benchmarks", "AtticDB benchmark: 8 agents, 200 edits, 0 lost"],
   ["/blog", "AtticDB engineering blog"],
+  ["/privacy", "AtticDB privacy policy"],
+  ["/terms", "AtticDB Cloud terms"],
+  ["/refunds", "AtticDB Cloud refunds"],
 ];
 
 const expectedDescriptions = [
   "Open-source memory database and MCP server for AI coding agents. Claude Code, Codex, Copilot and Cursor share one local store. No model calls.",
-  "AtticDB is free on your own disk, forever. Cloud sync, backups and team memory are planned. No per-memory or per-call fees.",
+  "AtticDB is free on your own disk, forever. Cloud Pro is planned at $15 a month for 10,000 credits. Searching and reading are free.",
   "8 agents edited the same 4 notes at once. AtticDB lost 0 of 200 saved edits, in all 5 runs. See how the test works and get the raw data.",
   "How AtticDB is built and measured: durable writes, the append-only tape, benchmarks and memory for coding agents.",
+  "What AtticDB keeps, who can read it and when it's erased. The local version sends us nothing.",
+  "The rules for AtticDB Cloud: your data, credits, payment, cancelling and what we're responsible for.",
+  "Get your first Cloud Pro payment back within 14 days, if you've used fewer than 1,000 credits.",
 ];
 
 describe("page metadata", () => {
-  it("lists exactly the 4 public pages with the specified titles", () => {
+  it("lists exactly the 7 public pages with the specified titles", () => {
     expect(PAGES.map(({ path, title }) => [path, title])).toEqual(expectedPages);
   });
 
   it("keeps titles unique and within 60 characters", () => {
-    expect(new Set(PAGES.map(({ title }) => title)).size).toBe(4);
+    expect(new Set(PAGES.map(({ title }) => title)).size).toBe(7);
     for (const { title } of PAGES) expect(title.length).toBeLessThanOrEqual(60);
   });
 
   it("keeps the specified descriptions unique and within 155 characters", () => {
     expect(PAGES.map(({ description }) => description)).toEqual(expectedDescriptions);
-    expect(new Set(PAGES.map(({ description }) => description)).size).toBe(4);
+    expect(new Set(PAGES.map(({ description }) => description)).size).toBe(7);
     for (const { description } of PAGES) expect(description.length).toBeLessThanOrEqual(155);
   });
 
@@ -141,13 +147,16 @@ describe("structured data", () => {
 
 describe("static discovery routes", () => {
   afterEach(() => vi.unstubAllEnvs());
-  it("lists the 4 public canonical URLs, then each published post with its date", async () => {
+  it("lists the 7 public canonical URLs, then each published post with its date", async () => {
     const entries = await sitemap();
     expect(entries.map(({ url }) => url)).toEqual([
       "https://atticdb.com",
       "https://atticdb.com/pricing",
       "https://atticdb.com/benchmarks",
       "https://atticdb.com/blog",
+      "https://atticdb.com/privacy",
+      "https://atticdb.com/terms",
+      "https://atticdb.com/refunds",
       "https://atticdb.com/blog/many-agents-one-memory",
       "https://atticdb.com/blog/we-raced-sqlite-and-redis",
     ]);
