@@ -64,24 +64,11 @@ You don't start a server. The first call starts one in the background. Agents on
 
 ## Test results
 
-8 scripted agents edited 4 shared decisions at once, 200 writes per run. This is the share of saved writes that got lost, median of 5 runs:
+8 scripted agents edited the same 4 notes at once, 200 saved edits per run. **AtticDB lost 0, in all 5 runs.**
 
-| Memory | Lost |
-|---|---:|
-| MEMORY.md, whole file rewritten | 87% |
-| SQLite upsert | 63% |
-| Mem0 OSS 2.2.1 | 63% |
-| MCP reference memory server 2.0.0 | 59% |
-| MEMORY.md, edited 1 line at a time | 8% |
-| SQLite compare-and-set | 0% |
-| AtticDB | 0% |
+It costs retries: AtticDB refused about 304 out-of-date edits per run to save 200. Real agents pause longer than these scripts, so they'd likely collide less.
 
-Lost includes writes another agent read first. The MCP server lost none silently. The scripts pause 10 to 30 ms, so real agents would likely collide less.
-
-Checking for a stale write is what matters, and AtticDB does it for the agent. It costs retries: AtticDB refused a median of 304 stale writes to save 200.
-
-SQLite in process searches faster. In a 7-run test, Codex often left out the reason behind a saved decision.
-[More results](docs/comparison.md) have the method and raw data.
+[Method and raw data](research/results/2026-12-05-team-memory.md)
 
 ## Docs
 
@@ -90,7 +77,7 @@ SQLite in process searches faster. In a 7-run test, Codex often left out the rea
 - [Forget, purge and export](docs/forget.md)
 - [Host it for a team](docs/hosting.md)
 - [Every command, the HTTP API and MCP tools](crates/atticdb/README.md)
-- [Test results](docs/comparison.md) and [speed benchmarks](bench/H2H.md)
+- [All test results](docs/comparison.md), including where AtticDB does worse
 - [Hermes Agent plugin](clients/hermes/README.md) and [Python client](clients/python/README.md)
 
 ## Help and contributing
