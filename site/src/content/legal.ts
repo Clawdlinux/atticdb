@@ -49,7 +49,7 @@ export const LEGAL: Record<LegalPath, LegalPage> = {
           "When you delete your account, access stops at once. Within 7 days we erase your store and destroy its encryption key. After that, its backups can't be read. Backups can hold your email address for up to 21 more days.",
           "If your trial or plan ends, you can still read and export for 90 days. We email you 3 times, then delete the store.",
           "We keep a hash of your email and sign-in ID after you leave. It stops repeat free trials.",
-          "Usage logs are deleted after 30 days. When you delete your account, we ask Polar to remove your details. It keeps past orders for as long as tax law requires.",
+          "Usage logs are deleted after 30 days. When you delete your account, we ask Polar to remove your details. It keeps past orders for as long as tax law requires, with your business name if you gave a tax ID.",
         ],
       },
       {
@@ -107,7 +107,7 @@ export const LEGAL: Record<LegalPath, LegalPage> = {
           "1 credit saves up to 2 KB. Searching, reading, exporting and deleting are free.",
           "A new account gets 500 credits once, for 30 days.",
           "Cloud Pro costs $15 a month plus tax, for 10,000 credits a month. Unused monthly credits don't roll over.",
-          "Pro customers can buy 10,000 more for $10. If Pro ends, unused ones pause. They come back if you restart Pro within 90 days. Credits have no cash value.",
+          "Pro customers can buy 10,000 more for $10 plus tax. If Pro ends, unused ones pause. They come back if you restart Pro within 90 days. Credits have no cash value.",
           "At 0 credits, new saves stop. We never charge you for going over.",
           "Polar is the seller and handles payment and tax. Pro renews each month until you cancel.",
           "We'll give you 30 days' notice before a price goes up.",
