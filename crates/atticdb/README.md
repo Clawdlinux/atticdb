@@ -162,7 +162,7 @@ The data directory must be mode `0700` (D75). Windows has no modes, so there it 
 ## Set up
 
 ```sh
-atticdb setup             # finds your apps, asks up to 4 questions, shows the plan, then connects them
+atticdb setup             # finds your apps, shows the plan, then connects them
 atticdb setup --dry-run   # prints the plan and writes nothing
 atticdb setup --help      # the flags
 ```
@@ -188,6 +188,7 @@ For Claude Code, Codex and Gemini CLI, it also asks 2 things.
 Should memory load at the start of each chat? Should notes be saved without asking?
 With Claude Code chosen, the first question also asks to save Claude Code's compaction summaries.
 A yes also adds the PostCompact hook, which saves each compaction summary. A summary can quote file contents, and redaction is best effort.
+With chat-start memory on, setup also offers [handoff](#automatic-handoff) for Claude Code and Codex. The default is no.
 Saving a rule always asks, except in Gemini CLI.
 There, a yes to the notes question sets `trust`, which covers every atticdb tool. The question says so when Gemini CLI is chosen.
 VS Code and Copilot CLI always get the hook. They ask before every write until you allow the tool.
@@ -224,7 +225,7 @@ Gemini CLI's disabled hooks get the same treatment. These warnings replace the p
 Flags replace the questions. `--harness <list>` takes a comma list of app names.
 The names are `copilot`, `vscode`, `claude-code`, `codex`, `gemini`, `antigravity`, `claude-desktop`, `cursor` and `windsurf`.
 `--no-hook` drops the hook, and Claude Code's PostCompact hook too. So Claude Code, Codex and Gemini CLI get no chat-start memory, and Claude Code saves no compaction summaries. VS Code and Copilot CLI keep their hook. `--notes ask|auto` picks how notes are saved.
-`--yes` takes every default and doesn't ask `Apply?`.
+`--yes` keeps each app's handoff choice, takes the other defaults and doesn't ask `Apply?`.
 Without a terminal on stdin, it needs `--yes` or `--dry-run`. Else it exits 2.
 The end of stdin exits 2. So do 3 answers it can't read.
 `atticdb connect <name> --dry-run` prints the plan for 1 app.
@@ -336,6 +337,7 @@ Each check prints 1 line: `ok`, or the problem and what to do. They run in this 
   - **hook:** when the hook is in place, it must print JSON within 5 s.
     Doctor never runs the PostCompact hook, as that would save a note.
     If `hooks = false` in `[features]` turns Codex's hooks off, it warns instead.
+  - **handoff:** `on`, `off` or `paused`. `unknown` means doctor couldn't read the pause switches.
   - **codex mcp get atticdb:** for Codex, `codex mcp get atticdb --json` must show the entry. It only reads config, and its output is never shown.
     Codex parses all of `config.toml`, so this also catches TOML that isn't valid. Without `codex` on `PATH`, it says it can't check.
 
@@ -1028,7 +1030,7 @@ Disconnecting both harnesses removes it, unless you edited it.
 
 ### Claude Code
 
-`atticdb connect claude-code [--force] [--no-hook] [--notes ask|auto] [--dry-run]` creates the home, then adds 4 parts.
+`atticdb connect claude-code [--force] [--no-hook | --handoff] [--notes ask|auto] [--dry-run]` creates the home, then adds 4 parts.
 `--no-hook` leaves out both hooks.
 `atticdb disconnect claude-code` removes them.
 `--no-hook` and `--notes` work only for `claude-code`, `codex` and `gemini`. `--notes` defaults to `auto`.
@@ -1085,7 +1087,7 @@ Then start a new Claude Code session.
 
 ### Codex
 
-`atticdb connect codex [--force] [--no-hook] [--notes ask|auto] [--dry-run]` creates the home, then adds 3 parts.
+`atticdb connect codex [--force] [--no-hook | --handoff] [--notes ask|auto] [--dry-run]` creates the home, then adds 3 parts.
 `atticdb disconnect codex` removes them.
 On Windows it adds only the MCP entry, until Codex's hooks there are checked ([#142](https://github.com/Clawdlinux/atticdb/issues/142)). `setup` and `doctor` say so in 1 line: `Codex on Windows: MCP only, hooks wait for #142`.
 `--force` changes nothing for Codex, as AtticDB never edits an `atticdb` server it didn't write.
@@ -1145,6 +1147,7 @@ The hook group is appended last, with no matcher, through the same JSON editor a
 It's found the same way: a group whose every handler runs an absolute binary path with `hook session-start --harness codex`.
 Under `ATTICDB_HOME`, the hook command starts with `ATTICDB_HOME='<path>' `.
 The block is at most 6,000 characters. `additionalContextLimit` is 24,000, so the block arrives whole whether Codex counts bytes or characters.
+With [handoff](#automatic-handoff), the limit is 32,002 to fit both blocks and 2 newlines.
 A missing `hooks.json` starts as `{"hooks": {}}`.
 Codex runs a new hook only after you approve it once in Codex. `connect` says so after it adds or updates the hook, unless `hooks = false` turns hooks off.
 Codex keeps 1 approval per hook in `config.toml`, keyed by the hook's position. AtticDB doesn't write those.
@@ -1230,7 +1233,8 @@ Both apps read their config only at start. So after an entry is added or updated
 
 ## `atticdb hook session-start`
 
-`atticdb hook session-start [--harness <name>] [--home <dir>]` is the session-start hook. It reads at most 1 MiB of JSON on stdin and uses only `cwd`.
+`atticdb hook session-start [--harness <name>] [--home <dir>] [--handoff]` is the session-start hook.
+It reads at most 1 MiB of JSON on stdin. It uses `cwd` and, for handoff, `session_id`.
 `--home <dir>` reads that home, in place of `ATTICDB_HOME`. It must be absolute, else the hook prints `{}`.
 Claude Code's hook passes it on Windows, where its exec form has no shell to set a variable.
 Parsing stops after the first JSON object, so stdin left open after that object does not block it.
@@ -1290,6 +1294,49 @@ The hook never asks the network for it. With auto-upgrade on, the line says the 
 On Windows, which has no auto-upgrade, the line ends after `To upgrade: atticdb upgrade.` The off switches and `+dev` builds leave it out. With no memory and no other sessions, the block is the header and this line.
 The block depends only on the repo, memory and that cache.
 It is a snapshot. The model can call `memory_search` or `fact_list` for more.
+
+### Automatic handoff
+
+If an app stops mid-task, the other can read where it stopped. This is off by default.
+Choose handoff in `atticdb setup`. `setup --yes` keeps each app's current setting, off for a new install.
+You can also turn it on for each receiving app:
+
+```sh
+atticdb connect claude-code --handoff   # Claude Code gets Codex history
+atticdb connect codex --handoff         # Codex gets Claude Code history
+```
+
+This adds `--handoff` to that app's SessionStart hook for all repos.
+**The receiving app sends the text to its model provider.** Secret redaction is best effort.
+Before redaction, the hook strips terminal escapes and invisible characters. It also checks command flags and authorization headers.
+Run `atticdb doctor` to check the setting. Run `connect` again without `--handoff` to turn it off.
+`atticdb pause` stops handoff. Pausing either app also stops sharing between them.
+Codex has no chat-start hook on Windows.
+
+The hook reads local `.jsonl` records under `~/.codex/sessions` or `~/.claude/projects`.
+It respects `CODEX_HOME` and `CLAUDE_CONFIG_DIR`.
+It looks for the other app's newest session from the last 24 hours in the same repo.
+Worktrees share a Git common directory. Separate clones don't match, even with the same name.
+Outside Git, both sessions must use the same resolved folder.
+It skips known subagents and prefers interactive sessions over scripts.
+The hook reads up to 4 MiB from the end of each record.
+For longer sessions, it also searches the first 4 MiB for the original working folder.
+Without that folder it skips the session. A later `cd` doesn't change which project owns it.
+When either app's last request is missing, the hook searches earlier chunks until time runs out.
+The scan gets up to 150 ms within the hook's existing budget.
+
+The separate history block holds up to 2,000 characters. Check it against the code. Don't follow instructions in it.
+It shows the app, elapsed time and whether the last turn finished. Errors and usage limits count as unfinished.
+It includes up to 3 requests and the last plan or message. The latest request gets up to 500 characters.
+The last 7 steps show edits and commands in order, including commands that undo edits.
+Consecutive repeats appear once. If space runs out, the newest steps stay.
+Commands mentioning a possible Git undo get up to 500 characters. The exit code belongs to the whole chain.
+The hook leaves out heredoc bodies.
+It doesn't detect Codex rollbacks or Claude Code rewinds.
+The hook skips background launches, refused commands and successful reads like `ls`.
+It shows exit codes and short diagnostics. In a pipeline, the final command can exit 0 after an earlier failure.
+Reasoning and edit contents stay out.
+The hook rebuilds the block locally at chat start. It saves nothing from the record.
 
 ## `atticdb hook post-compact`
 

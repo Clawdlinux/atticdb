@@ -154,7 +154,7 @@ pub(crate) fn state_file() -> Result<PathBuf, String> {
 /// Adds the MCP entry, the hook when `hook`, and the allow rules for `notes`. An entry that
 /// differs is refused before anything changes, unless `force`. It stops with exit code 2 for
 /// a relative `CLAUDE_CONFIG_DIR`. In Plan mode, it writes nothing and runs no `claude`.
-pub(super) fn connect(force: bool, hook: bool, notes: Notes, mode: Mode) -> Report {
+pub(super) fn connect(force: bool, hook: bool, notes: Notes, handoff: bool, mode: Mode) -> Report {
     if let Err(error) = check_absolute_env(CONFIG_ENV) {
         return Report::stopped(2, error);
     }
@@ -193,7 +193,10 @@ pub(super) fn connect(force: bool, hook: bool, notes: Notes, mode: Mode) -> Repo
             ),
         ),
     };
-    let groups = EVENTS.map(|event| (event, hook_group(event, &exe, home)));
+    let groups = EVENTS.map(|event| {
+        let share = handoff && event == Event::SessionStart;
+        (event, hook_group(event, &exe, home, share))
+    });
     let add_groups = groups
         .each_ref()
         .map(|(event, group)| move |text: &str| add_hook(Harness::ClaudeCode, *event, text, group));
@@ -676,8 +679,11 @@ pub(super) fn hook_args(harness: Harness, event: Event) -> String {
 /// The args of `harness`'s hook for `event` in exec form, which Claude Code runs with no
 /// shell. The home goes in `--home`, as Claude's command hooks have no env field.
 #[cfg(windows)]
-fn exec_args(harness: Harness, event: Event, home: Option<&str>) -> Value {
+fn exec_args(harness: Harness, event: Event, home: Option<&str>, handoff: bool) -> Value {
     let mut args = vec!["hook", event.subcommand(), "--harness", harness.name()];
+    if handoff {
+        args.push("--handoff");
+    }
     args.extend(home.map(|home| ["--home", home]).into_iter().flatten());
     json!(args)
 }
@@ -703,16 +709,19 @@ pub(super) fn hook_command(
 /// The group AtticDB adds for `event`. It has no matcher. So the SessionStart one also runs
 /// after compaction, and the PostCompact one after both manual and auto compaction.
 #[cfg(not(windows))]
-fn hook_group(event: Event, exe: &str, home: Option<&str>) -> Value {
-    let command = hook_command(Harness::ClaudeCode, event, exe, home);
+fn hook_group(event: Event, exe: &str, home: Option<&str>, handoff: bool) -> Value {
+    let mut command = hook_command(Harness::ClaudeCode, event, exe, home);
+    if handoff {
+        command += " --handoff";
+    }
     json!({"hooks": [{"type": "command", "command": command, "timeout": 5}]})
 }
 
 /// See the other system's version. On Windows the hook is in exec form: Claude Code starts
 /// the binary with `args`, and no shell. So no quoting can go wrong.
 #[cfg(windows)]
-fn hook_group(event: Event, exe: &str, home: Option<&str>) -> Value {
-    let args = exec_args(Harness::ClaudeCode, event, home);
+fn hook_group(event: Event, exe: &str, home: Option<&str>, handoff: bool) -> Value {
+    let args = exec_args(Harness::ClaudeCode, event, home, handoff);
     json!({"hooks": [{"type": "command", "command": exe, "args": args, "timeout": 5}]})
 }
 
@@ -850,8 +859,9 @@ fn exec_exe(event: Event, handler: &Value, command: &str) -> Option<String> {
         [.., flag, home] if flag == "--home" => Some(home.as_str()?),
         _ => None,
     };
+    let handoff = event == Event::SessionStart && args.get(4).is_some_and(|arg| arg == "--handoff");
     let ours = Path::new(command).is_absolute()
-        && handler["args"] == exec_args(Harness::ClaudeCode, event, home);
+        && handler["args"] == exec_args(Harness::ClaudeCode, event, home, handoff);
     ours.then(|| command.to_owned())
 }
 
@@ -882,6 +892,11 @@ fn command_exe(harness: Harness, event: Event, command: &str) -> Option<String> 
     if harness == Harness::Gemini {
         return ps_command_exe(harness, event, command);
     }
+    let command = if event == Event::SessionStart && harness.supports_handoff() {
+        command.strip_suffix(" --handoff").unwrap_or(command)
+    } else {
+        command
+    };
     let (home, rest) = match command.strip_prefix(&format!("{HOME_ENV}=")) {
         Some(rest) => {
             let (home, rest) = unquote(rest)?;
@@ -896,16 +911,41 @@ fn command_exe(harness: Harness, event: Event, command: &str) -> Option<String> 
     (Path::new(&exe).is_absolute() && rest == args && again == command).then_some(exe)
 }
 
+fn handlers(event: Event, path: &Path) -> Vec<Value> {
+    let Ok(Some((bytes, _))) = read(path) else { return Vec::new() };
+    let root: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    root["hooks"][event.name()]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|group| group["hooks"].as_array().into_iter().flatten())
+        .cloned()
+        .collect()
+}
+
+/// Read the installed flag even when some other part of the hook needs an update.
+pub(crate) fn has_handoff(harness: Harness) -> bool {
+    let path = match harness {
+        Harness::ClaudeCode => settings_file(),
+        Harness::Codex => super::codex::hooks_file(),
+        _ => return false,
+    };
+    let Ok(path) = path else { return false };
+    handlers(Event::SessionStart, &path).iter().any(|handler| {
+        let enabled = if cfg!(windows) {
+            handler["args"][4] == "--handoff"
+        } else {
+            handler["command"].as_str().is_some_and(|cmd| cmd.ends_with(" --handoff"))
+        };
+        enabled && handler_exe(harness, Event::SessionStart, handler).is_some()
+    })
+}
+
 /// The binaries that `harness`'s AtticDB hook commands for `event` run in the strict JSON
 /// hooks file at `path`, each with `path`. A missing or unreadable file names none.
 pub(super) fn hook_binaries(harness: Harness, event: Event, path: &Path) -> Vec<(PathBuf, String)> {
-    let Ok(Some((bytes, _))) = read(path) else { return Vec::new() };
-    let root: Value = serde_json::from_slice(&bytes).unwrap_or_default();
-    let groups = root["hooks"][event.name()].as_array().cloned().unwrap_or_default();
-    let handlers =
-        groups.iter().flat_map(|group| group["hooks"].as_array().cloned().unwrap_or_default());
     let exe = |handler: Value| handler_exe(harness, event, &handler);
-    handlers.filter_map(exe).map(|exe| (path.to_owned(), exe)).collect()
+    handlers(event, path).into_iter().filter_map(exe).map(|exe| (path.to_owned(), exe)).collect()
 }
 
 /// The AtticDB binaries that Claude Code's MCP entry and hooks run, for [`super::binaries`].
@@ -1273,7 +1313,7 @@ mod find_tests {
             [(Event::SessionStart, Event::PostCompact), (Event::PostCompact, Event::SessionStart)];
         for (event, other_event) in events {
             for home in [None, Some(r"C:\Users\me\h o m e")] {
-                let group = hook_group(event, exe, home);
+                let group = hook_group(event, exe, home, false);
                 let handler = &group["hooks"][0];
                 assert_eq!(handler_exe(Harness::ClaudeCode, event, handler).as_deref(), Some(exe));
                 assert!(our_group(Harness::ClaudeCode, event, &group));

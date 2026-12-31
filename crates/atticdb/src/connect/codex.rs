@@ -77,7 +77,7 @@ pub(crate) fn hooks_file() -> Result<PathBuf, String> {
 /// Adds the MCP block for `notes`, the hook when `hook`, and the guide. On Windows, only the
 /// MCP block. It stops with exit code 2 for a relative `CODEX_HOME`. In Plan mode, it writes
 /// nothing and runs no `codex`.
-pub(super) fn connect(hook: bool, notes: Notes, mode: Mode) -> Report {
+pub(super) fn connect(hook: bool, notes: Notes, handoff: bool, mode: Mode) -> Report {
     if let Err(error) = check_absolute_env(CODEX_ENV) {
         return Report::stopped(2, error);
     }
@@ -111,7 +111,7 @@ pub(super) fn connect(hook: bool, notes: Notes, mode: Mode) -> Report {
                 config.display()
             ));
         }
-        let group = hook_group(&exe, home);
+        let group = hook_group(&exe, home, handoff);
         let (tracked, hooks) = (Tracked::default(), hooks_file());
         let add = |text: &str| {
             track(text, add_hook(Harness::Codex, Event::SessionStart, text, &group), &tracked)
@@ -228,10 +228,15 @@ fn saved(path: &Result<PathBuf, String>, tracked: &Tracked) -> Option<bool> {
 }
 
 /// The SessionStart group AtticDB adds. It has no matcher, so it also runs after compaction.
-fn hook_group(exe: &str, home: Option<&str>) -> Value {
-    let command = hook_command(Harness::Codex, Event::SessionStart, exe, home);
+fn hook_group(exe: &str, home: Option<&str>, handoff: bool) -> Value {
+    let mut command = hook_command(Harness::Codex, Event::SessionStart, exe, home);
+    let mut limit = CONTEXT_LIMIT;
+    if handoff {
+        command += " --handoff";
+        limit += 4 * crate::handoff::MAX_BLOCK as u64 + 2;
+    }
     json!({"hooks": [{"type": "command", "command": command, "timeout": 5,
-        "statusMessage": "Loading AtticDB memory", "additionalContextLimit": CONTEXT_LIMIT}]})
+        "statusMessage": "Loading AtticDB memory", "additionalContextLimit": limit}]})
 }
 
 /// `text` as a TOML basic string, with `\` and `"` escaped. Control characters are refused.

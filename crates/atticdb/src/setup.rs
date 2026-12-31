@@ -21,7 +21,7 @@ const DISCORD_URL: &str = "https://discord.gg/nhDEvApTxq";
 /// The flags of `atticdb setup`. Each one replaces a question.
 #[derive(Clone, Debug)]
 pub struct Flags {
-    /// Take every default, and don't ask `Apply?`.
+    /// Preserve handoff settings, take the other defaults and don't ask `Apply?`.
     pub yes: bool,
     /// The apps to connect, from `--harness`.
     pub harnesses: Option<Vec<Harness>>,
@@ -48,7 +48,7 @@ Then it connects them, checks each one, and says what to do next.
 It also offers to import the sections of this repo's AGENTS.md, CLAUDE.md and
 .github/copilot-instructions.md as facts under repo/<repo>/imported/. The files stay as they are.
 
-  --yes             take every default, and don't ask Apply?
+  --yes             keep each handoff choice, take other defaults and don't ask Apply?
   --harness <list>  connect these apps, a comma list of copilot, vscode, claude-code, codex,
                     gemini, antigravity, claude-desktop, cursor and windsurf
   --no-hook         no chat-start memory in Claude Code, Codex and Gemini CLI, and no saved
@@ -178,7 +178,25 @@ pub fn run(flags: Flags) -> u8 {
         }
     };
     let (harnesses, options, seed) = chosen;
-    let planned = show_plan(&harnesses, options);
+    let chosen: Vec<_> = harnesses
+        .iter()
+        .map(|&app| {
+            let handoff = options.hook
+                && app.supports_handoff()
+                && if ask { options.handoff } else { connect::has_handoff(app) };
+            (app, Options { handoff, ..options })
+        })
+        .collect();
+    let planned = show_plan(&chosen);
+    if flags.yes && options.hook && harnesses.iter().any(|app| app.supports_handoff()) {
+        let enabled: Vec<_> =
+            chosen.iter().filter(|(_, o)| o.handoff).map(|(app, _)| app.title()).collect();
+        if enabled.is_empty() {
+            println!("Handoff stays off. To turn it on, run atticdb connect <app> --handoff.");
+        } else {
+            println!("Handoff stays on for {}.", enabled.join(" and "));
+        }
+    }
     if let Some(seed) = &seed {
         seed.show();
     }
@@ -199,7 +217,6 @@ pub fn run(flags: Flags) -> u8 {
             }
         }
     }
-    let chosen: Vec<(Harness, Options)> = harnesses.iter().map(|h| (*h, options)).collect();
     apply(&chosen, seed.as_ref())
 }
 
@@ -330,6 +347,15 @@ fn choose(
         }
         None => Notes::Auto,
     };
+    let handoff = ask
+        && hook
+        && harnesses.iter().any(|app| app.supports_handoff())
+        && asker.ask(
+            &format!("{} Turn on handoff? [y/N] ", connect::HANDOFF_NOTICE),
+            false,
+            yes_no,
+            hint,
+        )?;
     let cwd = std::env::current_dir().ok();
     let seed = cwd.filter(|_| !flags.no_import).and_then(|cwd| seed::plan(&cwd));
     // A plan with nothing to set still shows its skips, with no question.
@@ -339,7 +365,7 @@ fn choose(
         }
         seed => seed,
     };
-    Ok(Some((harnesses, Options { force: false, hook, notes }, seed)))
+    Ok(Some((harnesses, Options { force: false, hook, notes, handoff }, seed)))
 }
 
 /// Prints `report`'s lines under its app, then its error and warnings. Lines in `shown` are
@@ -363,12 +389,12 @@ fn show(harness: Harness, report: &Report, shown: &mut Vec<String>, stopped: &st
 /// Prints the plan: 1 line per file and part, for each app. VS Code and Copilot CLI share 2
 /// files, so their lines show once.
 /// Returns the exit code the plan gives, by [`code`].
-fn show_plan(harnesses: &[Harness], options: Options) -> u8 {
+fn show_plan(chosen: &[(Harness, Options)]) -> u8 {
     println!("Plan:");
     let (mut shown, mut reports) = (Vec::new(), Vec::new());
-    for &harness in harnesses {
+    for &(harness, options) in chosen {
         // Copilot CLI goes first, by `ORDER`. Once its plan adds its entry, VS Code reads that.
-        let copilot = harnesses.iter().zip(&reports).any(|(other, report): (_, &Report)| {
+        let copilot = chosen.iter().zip(&reports).any(|((other, _), report): (_, &Report)| {
             *other == Harness::Copilot && report.stopped.is_none()
         });
         let report = match harness {
@@ -391,8 +417,7 @@ fn show_plan(harnesses: &[Harness], options: Options) -> u8 {
             println!("  {}", connect::CODEX_WINDOWS);
         }
     }
-    let shared = harnesses.iter().any(|h| matches!(h, Harness::Vscode | Harness::Copilot));
-    if !options.hook && shared {
+    if chosen.iter().any(|(h, o)| !o.hook && matches!(h, Harness::Vscode | Harness::Copilot)) {
         println!("VS Code and Copilot CLI always get the sessionStart hook.");
     }
     code(&reports)

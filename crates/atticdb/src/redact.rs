@@ -5,6 +5,8 @@
 //! matches again. Text shaped like a placeholder is scanned like any other, so it can't hide a
 //! secret. It is best effort: a secret that was changed, split or encoded gets through.
 
+mod history;
+
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -386,9 +388,65 @@ mod tests {
         let bearer = "a.b-c~d+e/f=".repeat(2);
         let cert = format!("-----BEGIN {0}-----\nabc\n-----END {0}-----", "CERTIFICATE");
         let url = |user: &str, password: &str| format!("https://{user}:{password}@host/x");
+        let history = "handoff only";
+        let hidden = "[secret:credential]";
 
         // An empty expected text means the input stays as it is.
         let rows = [
+            (
+                "assignment",
+                "DB_PASSWORD=private".into(),
+                "DB_PASSWORD=[secret:credential]",
+                history,
+            ),
+            ("colon", "PASSWD: private".into(), "PASSWD: [secret:credential]", history),
+            ("quoted", "a_secret='private text'".into(), "a_secret=[secret:credential]", history),
+            (
+                "JSON",
+                r#"{"apiKey":"private"}"#.into(),
+                r#"{"apiKey":[secret:credential]}"#,
+                history,
+            ),
+            (
+                "access",
+                "access_key=private private_key: private".into(),
+                "access_key=[secret:credential] private_key: [secret:credential]",
+                history,
+            ),
+            (
+                "flags",
+                "--password private --token=private".into(),
+                "--password [secret:credential] --token=[secret:credential]",
+                history,
+            ),
+            ("curl", "curl -u me:private".into(), "curl -u [secret:credential]", history),
+            (
+                "short bearer",
+                "Authorization: Bearer private".into(),
+                "Authorization: Bearer [secret:credential]",
+                history,
+            ),
+            (
+                "ANSI and invisible",
+                "P\u{200b}ASS\x1b[31mWORD\x1b[0m=private".into(),
+                "PASSWORD=[secret:credential]",
+                history,
+            ),
+            ("AWS secret", "aB1+/".repeat(8), hidden, history),
+            (
+                "shared headers",
+                "curl -H 'X-Api-Key: sample' -u a:b".into(),
+                "curl -H 'X-Api-Key: [secret:api-key]' -u [secret:credential]",
+                history,
+            ),
+            ("normal prose", "the token budget is 200. password reset page".into(), "", history),
+            ("upstream", "git push -u origin".into(), "", history),
+            ("count", "max_tokens=4096".into(), "", history),
+            ("rust path", "Tokenizer::new()".into(), "", history),
+            ("parser call", "token = parser.next()".into(), "", history),
+            ("header example", "X-Api-Key: required".into(), "", history),
+            ("key assignment", "X_API_KEY: private".into(), "X_API_KEY: [secret:credential]", history),
+            ("password punctuation", "--password foo.bar()".into(), "--password [secret:credential]", history),
             ("github", format!("use {github}."), "use [secret:github-token].", "github-token=1"),
             ("github, 34", format!("ghp_{}", "x1".repeat(17)), "", ""),
             ("github in a word", format!("my{github} x-{github} x_{github}"), "", ""),
@@ -647,6 +705,11 @@ mod tests {
         ];
         for (case, input, expected, counted) in rows {
             let expected = if expected.is_empty() { input.as_str() } else { expected };
+            if counted == history {
+                assert_eq!(redactor.history(&input), expected, "{case}");
+                assert_eq!(redactor.history(expected), expected, "{case}: twice");
+                continue;
+            }
             let mut found = Counts::new();
             let output = redactor.text(&input, &mut found);
             assert_eq!(output, expected, "{case}");

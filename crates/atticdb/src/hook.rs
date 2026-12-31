@@ -1,7 +1,7 @@
 //! `atticdb hook session-start`: the session-start hook of Copilot, Claude Code, Codex and
 //! Gemini CLI. It prints a small block of the user's rules, this repo's facts and its recent
 //! notes, which the harness adds to the chat. The block's text depends only on the repo name
-//! and memory, so the prompt prefix stays the same.
+//! and memory. The optional handoff follows that stable prefix.
 //!
 //! `atticdb hook post-compact`: Claude Code's PostCompact hook. It saves the compaction
 //! summary as a Claude Code note in the repo's session, with a pointer to the transcript.
@@ -57,8 +57,9 @@ const MAX_SUMMARY: usize = 16_000;
 /// it runs with no shell to set a variable. So does Gemini CLI's, which runs in PowerShell
 /// there. While capture is paused for every app, or for an app this hook serves, it prints
 /// `{}` and says so on stderr. With no `--harness` it serves VS Code and Copilot CLI, which
-/// share 1 hook. Returns exit code 0.
-pub fn session_start(harness: Option<&str>, home: Option<&str>) -> u8 {
+/// share 1 hook. With `handoff`, Claude Code and Codex can receive the other app's history.
+/// Returns exit code 0.
+pub fn session_start(harness: Option<&str>, home: Option<&str>, handoff: bool) -> u8 {
     let start = Instant::now();
     let (specific, apps) = match harness {
         None => (false, [Harness::Vscode, Harness::Copilot].map(Harness::agent).to_vec()),
@@ -80,7 +81,7 @@ pub fn session_start(harness: Option<&str>, home: Option<&str>) -> u8 {
     };
     hard_stop(start, "session-start", true);
     let stdin = std::io::stdin().lock().take(MAX_INPUT);
-    let block = |lookup| block(stdin, start + BUDGET, &lookup, &apps);
+    let block = |lookup| block(stdin, start + BUDGET, &lookup, &apps, handoff);
     let output = match lookup(home).and_then(block) {
         Ok(Some(block)) if specific => json!({"hookSpecificOutput":
             {"hookEventName": "SessionStart", "additionalContext": block}}),
@@ -220,6 +221,7 @@ fn block(
     deadline: Instant,
     lookup: &Lookup,
     apps: &[&str],
+    handoff: bool,
 ) -> Result<Option<String>, String> {
     let input = first_value(input)?;
     let cwd = input["cwd"].as_str().ok_or("stdin has no cwd string")?;
@@ -233,7 +235,32 @@ fn block(
         let _ = writeln!(std::io::stderr(), "atticdb: hook session-start: {message}");
         return Ok(None);
     }
-    block_in(home, lookup)
+    let source = match (handoff, apps) {
+        (true, ["codex"]) => Harness::ClaudeCode,
+        (true, ["claude-code"]) => Harness::Codex,
+        _ => return block_in(home, lookup),
+    };
+    if paused.iter().any(|app| app["agent"] == source.agent()) {
+        return block_in(home, lookup);
+    }
+    // Overlap local reads with memory. A slow or locked disk must not cost the memory block.
+    let folder = Path::new(cwd).to_owned();
+    let starting = input["session_id"].as_str().map(str::to_owned);
+    let until = deadline.min(Instant::now() + Duration::from_millis(150));
+    let (send, receive) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().spawn(move || {
+        if let Some(block) = crate::handoff::latest(source, &folder, starting.as_deref(), until) {
+            let _ = send.send(block);
+        }
+    });
+    let memory = block_in(home, lookup)?;
+    match receive.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        Ok(history) => Ok(Some(match memory {
+            Some(memory) => format!("{memory}\n\n{history}"),
+            None => history,
+        })),
+        Err(_) => Ok(memory),
+    }
 }
 
 /// The block for `repo`, or `None` when memory has nothing for it and no other session has

@@ -36,10 +36,10 @@ fn not_set_up() -> String {
 /// The options a Claude Code, Codex or Gemini CLI install may have been connected with, the
 /// defaults first. Parts are in place when any of them plans no change.
 const CHOSEN: [Options; 4] = [
-    Options { force: false, hook: true, notes: Notes::Auto },
-    Options { force: false, hook: true, notes: Notes::Ask },
-    Options { force: false, hook: false, notes: Notes::Auto },
-    Options { force: false, hook: false, notes: Notes::Ask },
+    Options { force: false, hook: true, handoff: false, notes: Notes::Auto },
+    Options { force: false, hook: true, handoff: false, notes: Notes::Ask },
+    Options { force: false, hook: false, handoff: false, notes: Notes::Auto },
+    Options { force: false, hook: false, handoff: false, notes: Notes::Ask },
 ];
 
 /// The checks' results so far.
@@ -217,7 +217,8 @@ fn app(
         return;
     }
     println!("{}:", title(harness));
-    let plan = plan(harness);
+    let handoff = harness.supports_handoff() && connect::has_handoff(harness);
+    let plan = plan(harness, handoff);
     let name = harness.name();
     let fix = format!("run atticdb setup --harness {name}, or atticdb connect {name}");
     let changes: Vec<&str> = (plan.lines.iter())
@@ -268,6 +269,26 @@ fn app(
             println!("  {what}: not verified: codex not found");
         }
     }
+    if harness.supports_handoff() {
+        let state = if handoff && !plan.hooks_off { handoff_status() } else { "off" };
+        println!("  handoff: {state}");
+    }
+}
+
+fn handoff_status() -> &'static str {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let home = crate::client::HomeReader::in_home("doctor", deadline, &crate::home::Lookup::ENV);
+    let Ok(state) = home.and_then(|mut home| home.pauses()) else { return "unknown" };
+    let paused = state["apps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|app| matches!(app["agent"].as_str(), Some("codex" | "claude-code")));
+    if paused || !state["all"].is_null() {
+        "paused"
+    } else {
+        "on"
+    }
 }
 
 /// What doctor says when Codex's config turns its hooks off.
@@ -282,11 +303,12 @@ const GEMINI_HOOKS_OFF: &str = "Gemini CLI's hooks are off, so memory won't load
 /// The plan for `harness`. For Claude Code, Codex and Gemini CLI, the first of [`CHOSEN`] that
 /// changes nothing, else the defaults' plan. The hooks count as left out on purpose only when
 /// all of them are missing, so a hook that would change is never hidden.
-fn plan(harness: Harness) -> Report {
+fn plan(harness: Harness, handoff: bool) -> Report {
     let in_place = |report: &Report| {
         report.stopped.is_none() && report.lines.iter().all(|line| line.state.in_place())
     };
-    let first = connect::connect(harness, CHOSEN[0], Mode::Plan);
+    let check = |options| connect::connect(harness, Options { handoff, ..options }, Mode::Plan);
+    let first = check(CHOSEN[0]);
     let chosen = matches!(harness, Harness::ClaudeCode | Harness::Codex | Harness::Gemini);
     if in_place(&first) || !chosen {
         return first;
@@ -295,7 +317,7 @@ fn plan(harness: Harness) -> Report {
     let added = connect::State::Added;
     let hookless = first.hook == Some(added) && first.post_compact.is_none_or(|hook| hook == added);
     for options in CHOSEN[1..].iter().filter(|options| options.hook || hookless) {
-        let report = connect::connect(harness, *options, Mode::Plan);
+        let report = check(*options);
         if in_place(&report) {
             return report;
         }

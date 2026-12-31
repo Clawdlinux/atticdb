@@ -109,7 +109,7 @@ fn main() -> ExitCode {
             "connect" => rest.split_first().and_then(|(name, rest)| {
                 connect(
                     Harness::parse(name)?,
-                    flags(rest, &["--notes"], &["--force", "--no-hook", "--dry-run"])?,
+                    flags(rest, &["--notes"], &["--force", "--no-hook", "--dry-run", "--handoff"])?,
                 )
             }),
             "setup" if rest.iter().any(|arg| is_help(Some(arg))) => {
@@ -202,17 +202,16 @@ fn help() -> Option<u8> {
 /// not fail, so a flag with no value passes an empty one, which the hook reports.
 fn hook(args: &[String]) -> Option<u8> {
     let (event, rest) = args.split_first()?;
-    let run: fn(Option<&str>, Option<&str>) -> u8 = match event.as_str() {
-        "session-start" => atticdb::hook::session_start,
-        "post-compact" => atticdb::hook::post_compact,
-        _ => return None,
-    };
-    let (mut harness, mut home) = (None, None);
+    let (mut harness, mut home, mut handoff) = (None, None, false);
     let mut rest = rest.iter();
     while let Some(flag) = rest.next() {
         let value = match flag.as_str() {
             "--harness" => &mut harness,
             "--home" => &mut home,
+            "--handoff" if !handoff && event == "session-start" => {
+                handoff = true;
+                continue;
+            }
             _ => return None,
         };
         if value.is_some() {
@@ -220,7 +219,12 @@ fn hook(args: &[String]) -> Option<u8> {
         }
         *value = Some(rest.next().cloned().unwrap_or_default());
     }
-    Some(run(harness.as_deref(), home.as_deref()))
+    let (harness, home) = (harness.as_deref(), home.as_deref());
+    match event.as_str() {
+        "session-start" => Some(atticdb::hook::session_start(harness, home, handoff)),
+        "post-compact" => Some(atticdb::hook::post_compact(harness, home)),
+        _ => None,
+    }
 }
 
 /// Parses `--name value` pairs and bare switches, each at most once. `None` is a usage error.
@@ -284,7 +288,11 @@ fn connect(harness: Harness, mut flags: HashMap<String, String>) -> Option<u8> {
     }
     let notes = notes(flags.remove("--notes"))?.unwrap_or(Notes::Auto);
     let hook = flags.remove("--no-hook").is_none();
-    Some(atticdb::connect::connect(harness, Options { force, hook, notes }, mode).print())
+    let handoff = flags.remove("--handoff").is_some();
+    if handoff && (!hook || !harness.supports_handoff()) {
+        return None;
+    }
+    Some(atticdb::connect::connect(harness, Options { force, hook, notes, handoff }, mode).print())
 }
 
 /// The value of `--notes`: `Some(None)` when it is not given, `None` when it is not valid.

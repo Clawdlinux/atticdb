@@ -11,6 +11,7 @@ mod gemini;
 mod guide;
 mod plain;
 
+pub(crate) use claude::has_handoff;
 pub use claude::Notes;
 /// What to do after Codex's hook is added.
 pub(crate) use codex::APPROVE as CODEX_APPROVE;
@@ -104,6 +105,8 @@ pub struct Options {
     pub force: bool,
     /// Add the SessionStart hook, and for Claude Code the PostCompact hook too.
     pub hook: bool,
+    /// Add the other app's recent history to this app's SessionStart hook.
+    pub handoff: bool,
     /// Whether notes are saved without asking.
     pub notes: Notes,
 }
@@ -201,6 +204,25 @@ pub enum Harness {
 const COPILOT_SHARED: [Harness; 2] = [Harness::Vscode, Harness::Copilot];
 
 impl Harness {
+    /// Whether this app can receive a handoff.
+    pub fn supports_handoff(self) -> bool {
+        self == Self::ClaudeCode || (self == Self::Codex && !cfg!(windows))
+    }
+
+    pub(crate) fn records(self) -> Option<PathBuf> {
+        match self {
+            Self::ClaudeCode => {
+                check_absolute_env("CLAUDE_CONFIG_DIR").ok()?;
+                Some(claude::config_dir().ok()?.join("projects"))
+            }
+            Self::Codex => {
+                check_absolute_env("CODEX_HOME").ok()?;
+                Some(codex::codex_home().ok()?.join("sessions"))
+            }
+            _ => None,
+        }
+    }
+
     /// Every harness, the first 4 in the order they were added.
     pub const ALL: [Self; 9] = [
         Self::Vscode,
@@ -460,17 +482,27 @@ pub fn detect(harness: Harness) -> bool {
 /// [`plain::connect`]. They read
 /// it only at start, so the report says to restart them.
 pub fn connect(harness: Harness, options: Options, mode: Mode) -> Report {
-    let Options { force, hook, notes } = options;
-    match harness {
-        Harness::ClaudeCode => claude::connect(force, hook, notes, mode),
-        Harness::Codex => codex::connect(hook, notes, mode),
+    let Options { force, hook, notes, handoff } = options;
+    let mut report = match harness {
+        Harness::ClaudeCode => claude::connect(force, hook, notes, handoff, mode),
+        Harness::Codex => codex::connect(hook, notes, handoff, mode),
         Harness::Vscode | Harness::Copilot => connect_shared(harness, force, mode, false),
         Harness::Gemini => gemini::connect(force, hook, notes, mode),
         Harness::Antigravity | Harness::ClaudeDesktop | Harness::Cursor | Harness::Windsurf => {
             plain::connect(harness, force, mode)
         }
+    };
+    if handoff && harness.supports_handoff() && report.hook.is_some_and(State::ok) {
+        report.lines.push(Line::new(State::Unchanged, HANDOFF_NOTICE));
     }
+    report
 }
+
+pub(crate) const HANDOFF_NOTICE: &str =
+    "Handoff lets Codex and Claude Code read each other's local session records for each repo. \
+     It shares your last requests, file names, commands, error lines and the last agent message. \
+     AtticDB removes secrets on a best effort basis. \
+     The text goes to the model provider behind the app you're connecting.";
 
 /// [`connect`] for VS Code in a run that connects Copilot CLI just before, as setup does.
 /// VS Code then reads AtticDB from Copilot CLI's config. So its plan, too, adds no entry to

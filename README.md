@@ -57,6 +57,8 @@ atticdb studio   # a local web page to browse it all
 - **Facts** are rules and decisions under a name, such as `repo/myrepo/tests`. Old values stay in the history.
 - **Notes** are short records an agent saves after a task. Claude Code's compaction summaries are saved too, unless you say no in setup. Full conversations aren't.
 - **At chat start**, Claude Code, Codex, Copilot CLI, VS Code and Gemini CLI get your rules, the repo's facts and the 5 newest notes, up to 6,000 characters. Codex needs you to approve the hook once, and has no hook on Windows yet. Cursor, Windsurf, Antigravity and Claude Desktop look things up through MCP tools.
+- **[Handoff](crates/atticdb/README.md#automatic-handoff)** lets Claude Code and Codex pick up where the other stopped. It's off by default.
+  If you opt in, text from the other app's local session record goes to the receiving app's model provider.
 - **When 2 agents change 1 fact**, the stale write is refused. The agent gets the current value and merges. The shell's `fact set` always overwrites.
 - **A write is confirmed only after it is synced to disk.**
 

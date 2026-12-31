@@ -144,6 +144,7 @@ fn setup_plans_then_connects_every_app_it_finds() {
          Codex:\n  {h}/.codex/config.toml: add the MCP entry\n  \
          {h}/.codex/hooks.json: add the SessionStart hook\n  \
          {h}/.codex/AGENTS.md: add the atticdb guide\n\
+         Handoff stays off. To turn it on, run atticdb connect <app> --handoff.\n\
          Dry run: nothing was written.\n"
     );
     assert_eq!(out, plan);
@@ -285,7 +286,7 @@ fn setup_asks_and_stops_without_answers() {
     let codex_home = [("CODEX_HOME", "rel")];
     let skipped = "\n  SessionStart hook: skipped, ";
     let rows: [Row<'_>; 26] = [
-        ("claude-code and codex", &[], &terminal, &path, "claude-code,codex\n\nn\ny\n", 0, ""),
+        ("claude-code and codex", &[], &terminal, &path, "claude-code,codex\n\nn\n\ny\n", 0, ""),
         ("declined", &[], &terminal, &path, "codex\nn\n\nno\n", 0, "n] Nothing changed."),
         ("Apply empty", &cursor, &terminal, &path, "\n", 0, "Applying:"),
         ("Apply yes", &cursor, &terminal, &path, "YeS\n", 0, "Applying:"),
@@ -518,8 +519,9 @@ fn setup_asks_and_stops_without_answers() {
         }
         let asked = "Which apps? [copilot,vscode,claude-code,codex] Load memory at chat start, \
                      and save Claude Code's compaction summaries? [Y/n] Save notes without asking? (Claude Code and Codex. Saving \
-                     a rule always asks.) [Y/n] Plan:\nClaude Code:\n";
+                     a rule always asks.) [Y/n] ";
         assert!(out.starts_with(asked), "{case}: {out}");
+        assert!(out.contains("Turn on handoff? [y/N] Plan:\nClaude Code:\n"), "{case}: {out}");
         assert!(out.contains("Apply? [Y/n] Applying:\n"), "{case}: {out}");
         assert!(out.contains("\n2 connected, 0 with skipped parts.\n"), "{case}: {out}");
         assert!(out.contains("\n  Claude Code: ok\n  Codex: ok\n"), "{case}: {out}");
@@ -863,7 +865,7 @@ fn doctor_checks_an_install_and_writes_nothing() {
         format!("Claude Code:\n  parts: 2 would change, {}\n", fix("claude-code")),
         format!("    {}: update the SessionStart hook\n", settings.display()),
         format!("    {}: update the PostCompact hook\n", settings.display()),
-        format!("  binary: stale, {}\n{}", fix("claude-code"), gone(&settings)),
+        format!("  binary: stale, {}\n{}  handoff: off\n", fix("claude-code"), gone(&settings)),
         format!("Codex:\n  parts: 1 would change, {}\n", fix("codex")),
         format!("    {}: update the MCP entry\n", toml.display()),
         format!("  binary: stale, {}\n{}  hook: ok\n", fix("codex"), gone(&toml)),
@@ -871,7 +873,7 @@ fn doctor_checks_an_install_and_writes_nothing() {
             "  codex mcp get atticdb: codex mcp get atticdb --json does not show {}",
             json!(exe)
         ),
-        format!(" mcp --agent codex\n{sandbox}"),
+        format!(" mcp --agent codex\n  handoff: off\n{sandbox}"),
     ];
     let mode =
         format!("  {z} (ATTICDB_HOME is not set): {z} must be a directory owned by uid {uid}");
