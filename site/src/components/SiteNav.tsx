@@ -12,7 +12,6 @@ export default function SiteNav() {
       </Link>
       <nav className={styles.links} aria-label="Main navigation">
         <Link href={siteHref("/pricing")}>Pricing</Link>
-        <Link href={siteHref("/compare")}>Compare</Link>
         <Link href={siteHref("/benchmarks")}>Benchmarks</Link>
         <Link href={siteHref("/blog")}>Blog</Link>
         <a href={DOCS_URL}>Docs</a>

@@ -7,7 +7,6 @@ const LINKS = [
   { label: "Discord", href: DISCORD_URL },
   { label: "Docs", href: DOCS_URL },
   { label: "Pricing", href: "/pricing" },
-  { label: "Compare", href: "/compare" },
   { label: "Benchmarks", href: "/benchmarks" },
   { label: "Blog", href: "/blog" },
   { label: "Issues", href: `${GITHUB_URL}/issues` },

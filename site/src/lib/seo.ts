@@ -4,7 +4,7 @@ import { docCanonical, findDoc } from "@/content/docs";
 import type { Qa } from "@/content/faq";
 import { absoluteUrl, GITHUB_URL, SITE_URL } from "@/lib/site";
 
-type PagePath = "/" | "/pricing" | "/compare" | "/benchmarks" | "/blog";
+type PagePath = "/" | "/pricing" | "/benchmarks" | "/blog";
 type PageSeo = {
   path: PagePath;
   title: string;
@@ -32,16 +32,10 @@ export const PAGES: PageSeo[] = [
       "AtticDB is free on your own disk, forever. Cloud sync, backups and team memory are planned. No per-memory or per-call fees.",
   },
   {
-    path: "/compare",
-    title: "AtticDB vs Mem0, Zep, Letta and Supermemory",
-    description:
-      "How AtticDB compares with Mem0, Zep, Letta, Supermemory, Redis Agent Memory, Cognee and Engram. Sourced facts, including where we lose.",
-  },
-  {
     path: "/benchmarks",
-    title: "AtticDB benchmarks: durable acks vs Redis and SQLite",
+    title: "AtticDB benchmark: 8 agents, 200 edits, 0 lost",
     description:
-      "Durable acks per second and latency for AtticDB, Redis, Valkey, DiceDB and SQLite on NVMe and Premium SSD v2. 7 runs, raw data linked.",
+      "8 agents edited the same 4 notes at once. AtticDB lost 0 of 200 saved edits, in all 5 runs. See how the test works and get the raw data.",
   },
   {
     path: "/blog",

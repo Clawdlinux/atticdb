@@ -62,7 +62,7 @@ export function llmsTxt(pages, posts) {
   lines.push("", "## Docs", "");
   for (const page of pages) lines.push(`- [${page.title}](${docMdUrl(page.slug)}): ${page.description}`);
   lines.push("", "## Optional", "");
-  for (const [path, title] of [["/benchmarks", "Benchmarks"], ["/compare", "Compare"], ["/pricing", "Pricing"]]) {
+  for (const [path, title] of [["/benchmarks", "Benchmarks"], ["/pricing", "Pricing"]]) {
     const page = PAGES.find((p) => p.path === path);
     lines.push(`- [${title}](${SITE_URL}${path})${page ? `: ${page.description}` : ""}`);
   }

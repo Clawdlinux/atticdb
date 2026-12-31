@@ -32,7 +32,6 @@ beforeEach(() => {
     "sitemap.xml": "MAINMAP",
     "robots.txt": "MAINROBOTS",
     "pricing.html": "PRICING",
-    "compare.html": "COMPARE",
     "benchmarks.html": "BENCHMARKS",
     "_next/static/x.js": "SHARED SCRIPT",
   })) write(join(out, path), content);
@@ -48,7 +47,7 @@ describe("buildDocsOut", () => {
     expect(readFileSync(join(docsOut, "sitemap.xml"), "utf8")).toBe("DOCSMAP");
     expect(readFileSync(join(docsOut, "robots.txt"), "utf8")).toBe("DOCSROBOTS");
     expect(readFileSync(join(docsOut, "_next/static/x.js"), "utf8")).toBe("SHARED SCRIPT");
-    for (const path of ["pricing.html", "compare.html", "benchmarks.html", "index.txt", "docs.html", "docs"]) {
+    for (const path of ["pricing.html", "benchmarks.html", "index.txt", "docs.html", "docs"]) {
       expect(existsSync(join(docsOut, path)), path).toBe(false);
     }
     expect(readFileSync(join(out, "index.html"), "utf8")).toBe("MAIN");
