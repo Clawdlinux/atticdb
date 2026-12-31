@@ -1,0 +1,49 @@
+[
+  {
+    "name": "invalid token",
+    "replies": [{"status": 401, "body": "Unauthorized\n"}],
+    "error": "Unauthorized"
+  },
+  {
+    "name": "402 with JSON detail",
+    "replies": [{"status": 402, "body": {"error": "Request denied", "message": "Contact support"}}],
+    "error": "HTTP402",
+    "message": "Contact support"
+  },
+  {
+    "name": "413 with text detail",
+    "replies": [{"status": 413, "body": "Try another request\n"}],
+    "error": "TooLarge",
+    "message": "Try another request"
+  },
+  {
+    "name": "retry after the deadline",
+    "replies": [{"status": 429, "retry_after": 60, "body": {"error": "Busy"}}],
+    "error": "RateLimited"
+  },
+  {
+    "name": "throttled write keeps its key",
+    "replies": [
+      {"status": 429, "retry_after": 1, "body": "Busy\n"},
+      {"status": 429, "body": "Busy\n"},
+      {"status": 429, "retry_after": "1 Jan 2026 1.2.3.4 GMT", "body": {"error": "Busy"}},
+      {"status": 200, "chunked": true, "body": {"outcome": "committed", "deduplicated": false, "txn": 1, "first_lsn": 1, "last_lsn": 1, "seqs": [1]}}
+    ]
+  },
+  {
+    "name": "throttled read",
+    "read": true,
+    "replies": [
+      {"status": 429, "retry_after": 0, "body": {"error": "Busy"}},
+      {"status": 200, "body": {"hits": [], "next": null}}
+    ]
+  },
+  {
+    "name": "refusal cannot settle an unclear write",
+    "replies": [
+      {"status": 413, "body": {"outcome": "unknown", "error": "too_large"}},
+      {"status": 429, "retry_after": 60, "body": "Busy\n"}
+    ],
+    "error": "OutcomeUnknown"
+  }
+]

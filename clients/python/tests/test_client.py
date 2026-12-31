@@ -1,10 +1,12 @@
+import json
 import os
 import socket
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
-from helpers import TOKEN, send_without_reading, trickle, turns, wait_for
+from helpers import TOKEN, replies, send_without_reading, trickle, turns, wait_for
 from atticdb_client import Client, Conflict, Error, NotCommitted, OutcomeUnknown
 
 
@@ -13,7 +15,9 @@ def contents(client, session):
 
 
 @pytest.mark.parametrize("listener", ["http", "unix"])
-def test_append_retry_and_window(server, listener):
+def test_append_retry_and_window(server, listener, monkeypatch):
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("NO_PROXY", "")
     client = Client(server.url[listener], TOKEN)
     health = client.health()
     assert {"status": health["status"], "instance": health["instance"]} == {
@@ -37,7 +41,6 @@ def test_append_retry_and_window(server, listener):
     for max_bytes, expect, truncated in [
         (1 << 20, ["one", "two" * 10, "three" * 10], False),
         (80, ["two" * 10, "three" * 10], True),
-        (10, [], True),
     ]:
         window = client.window("a", "s", last=10, max_bytes=max_bytes)
         assert [t["content"] for t in window["turns"]] == expect, max_bytes
@@ -46,9 +49,21 @@ def test_append_retry_and_window(server, listener):
     with pytest.raises(NotCommitted, match="idem_key must be 1 to 128 bytes"):
         client.append("a", "empty-key", turns("x"), idem_key="")
     assert contents(client, "empty-key") == []
-    since = client.window("a", "s", since_seq=first["seqs"][1], limit=1)["turns"]
-    assert [t["seq"] for t in since] == first["seqs"][1:2]
-    for url in ("http://10.0.0.1:80", "http://127.0.0.1.evil:1", "https://127.0.0.1:1"):
+    with pytest.raises(NotCommitted) as invalid:
+        client.append("a", "s", turns("\ud800"), idem_key="invalid")
+    assert invalid.value.idem_key == "invalid"
+    with pytest.raises(Error, match="max_bytes"):
+        client.window("a", "s", last=10, max_bytes=10)
+    since = client.window("a", "s", since_seq=first["seqs"][1], limit=1)
+    assert [t["seq"] for t in since["turns"]] == first["seqs"][1:2] and since["next"] == 3
+    page = client.window("a", "s", since_seq=1, max_bytes=50)
+    assert page["truncated"] and page["next"] == 3
+    tail = client.window("a", "s", since_seq=page["next"])
+    assert [t["seq"] for t in tail["turns"]] == [3] and tail["next"] is None
+    Client("https://example.org", TOKEN)
+    with pytest.raises(ValueError, match="path"):
+        Client("https://example.org/v1", TOKEN)
+    for url in ("http://10.0.0.1:80", "http://127.0.0.1.evil:1"):
         with pytest.raises(ValueError, match="cleartext"):
             Client(url, TOKEN)
     # vsock CIDs and ports are 32 bits, past TCP's 65535.
@@ -64,10 +79,18 @@ def test_append_retry_and_window(server, listener):
         client.append("a", "nul", turns(nul))
     window = client.window("a", "nul", last=2, max_bytes=2 << 20)
     assert [turn["content"] for turn in window["turns"]] == [nul, nul]
+    client.append("a", "big", turns("x" * (1500 << 10)))
+    with pytest.raises(Error, match="max_bytes"):
+        client.window("a", "big", since_seq=1)
     # The 2 s reserve holds for the first attempt too: nothing is sent.
     with pytest.raises(NotCommitted, match="less than 2 s left"):
         Client(server.url[listener], TOKEN, retry_deadline=1).append("a", "late", turns("x"))
     assert contents(client, "late") == []
+
+    page = client.export(max_bytes=65536)
+    assert page["next"] and page["chunks"]
+    more = client.export(after=page["next"], max_bytes=65536)
+    assert more["at"] == page["at"] and more["chunks"][0]["offset"] == page["next"]["offset"] > 0
 
 
 @pytest.mark.parametrize("listener", ["http", "unix"])
@@ -138,6 +161,30 @@ def test_retry_survives_server_restart(server):
         receipt = call.result()
     assert receipt["deduplicated"] is True and len(receipt["seqs"]) == 1
     assert contents(client, "s") == ["once"]
+
+
+CASES = json.loads((Path(__file__).resolve().parents[2] / "replies.json").read_text())
+
+
+@pytest.mark.parametrize("case", CASES, ids=lambda case: case["name"])
+def test_http_replies(case):
+    rows = case["replies"]
+    with replies(rows) as (url, calls):
+        client = Client(url, TOKEN, retry_deadline=4)
+        if "error" in case:
+            with pytest.raises(Error) as caught:
+                client.append("a", "s", turns("hello"))
+            assert type(caught.value).__name__ == case["error"]
+            assert case.get("message", "") in str(caught.value)
+            assert caught.value.idem_key == json.loads(calls[0][1])["idem_key"]
+        elif case.get("read"):
+            assert client.search("hello") == rows[-1]["body"]
+        else:
+            assert client.append("a", "s", turns("hello"))["seqs"] == [1]
+        assert len(calls) == len(rows)
+        assert all(body == calls[0][1] for _, body in calls)
+        if len(rows) > 1:
+            assert calls[1][0] - calls[0][0] >= rows[0].get("retry_after", 0)
 
 
 WRITES = {

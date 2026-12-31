@@ -7,6 +7,7 @@ import socket
 import subprocess
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 TOKEN = "token-a-0123456789abcdefghijklmnopqrstuv"
 BIN = os.path.abspath(os.environ["ATTICDB_BIN"])
@@ -29,6 +30,42 @@ def wait_for(check, what, timeout=30.0):
 
 def turns(*contents):
     return [{"role": "user", "content": content} for content in contents]
+
+
+@contextlib.contextmanager
+def replies(rows):
+    calls = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            row = rows[min(len(calls), len(rows) - 1)]
+            calls.append((time.monotonic(), self.rfile.read(int(self.headers.get("Content-Length", 0)))))
+            body = row["body"]
+            data = (body if isinstance(body, str) else json.dumps(body)).encode()
+            self.send_response(row["status"])
+            if "retry_after" in row:
+                self.send_header("Retry-After", str(row["retry_after"]))
+            if row.get("chunked"):
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                for chunk in (data[:4], data[4:]):
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+                self.wfile.write(b"0\r\n\r\n")
+            else:
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        do_GET = do_POST
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,))
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}", calls
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 class Server:

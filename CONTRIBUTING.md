@@ -71,6 +71,7 @@ An app with another format takes more work. `jsonedit.rs` refuses comments, so A
 
 - Rust: [rust-toolchain.toml](rust-toolchain.toml) pins the version and adds rustfmt and clippy. Run `rustup toolchain install` in the repo, as CI does.
 - Python 3 with pytest runs the Python client, research and installer tests. `python3 -m pip install -r clients/python/requirements-test.txt` installs the pinned pytest. CI uses Python 3.12.
+- Node 20 or newer and npm run the TypeScript client tests.
 - On Linux, CI also runs `shellcheck install.sh`.
 - [ci.yml](.github/workflows/ci.yml) holds the exact commands CI runs. If this file and ci.yml differ, ci.yml wins.
 - [TESTING.md](TESTING.md) says what gets a test and how to write it.
@@ -92,6 +93,7 @@ python3 -m pip install -r clients/python/requirements-test.txt
 cargo test -p atticdb --release --features fault-inject --test it -- --include-ignored
 cargo build -p atticdb --release --features fault-inject
 ATTICDB_BIN=target/release/atticdb python3 -m pytest clients/python/tests
+(cd clients/typescript && npm ci && ATTICDB_BIN=../../target/release/atticdb npm test)
 ATTICDB_BIN=target/release/atticdb python3 -m pytest tests/compat
 python3 -m pytest research/ctxcache/tests
 ATTICDB_BIN="$PWD/target/release/atticdb" python3 -m pytest research/locomo_retrieval/tests

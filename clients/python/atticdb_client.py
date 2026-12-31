@@ -5,14 +5,19 @@ Writes follow the outcome rule: a call returns a `committed` receipt, raises
 be saved. Only `committed` replaces `unknown`, as in `crates/atticdb/src/outcome.rs`.
 """
 
+import http.client
+import io
 import ipaddress
 import json
 import random
+import re
 import secrets
 import socket
+import ssl
 import threading
 import time
 import urllib.parse
+from email.utils import parsedate_to_datetime
 
 FIRST_BACKOFF = 0.05
 MAX_BACKOFF = 2.0
@@ -36,6 +41,25 @@ class NotCommitted(Error):
 
 class Conflict(NotCommitted):
     """A fact write's `if_lsn` did not match the key's current LSN. Nothing was written."""
+
+
+class Unauthorized(NotCommitted):
+    """Check the bearer token."""
+
+
+class HTTP402(NotCommitted):
+    """The server refused this request with HTTP 402."""
+
+
+class TooLarge(NotCommitted):
+    """The server refused this request with HTTP 413."""
+
+
+class RateLimited(NotCommitted):
+    """The next attempt would exceed the retry deadline."""
+
+
+REFUSALS = {401: Unauthorized, 402: HTTP402, 413: TooLarge, 429: RateLimited}
 
 
 class OutcomeUnknown(Error):
@@ -64,29 +88,56 @@ def _connect(family, address, deadline):
     return sock
 
 
-def _connect_tcp(host, port, deadline):
-    """Tries each address in turn, each with only what is left of one connect budget.
-    Every resolved address must be loopback: the token travels in cleartext."""
+def _connect_tcp(host, port, deadline, tls=None):
+    """Share the connect budget across addresses and the TLS handshake."""
     error = OSError(f"{host} has no address")
     infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     for *_, address in infos:
-        if not ipaddress.ip_address(address[0]).is_loopback:
+        if tls is None and not ipaddress.ip_address(address[0]).is_loopback:
             raise OSError(f"{address[0]} is not loopback; http sends the token in cleartext")
     for family, _, _, _, address in infos:
         try:
-            return _connect(family, address, deadline)
+            sock = _connect(family, address, deadline)
         except OSError as failed:
             error = failed
+            continue
+        if tls is None:
+            return sock
+        with sock:
+            sock.settimeout(_left(deadline))
+            return tls.wrap_socket(sock, server_hostname=host)
     raise error
 
 
-def _recv(sock, deadline):
-    """One read, bounded by what is left of the deadline."""
-    sock.settimeout(_left(deadline))
-    chunk = sock.recv(1 << 16)
-    if not chunk:
-        raise ConnectionError("connection closed before the whole response")
-    return chunk
+def _retry_after(value):
+    if not value:
+        return 0
+    if value.isascii() and value.isdigit():
+        return float(value)
+    # Older email parsers can raise non-parse exceptions on malformed dates.
+    if not re.fullmatch(r"[A-Za-z]{3}, \d\d [A-Za-z]{3} \d{4} \d\d:\d\d:\d\d GMT", value):
+        return 0
+    try:
+        return max(0, parsedate_to_datetime(value).timestamp() - time.time())
+    except (TypeError, ValueError, OverflowError, OSError):
+        return 0
+
+
+class _Reader(io.RawIOBase):
+    """Bound each socket read inside HTTPResponse by the original deadline."""
+
+    def __init__(self, sock, deadline):
+        self.sock, self.deadline = sock, deadline
+
+    def makefile(self, mode):
+        return io.BufferedReader(self, 1 << 16)
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        self.sock.settimeout(_left(self.deadline))
+        return self.sock.recv_into(buffer)
 
 
 def _u32(text):
@@ -96,7 +147,7 @@ def _u32(text):
 
 
 class Client:
-    """Talks to `http://127.0.0.1:<port>`, `unix:///path` or `vsock://<cid>:<port>`."""
+    """Talks over HTTPS, loopback HTTP, a Unix socket or vsock."""
 
     def __init__(self, url, token, retry_deadline=30.0):
         if not (token.isascii() and token.isprintable()):
@@ -105,6 +156,7 @@ class Client:
         # Each thread keeps its own read connection, so threads never share a socket.
         self._kept = threading.local()
         parts = urllib.parse.urlsplit(url)
+        self._host = "localhost"
         if parts.scheme == "unix" and not parts.netloc and parts.path.startswith("/"):
             self._connect = lambda deadline: _connect(socket.AF_UNIX, parts.path, deadline)
         elif parts.scheme == "vsock":
@@ -114,16 +166,18 @@ class Client:
             if not hasattr(socket, "AF_VSOCK"):
                 raise ValueError("vsock:// needs socket.AF_VSOCK, which this platform lacks")
             self._connect = lambda deadline: _connect(socket.AF_VSOCK, address, deadline)
-        elif parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost", "::1"):
-            # The token travels in cleartext, so http takes loopback only.
-            host, port = parts.hostname, parts.port or 80
-            self._connect = lambda deadline: _connect_tcp(host, port, deadline)
+        elif parts.scheme in ("https", "http") and parts.hostname:
+            if parts.username is not None or parts.path not in ("", "/") or parts.query or parts.fragment:
+                raise ValueError("use only the server origin, e.g. https://example.org, without a path or credentials")
+            host = parts.hostname.encode("idna").decode()
+            tls = ssl.create_default_context() if parts.scheme == "https" else None
+            if tls is None and host not in ("127.0.0.1", "localhost", "::1"):
+                raise ValueError("http sends the token in cleartext; use loopback or https")
+            port = parts.port or (443 if tls else 80)
+            self._host = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+            self._connect = lambda deadline: _connect_tcp(host, port, deadline, tls)
         else:
-            raise ValueError(
-                "url must be unix:///path, vsock://<cid>:<port> or "
-                "http://<127.0.0.1, localhost or [::1]>:<port>; "
-                "http sends the token in cleartext"
-            )
+            raise ValueError("use https, loopback http, unix or vsock")
 
     def __repr__(self):
         return f"Client({self._url!r})"
@@ -155,11 +209,18 @@ class Client:
         key = secrets.token_hex(16) if idem_key is None else idem_key
         key = resume.idem_key if resume else key
         body = {**{k: v for k, v in body.items() if v is not None}, "idem_key": key}
-        body = json.dumps(body).encode()
+        try:
+            body = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+        except UnicodeEncodeError:
+            if resume:
+                raise resume from None
+            error = NotCommitted("not_committed: request contains a lone surrogate")
+            error.idem_key = key
+            raise error from None
         deadline = time.monotonic() + self.retry_deadline
         state, backoff, reasons = "unknown" if resume else None, FIRST_BACKOFF, []
         while True:
-            sent, _, reply, detail = self._attempt("POST", target, body, deadline)
+            sent, status, reply, detail = self._attempt("POST", target, body, deadline)
             # Every distinct reason, in order: the last alone depends on timing.
             reasons += [] if detail in reasons else [detail]
             detail = "; ".join(reasons)
@@ -170,24 +231,41 @@ class Client:
                 return {**dict.fromkeys(receipt), **reply, "receipt_missing": missing}
             unclear = state == "unknown" or outcome != "not_committed"
             state = "unknown" if unclear else "not_committed"
-            if (state == "not_committed" and sent) or (
-                time.monotonic() + backoff + MIN_ATTEMPT > deadline
+            after = reply["retry_after"] if status == 429 else 0
+            if (state == "not_committed" and sent and status != 429) or (
+                time.monotonic() + max(after, backoff) + MIN_ATTEMPT > deadline
             ):
                 if state == "unknown":
                     error = OutcomeUnknown(f"unknown: the write may be saved ({detail})")
                 else:
-                    kind = Conflict if reply and reply.get("error") == "conflict" else NotCommitted
+                    kind = REFUSALS.get(status, NotCommitted)
+                    if reply and reply.get("error") == "conflict":
+                        kind = Conflict
                     error = kind(f"not_committed: nothing was written ({detail})")
                 error.idem_key = key
                 raise error
-            time.sleep(backoff / 2 + random.uniform(0, backoff / 2))
+            time.sleep(max(after, random.uniform(backoff / 2, backoff)))
             backoff = min(backoff * 2, MAX_BACKOFF)
 
     def window(self, agent, session, last=None, since_seq=None, limit=None, max_bytes=None):
         """Reads a session window: pass `last`, or `since_seq` with an optional `limit`."""
         query = _query(agent=agent, session=session, last=last, since_seq=since_seq,
                        limit=limit, max_bytes=max_bytes)
-        return self._read(f"/v1/window?{query}", (200,))
+        page = self._read(f"/v1/window?{query}", (200,))
+        rows = page["turns"]
+        if page["truncated"] and not rows:
+            raise Error("No turn fits in this window. Increase max_bytes and retry.")
+        full = len(rows) == min(limit if limit is not None else 1000, 1000)
+        more = since_seq is not None and rows and (page["truncated"] or full)
+        page["next"] = rows[-1]["seq"] + 1 if more else None
+        return page
+
+    def export(self, after=None, max_bytes=None):
+        """Read 1 Markdown page. Pass `next` as `after` until it is None."""
+        cursor = {k if k in ("at", "skip", "offset") else "after_" + k: v
+                  for k, v in (after or {}).items()}
+        query = _query(format="markdown", max_bytes=max_bytes, **cursor)
+        return self._read(f"/v1/export?{query}", (200,))
 
     def fact_get(self, key):
         """Returns the key's current value, or None when it has none."""
@@ -216,10 +294,16 @@ class Client:
 
     def _read(self, target, ok):
         deadline = time.monotonic() + self.retry_deadline
-        status, reply, detail = self._read_kept(target, deadline)
-        if status not in ok:
-            raise Error(f"GET {target.partition('?')[0]} failed ({detail})")
-        return reply
+        backoff = FIRST_BACKOFF
+        while True:
+            status, reply, detail = self._read_kept(target, deadline)
+            if status in ok:
+                return reply
+            delay = max(reply["retry_after"], backoff) if status == 429 else 0
+            if not delay or time.monotonic() + delay + MIN_ATTEMPT > deadline:
+                raise REFUSALS.get(status, Error)(f"GET {target.partition('?')[0]} failed ({detail})")
+            time.sleep(delay)
+            backoff = min(backoff * 2, MAX_BACKOFF)
 
     def _read_kept(self, target, deadline):
         """A GET on this thread's kept connection, opened on first use. Reads repeat safely,
@@ -238,7 +322,7 @@ class Client:
                     return None, None, f"connect failed: {error}"
             try:
                 status, reply, keep = self._exchange(sock, "GET", target, None, deadline, True)
-            except (OSError, ValueError, IndexError) as error:
+            except (OSError, ValueError, http.client.HTTPException) as error:
                 self.close()
                 if fresh:
                     return None, None, f"{type(error).__name__}: {error}"
@@ -274,7 +358,7 @@ class Client:
                 return late
             try:
                 status, reply, _ = self._exchange(sock, method, target, body, deadline)
-            except (OSError, ValueError, IndexError) as error:
+            except (OSError, ValueError, http.client.HTTPException) as error:
                 return True, None, None, f"{type(error).__name__}: {error}"
         if not isinstance(reply, dict):
             return True, None, None, "malformed response"
@@ -282,32 +366,38 @@ class Client:
         return True, status, reply, f"{status} {error}".strip()
 
     def _exchange(self, sock, method, target, body, deadline, keep=False):
-        """Sends one request and reads one `Content-Length` response by `deadline`.
+        """Sends one request and reads a bounded response by `deadline`.
         Returns the status, the JSON reply, and whether the connection may be reused."""
         connection = "keep-alive" if keep else "close"
-        head = f"{method} {target} HTTP/1.1\r\nHost: localhost\r\nConnection: {connection}\r\n"
+        head = f"{method} {target} HTTP/1.1\r\nHost: {self._host}\r\nConnection: {connection}\r\n"
         head += f"Authorization: Bearer {self._token}\r\n"
         if body is not None:
             head += f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n"
         sock.settimeout(_left(deadline))
         sock.sendall(head.encode() + b"\r\n" + (body or b""))
-        data = b""
-        while b"\r\n\r\n" not in data and len(data) < 1 << 16:
-            data += _recv(sock, deadline)
-        head, _, rest = data.partition(b"\r\n\r\n")
-        lines = head.decode("latin-1").split("\r\n")
-        fields = [(k.strip().lower(), v.strip().lower())
-                  for k, _, v in (line.partition(":") for line in lines[1:])]
-        lengths = [int(v) for k, v in fields if k == "content-length"]
-        keep = keep and ("connection", "close") not in fields
-        if len(lengths) != 1 or not 0 <= lengths[0] <= MAX_RESPONSE:
-            raise ValueError("response without one valid Content-Length")
-        chunks, size = [rest], len(rest)
-        while size < lengths[0]:
-            chunks.append(_recv(sock, deadline))
-            size += len(chunks[-1])
-        if size > lengths[0]:
-            # Bytes past this response: the connection can't be reused safely.
-            keep = False
-        reply = json.loads(b"".join(chunks)[: lengths[0]])
-        return int(lines[0].split(" ", 2)[1]), reply, keep
+        with http.client.HTTPResponse(_Reader(sock, deadline), method=method) as response:
+            response.begin()
+            status = response.status
+            keep = keep and not response.will_close
+            if response.chunked:
+                data = response.read(MAX_RESPONSE + 1)
+                if len(data) > MAX_RESPONSE:
+                    raise ValueError("response too large")
+            else:
+                lengths = response.headers.get_all("Content-Length", [])
+                if len(lengths) != 1 or response.length is None or response.length > MAX_RESPONSE:
+                    raise ValueError("response without one valid Content-Length")
+                data = response.read()
+            after = response.getheader("Retry-After")
+        try:
+            reply = json.loads(data)
+        except ValueError:
+            if status not in REFUSALS:
+                raise
+            reply = {"error": data.decode(errors="replace").strip()}
+        # Some HTTP refusals arrive before the store sees the request.
+        if status in REFUSALS and isinstance(reply, dict):
+            reply.setdefault("outcome", "not_committed")
+            if status == 429:
+                reply["retry_after"] = _retry_after(after)
+        return status, reply, keep
