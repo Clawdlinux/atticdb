@@ -1018,6 +1018,14 @@ pub fn claude_row(cwd: &Path, role: &str, content: Value) -> Value {
     json!({"type":role,"cwd":cwd,"message":{"role":role,"content":content}})
 }
 
+/// Starts the server in `dir`'s home. A hook gives a cold one 1 s, too little on a busy CI machine.
+pub fn warm(dir: &Dir) {
+    let db = dir.0.join("db");
+    let env = [("ATTICDB_HOME", db.to_str().unwrap())];
+    let (code, _, err) = atticdb(&dir.0, &dir.0, &["fact", "list", "--prefix", "x"], &env, b"", 0);
+    assert_eq!(code, Some(0), "{err}");
+}
+
 /// Run a receiving app's hook with the same isolated home as setup.
 pub fn handoff(dir: &Dir, source: &str, enabled: bool) -> String {
     let target = if source == "codex" { "claude-code" } else { "codex" };

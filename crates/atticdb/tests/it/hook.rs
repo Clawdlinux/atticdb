@@ -1,6 +1,6 @@
 use crate::support::{
     atticdb, chmod, claude_row as claude, codex_item as codex, cwd, data_dir, fake_codex, handoff,
-    hook, locked, routed_store, seed, slow_store, Dir, Holders, Output, Via,
+    hook, locked, routed_store, seed, slow_store, warm, Dir, Holders, Output, Via,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -153,6 +153,7 @@ fn handoff_cases() {
     {
         fs::create_dir_all(dir.0.join(folder)).unwrap();
     }
+    warm(&dir);
     for case in CASES {
         let (name, source, rows, must, omit) = *case;
         let base = if source == "codex" { ".codex/sessions" } else { ".claude/projects" };
@@ -267,6 +268,7 @@ fn handoff_limits() {
     writeln!(file, "\n{}", codex("UserMessage", json!("Retry checkout"))).unwrap();
     file.seek(SeekFrom::Start(200_000_000)).unwrap();
     writeln!(file, "\n{}", codex("AgentMessage", json!("Checking the cart"))).unwrap();
+    warm(&dir);
     let chat = || handoff(&dir, "codex", true);
     let memory = handoff(&dir, "codex", false);
     assert!(memory.contains("AtticDB memory"));

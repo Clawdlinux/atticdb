@@ -246,18 +246,14 @@ fn block(
     // Overlap local reads with memory. A slow or locked disk must not cost the memory block.
     let folder = Path::new(cwd).to_owned();
     let starting = input["session_id"].as_str().map(str::to_owned);
-    let until = deadline.min(Instant::now() + Duration::from_millis(500));
+    let until = deadline.min(Instant::now() + Duration::from_millis(150));
     let (send, receive) = std::sync::mpsc::channel();
     let _ = std::thread::Builder::new().spawn(move || {
         if let Some(block) = crate::handoff::latest(source, &folder, starting.as_deref(), until) {
             let _ = send.send(block);
         }
     });
-    // A failed memory read must not cost the history either.
-    let memory = block_in(home, lookup).unwrap_or_else(|error| {
-        let _ = writeln!(std::io::stderr(), "atticdb: hook session-start: {error}");
-        None
-    });
+    let memory = block_in(home, lookup)?;
     match receive.recv_timeout(until.saturating_duration_since(Instant::now())) {
         Ok(history) => Ok(Some(match memory {
             Some(memory) => format!("{memory}\n\n{history}"),
