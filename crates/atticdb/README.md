@@ -775,8 +775,10 @@ The shell verbs `append` and `fact set` do the same. The result's `redacted` fie
 It looks for these:
 
 - the values of env vars whose names end in `_KEY`, `_TOKEN`, `_SECRET` or `_PAT`, or contain `PASSWORD`, if 12 bytes or longer;
-- GitHub tokens, AWS key ids, Slack tokens, Stripe live keys, Anthropic and OpenAI keys;
-- private key blocks, `Bearer` tokens, and passwords in URLs.
+- GitHub, GitLab, npm, Hugging Face and Slack tokens, plus Google API keys and tokens;
+- AWS key IDs, Stripe live keys, Anthropic keys and OpenAI keys;
+- private key blocks, JWTs, Basic authorization headers, `X-Api-Key` headers and `Bearer` tokens;
+- passwords in URLs and the `access_token` and `sig` query parameters.
 
 It is best effort. A secret that was changed, split or encoded gets through, so don't save secrets.
 
