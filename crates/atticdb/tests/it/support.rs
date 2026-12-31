@@ -1031,7 +1031,8 @@ pub fn handoff(dir: &Dir, source: &str, enabled: bool) -> String {
     let (code, out, err) = atticdb(&dir.0, &dir.0, &args, &env, input.to_string().as_bytes(), 0);
     assert_eq!(code, Some(0), "{source}: {err}");
     let output: Value = serde_json::from_str(&out).unwrap();
-    output["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or_default().to_owned()
+    // An empty block says why, so a failed assertion does too.
+    output["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or(&err).to_owned()
 }
 
 /// Runs `atticdb` in `cwd` with `HOME` set to `home` and `env` added, and writes `stdin` after
